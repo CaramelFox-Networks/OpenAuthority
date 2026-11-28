@@ -21,7 +21,10 @@ This project is intentionally experimental and research-oriented.
 - External timestamp anchoring support (RFC3161/Rekor)
 - Reproducible trust store exports
 - Signed export manifests
-- Cryptographic audit log chaining
+- Signed checkpoints anchored in Sigstore Rekor and RFC 3161
+- Trust store releases bound to the log, with per-CA evidence
+- Raw DNS / RDAP evidence for every check
+- An independent monitor
 - Cloudflare Workers + D1 deployment model
 
 ---
@@ -52,7 +55,7 @@ This project exists to explore constrained trust distribution and transparency m
 ## Architecture Overview
 
 Certificate authorities are verified using DNS TXT proofs and periodically re-validated. Successful verification events are recorded in an append-only audit log protected by:
-- cryptographic hash chaining,
+- signed checkpoints anchored in Rekor and RFC 3161,
 - Merkle tree inclusion proofs,
 - and optional external timestamp anchoring.
 
@@ -86,6 +89,10 @@ other than the operator running it.
 
 The log was reset once, before the current history began; see [`docs/LOG_EPOCHS.md`](docs/LOG_EPOCHS.md).
 
+Every trust store export is a **release** tied to one signed checkpoint, carrying the log entries and inclusion
+proofs behind each CA ([`docs/TRUST_STORE_RELEASES.md`](docs/TRUST_STORE_RELEASES.md)); each DNS and RDAP check keeps
+the raw responses it saw ([`docs/VERIFICATION_EVIDENCE.md`](docs/VERIFICATION_EVIDENCE.md)).
+
 ---
 
 ## Deployment
@@ -109,11 +116,21 @@ Create a local Wrangler configuration:
 cp wrangler-example.toml wrangler.toml
 ```
 
-Apply the database schema:
+Create the database schema (new installs):
 
 ```bash
 wrangler d1 execute <DATABASE_NAME> --file=schema.sql
 ```
+
+Upgrading an existing database: apply `migrations/` **before** deploying new code (they are safe to apply under the
+previous release, and idempotent):
+
+```bash
+npm run db:migrate -- --remote        # wrangler d1 migrations apply openauthority-db --remote
+```
+
+`migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position; it prints the query
+to find them.
 
 Run locally:
 
@@ -121,11 +138,16 @@ Run locally:
 wrangler dev
 ```
 
-Deploy:
+Check, test and deploy:
 
 ```bash
+npm run typecheck && npm test
+python3 -m unittest discover -s monitor
 wrangler deploy
 ```
+
+`e2e/` runs the deployable bundle end to end against a local database, including an upgrade of a copy of
+production; see `e2e/README.md`.
 
 ---
 

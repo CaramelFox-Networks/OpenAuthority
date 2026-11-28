@@ -11,10 +11,11 @@
  */
 
 import { Env } from '../types';
-import { MAX_MERKLE_TREE_SIZE } from '../config';
+import { MAX_MERKLE_TREE_SIZE, MERKLE_TREE_VERSION } from '../config';
 import { verifyRekorEntry } from '../rekor'
-import { getInclusionProofForEntry, generateConsistencyProof, computeLeafHash, TransparencyCheckpoint, createIncrementalMerkleTree } from '../merkle';
-import { canonicalizeJSON, sha256, normalizeHeaders } from '../utils';
+import { getInclusionProofForEntry, computeLeafHash, TransparencyCheckpoint, createMerkleStore, buildMerkleTree } from '../merkle';
+import { canonicalizeJSON, sha256, normalizeHeaders, pagination, paginationFromURL, cachedResponse } from '../utils';
+import { canonicalEntry } from '../trust/log-eligibility';
 import { buildVerificationSummary } from '../services';
 import { handleGetTreeHead } from './public';
 
@@ -58,228 +59,206 @@ export async function handleGetConsistencyProof(
   newSize: number,
   corsHeaders: Record<string, string>
 ): Promise<Response> {
-  if (oldSize <= 0 || newSize <= 0 || newSize < oldSize) {
+  const json = { ...corsHeaders, "Content-Type": "application/json" };
+  if (!Number.isSafeInteger(oldSize) || !Number.isSafeInteger(newSize) || oldSize < 1 || newSize < oldSize) {
     return new Response(
-      JSON.stringify({ error: "Invalid tree sizes. old_size must be >= 0 and <= new_size" }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({ error: "Invalid tree sizes: need 1 <= oldSize <= newSize" }),
+      { status: 400, headers: json }
     );
   }
-
   if (newSize > MAX_MERKLE_TREE_SIZE) {
     return new Response(
-      JSON.stringify({ error: `new_size exceeds maximum of ${MAX_MERKLE_TREE_SIZE}` }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({ error: `newSize exceeds maximum of ${MAX_MERKLE_TREE_SIZE}` }),
+      { status: 400, headers: json }
     );
   }
 
-  const entries = await env.DB.prepare(`
-    SELECT leaf_hash FROM verification_log 
-    WHERE leaf_hash IS NOT NULL 
-    ORDER BY tree_position ASC
-  `).all<{ leaf_hash: string }>();
-
-  const leafHashes = entries.results.map(e => e.leaf_hash);
-
-  if (newSize > leafHashes.length) {
+  const store = createMerkleStore(env);
+  const size = await store.size();
+  if (newSize > size) {
     return new Response(
-      JSON.stringify({ error: `new_size ${newSize} exceeds current tree size ${leafHashes.length}` }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      JSON.stringify({ error: `newSize ${newSize} exceeds current tree size ${size}` }),
+      { status: 400, headers: json }
     );
   }
 
-  if (oldSize === newSize) {
+  // A proof between two sizes that both exist never changes.
+  return cachedResponse(`consistency:${oldSize}:${newSize}`, 86400 * 365, async () => {
+    const p = oldSize === newSize
+      ? { proof: [], oldRoot: await store.rootAt(oldSize), newRoot: await store.rootAt(newSize) }
+      : await store.consistencyProof(oldSize, newSize);
     return new Response(JSON.stringify({
-      proof: [],
+      proof: { oldSize, newSize, oldRoot: p.oldRoot, newRoot: p.newRoot, proof: p.proof },
       verificationInstructions: {
-        description: "Trees are identical; empty consistency proof",
+        description: "RFC 6962 PROOF(oldSize, D[newSize]); verify with RFC 9162 section 2.1.4.2 against both roots",
         algorithm: "RFC 6962 consistency proof"
       }
-    }, null, 2), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" }
-    });
-  }
-
-  const proof = await generateConsistencyProof(leafHashes, oldSize, newSize);
-
-  return new Response(JSON.stringify({
-    proof,
-    verificationInstructions: {
-      description: "This proof demonstrates that the tree of old_size is a prefix of the tree of new_size",
-      algorithm: "RFC 6962 consistency proof"
-    }
-  }, null, 2), {
-    headers: { ...corsHeaders, "Content-Type": "application/json" }
+    }, null, 2), { headers: { ...json, "Cache-Control": "public, max-age=31536000, immutable" } });
   });
 }
 
+/**
+ * Server-side self-check. Recomputes every entry's leaf hash from its row,
+ * rebuilds the root from the ROWS' leaf hashes and requires it to equal both
+ * the stored tree and the latest signed checkpoint (so rows and tree can't
+ * silently diverge), verifies that checkpoint's signature, and checks the
+ * most recent Rekor anchors are signed with this log's key.
+ *
+ * This is the operator checking itself; independent verification is the
+ * monitor's job (monitor/README.md). Results are cached per tree size.
+ */
 export async function handleTransparencyVerify(
   env: Env,
   corsHeaders: Record<string, string>
 ): Promise<Response> {
+  const store = createMerkleStore(env);
+  const size = await store.size();
+  const latest = await env.DB.prepare(
+    "SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1"
+  ).first<TransparencyCheckpoint>();
+  return cachedResponse(`verify:${size}:${latest?.id ?? 0}`, 600, () => runSelfCheck(env, size, latest, corsHeaders));
+}
+
+async function runSelfCheck(
+  env: Env,
+  treeSize: number,
+  latestCheckpoint: TransparencyCheckpoint | null,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const store = createMerkleStore(env);
   const entries = await env.DB.prepare(`
-    SELECT * FROM verification_log 
-    WHERE leaf_hash IS NOT NULL 
-    ORDER BY tree_position ASC
+    SELECT * FROM verification_log ORDER BY tree_position ASC
   `).all<any>();
 
   let localValid = true;
   let localErrorMessage = "";
   let entriesVerified = 0;
 
-  // Verify each entry's leaf hash (data integrity check)
-  for (const entry of entries.results) {
-    const entryDataObj = {
-      ca_id: entry.ca_id,
-      check_type: entry.check_type,
-      target: entry.target,
-      success: entry.success === 1,
-      details: entry.details,
-      checked_at: entry.checked_at,
-      nonce: entry.nonce,
-      tree_position: entry.tree_position
-    };
-    const entryData = canonicalizeJSON(entryDataObj);
-    const computedHash = await computeLeafHash(entryData);
-
+  for (const [i, entry] of entries.results.entries()) {
+    if (entry.tree_position !== i || !entry.leaf_hash || !entry.nonce) {
+      localValid = false;
+      localErrorMessage = `Entry ${entry.id} has position ${entry.tree_position} (expected ${i}) or no leaf hash/nonce`;
+      break;
+    }
+    const computedHash = await computeLeafHash(canonicalEntry(entry));
     if (computedHash !== entry.leaf_hash) {
       localValid = false;
       localErrorMessage = `Leaf hash mismatch at entry ${entry.id}: computed ${computedHash.substring(0, 16)}..., stored ${entry.leaf_hash.substring(0, 16)}...`;
       break;
     }
-
     entriesVerified++;
   }
+  if (localValid && entries.results.length !== treeSize) {
+    localValid = false;
+    localErrorMessage = `Log has ${entries.results.length} rows but the tree has ${treeSize} leaves`;
+  }
 
-  // Use incremental tree for root verification
-  const tree = createIncrementalMerkleTree(env);
-  const computedRoot = await tree.getRoot();
-  const treeSize = await tree.getTreeSize();
+  const leafHashes = entries.results.map((e: any) => e.leaf_hash as string);
+  const computedRoot = localValid && treeSize ? (await buildMerkleTree(leafHashes)).root : "";
 
   let checkpointValid = true;
   let checkpointError = "";
-  let expectedRoot = "";
-  let latestCheckpoint: TransparencyCheckpoint | null = null;
-
-  if (localValid) {
-    latestCheckpoint = await env.DB.prepare(`
-      SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1
-    `).first<TransparencyCheckpoint>();
-
-    if (latestCheckpoint) {
-      expectedRoot = latestCheckpoint.root_hash;
-
-      // Verify the stored root matches what we compute
-      // If tree has grown since checkpoint, we verify the checkpoint was valid at that size
-      if (treeSize === latestCheckpoint.tree_size) {
-        // Tree hasn't grown - roots should match exactly
-        if (computedRoot !== latestCheckpoint.root_hash) {
-          checkpointValid = false;
-          checkpointError = `Root mismatch: computed ${computedRoot.substring(0, 16)}..., stored ${latestCheckpoint.root_hash.substring(0, 16)}...`;
-        }
-      } else if (treeSize > latestCheckpoint.tree_size) {
-        // Tree has grown since checkpoint - verify checkpoint data hash
-        const checkpointDataObj = {
-          tree_size: latestCheckpoint.tree_size,
-          root_hash: latestCheckpoint.root_hash,
-          timestamp: latestCheckpoint.timestamp,
-          previous_checkpoint_hash: latestCheckpoint.previous_checkpoint_hash
-        };
-        const checkpointData = canonicalizeJSON(checkpointDataObj);
-        const computedCheckpointHash = await sha256(checkpointData);
-
-        if (computedCheckpointHash !== latestCheckpoint.checkpoint_hash) {
-          checkpointValid = false;
-          checkpointError = `Checkpoint hash mismatch: computed ${computedCheckpointHash.substring(0, 16)}..., stored ${latestCheckpoint.checkpoint_hash.substring(0, 16)}...`;
-        }
+  if (localValid && latestCheckpoint) {
+    const m = latestCheckpoint.tree_size;
+    const fromRows = m <= leafHashes.length ? (await buildMerkleTree(leafHashes.slice(0, m))).root : "";
+    const fromTree = m <= treeSize ? await store.rootAt(m) : "";
+    if (fromRows !== latestCheckpoint.root_hash) {
+      checkpointValid = false;
+      checkpointError = `Log rows do not reproduce checkpoint ${latestCheckpoint.id}'s root`;
+    } else if (fromTree !== latestCheckpoint.root_hash) {
+      checkpointValid = false;
+      checkpointError = `Stored tree does not reproduce checkpoint ${latestCheckpoint.id}'s root`;
+    } else if (computedRoot !== await store.rootAt(treeSize)) {
+      checkpointValid = false;
+      checkpointError = "Log rows and stored tree disagree after the latest checkpoint";
+    } else {
+      const cpHash = await sha256(canonicalizeJSON({
+        tree_size: latestCheckpoint.tree_size, root_hash: latestCheckpoint.root_hash,
+        timestamp: latestCheckpoint.timestamp, previous_checkpoint_hash: latestCheckpoint.previous_checkpoint_hash
+      }));
+      if (cpHash !== latestCheckpoint.checkpoint_hash) {
+        checkpointValid = false;
+        checkpointError = "Checkpoint hash does not match its contents";
+      } else if (env.SIGNING_PUBLIC_KEY && !await verifyCheckpointSignature(env.SIGNING_PUBLIC_KEY, latestCheckpoint)) {
+        checkpointValid = false;
+        checkpointError = "Checkpoint signature does not verify with this log's key";
       }
     }
   }
 
-  // Verify external Rekor anchors
   const externalVerifications: Array<{ type: string; valid: boolean; error?: string; uuid?: string }> = [];
-
   const checkpointsWithRekor = await env.DB.prepare(`
-    SELECT rekor_entry_uuid, checkpoint_hash FROM transparency_checkpoints 
+    SELECT rekor_entry_uuid, checkpoint_hash FROM transparency_checkpoints
     WHERE rekor_entry_uuid IS NOT NULL
     ORDER BY id DESC LIMIT 5
   `).all<{ rekor_entry_uuid: string; checkpoint_hash: string }>();
-
   for (const cp of checkpointsWithRekor.results) {
-    const rekorResult = await verifyRekorEntry(cp.rekor_entry_uuid, cp.checkpoint_hash);
-    externalVerifications.push({
-      type: 'rekor',
-      valid: rekorResult.valid,
-      error: rekorResult.error,
-      uuid: cp.rekor_entry_uuid
-    });
+    const rekorResult = await verifyRekorEntry(cp.rekor_entry_uuid, cp.checkpoint_hash, env.SIGNING_PUBLIC_KEY);
+    externalVerifications.push({ type: 'rekor', valid: rekorResult.valid, error: rekorResult.error, uuid: cp.rekor_entry_uuid });
   }
 
   const overallValid = localValid && checkpointValid;
-  const summary = buildVerificationSummary(
-    localValid,
-    checkpointValid,
-    entriesVerified,
-    entries.results.length,
-    externalVerifications
-  );
+  const summary = buildVerificationSummary(localValid, checkpointValid, entriesVerified, entries.results.length,
+    externalVerifications, checkpointError);
+  const rekor = externalVerifications.filter(v => v.type === 'rekor');
 
   return new Response(JSON.stringify({
-    // Overall status
     valid: overallValid,
     summary,
-
-    // Local integrity verification
     localIntegrity: {
       valid: localValid,
       entriesVerified,
       totalEntries: entries.results.length,
       error: localErrorMessage || null
     },
-
-    // Merkle tree verification
     merkleTree: {
       valid: checkpointValid,
       computedRoot: computedRoot || null,
-      expectedRoot: expectedRoot || null,
+      expectedRoot: latestCheckpoint?.root_hash ?? null,
       currentTreeSize: treeSize,
       checkpointTreeSize: latestCheckpoint?.tree_size || 0,
       error: checkpointError || null
     },
-
-    // External anchor verification
     externalAnchors: {
       rekor: {
-        verified: externalVerifications.filter(v => v.type === 'rekor' && v.valid).length,
-        total: externalVerifications.filter(v => v.type === 'rekor').length,
-        results: externalVerifications.filter(v => v.type === 'rekor').map(v => ({
-          uuid: v.uuid,
-          valid: v.valid,
-          error: v.error || null,
+        verified: rekor.filter(v => v.valid).length,
+        total: rekor.length,
+        results: rekor.map(v => ({
+          uuid: v.uuid, valid: v.valid, error: v.error || null,
           searchUrl: v.uuid ? `https://search.sigstore.dev/?uuid=${v.uuid}` : null
         }))
       }
     },
-
-    // Metadata
     verifiedAt: new Date().toISOString(),
     canonicalization: "RFC8785-JCS",
-
-    // Verification instructions for independent verification
     verificationInstructions: {
-      description: "To independently verify this audit log:",
+      description: "This is the operator's own check. For independent verification run monitor/oa_monitor.py.",
       steps: [
         "1. Fetch all entries from /api/audit/export",
         "2. For each entry, canonicalize using RFC 8785 JCS and compute SHA256(0x00 || canonical_json)",
         "3. Compare computed leaf hashes against stored leaf_hash values",
-        "4. Build Merkle tree from leaf hashes using RFC 6962 (node_hash = SHA256(0x01 || left || right))",
-        "5. Compare computed root against checkpoint root_hash",
-        "6. Verify Rekor entries at search.sigstore.dev using the UUIDs provided"
+        "4. Build the RFC 6962 Merkle tree (node_hash = SHA256(0x01 || left || right)) and compare to every checkpoint's root_hash",
+        "5. Verify checkpoint signatures with /api/transparency/public-key and their Rekor anchors"
       ],
       publicKeyUrl: "/api/transparency/public-key"
     }
   }, null, 2), {
     headers: { ...corsHeaders, "Content-Type": "application/json" }
   });
+}
+
+async function verifyCheckpointSignature(publicKeyB64: string, cp: TransparencyCheckpoint): Promise<boolean> {
+  if (!cp.signature) return false;
+  try {
+    const key = await crypto.subtle.importKey("spki", Uint8Array.from(atob(publicKeyB64), c => c.charCodeAt(0)),
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const msg = canonicalizeJSON({ version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
+      timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash });
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key,
+      Uint8Array.from(atob(cp.signature), c => c.charCodeAt(0)), new TextEncoder().encode(msg));
+  } catch {
+    return false;
+  }
 }
 
 export async function handleVerifyRekor(
@@ -313,8 +292,8 @@ export async function handleListCheckpoints(
   page: number,
   limit: number
 ): Promise<Response> {
-  const offset = (page - 1) * limit;
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
+  page = safePage;
 
   const countResult = await env.DB.prepare(
     "SELECT COUNT(*) as total FROM transparency_checkpoints"
@@ -417,15 +396,9 @@ export async function handleTransparencyRoutes(
     request.method === 'GET' &&
     url.pathname === '/api/transparency/consistency'
   ) {
-    const oldSize = parseInt(
-      url.searchParams.get('oldSize') ?? '0',
-      10
-    );
-
-    const newSize = parseInt(
-      url.searchParams.get('newSize') ?? '0',
-      10
-    );
+    const int = (v: string | null) => (v !== null && /^\d{1,12}$/.test(v) ? Number(v) : NaN);
+    const oldSize = int(url.searchParams.get('oldSize'));
+    const newSize = int(url.searchParams.get('newSize'));
 
     return handleGetConsistencyProof(
       env,
@@ -439,15 +412,7 @@ export async function handleTransparencyRoutes(
     request.method === 'GET' &&
     url.pathname === '/api/transparency/checkpoints'
   ) {
-    const page = Math.max(
-      1,
-      parseInt(url.searchParams.get('page') ?? '1', 10)
-    );
-
-    const limit = Math.max(
-      1,
-      parseInt(url.searchParams.get('limit') ?? '50', 10)
-    );
+    const { page, limit } = paginationFromURL(url);
 
     return handleListCheckpoints(
       env,

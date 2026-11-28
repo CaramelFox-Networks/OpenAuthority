@@ -92,6 +92,16 @@ export interface ResolverResult {
   records?: string[];
   error?: string;
   responseTime?: number;
+  /** Name queried (the _openauthority label or the apex) */
+  query?: string;
+  /** DoH request URL, including the base64url DNS query */
+  url?: string;
+  /** Raw DNS response (wire format, base64) */
+  response?: string;
+  /** AD bit: the resolver says it validated the answer with DNSSEC */
+  authenticated?: boolean;
+  /** RRSIG records in the answer section */
+  signatures?: number;
 }
 
 // RDAP proof structure
@@ -156,22 +166,6 @@ export interface ExternalAnchor {
   submitted_body?: string;
 }
 
-// Signed export manifest
-export interface ExportManifest {
-  version: string;
-  generatedAt: string;
-  certificateCount: number;
-  certificates: Array<{
-    fingerprint_sha256: string;
-    subject: string;
-    addedAt: string;
-    lastVerified: string;
-  }>;
-  contentHash: string;
-  canonicalization?: string;
-  signature?: string;
-  signatureAlgorithm?: string;
-}
 
 // ============================================================
 // EXPLICIT THREAT MODEL
@@ -191,7 +185,7 @@ export interface ExportManifest {
  * 2. ROGUE CA INJECTION
  *    - Threat: Attacker directly inserts CA into database bypassing verification
  *    - Mitigation: Audit log cross-verification (verifyCertificateEligibility)
- *    - Mitigation: Hash chain integrity prevents log tampering
+ *    - Mitigation: Merkle tree + signed, Rekor-anchored checkpoints make tampering detectable
  *    - Mitigation: External anchoring provides tamper-evident timestamps
  * 
  * 3. DOMAIN TAKEOVER ATTACKS
@@ -202,8 +196,8 @@ export interface ExportManifest {
  * 
  * 4. AUDIT LOG TAMPERING
  *    - Threat: Operator or attacker modifies historical audit entries
- *    - Mitigation: Cryptographic hash chain (each entry references previous)
- *    - Mitigation: External RFC 3161 timestamps anchor chain to external time
+ *    - Mitigation: RFC 6962 Merkle tree; checkpoints chained and signed
+ *    - Mitigation: Checkpoints anchored in Rekor and RFC 3161 at their original time
  *    - Mitigation: Public audit log export allows independent verification
  * 
  * 5. STALE/ABANDONED CAs
@@ -217,7 +211,7 @@ export interface ExportManifest {
  *    - A malicious operator with database access could theoretically:
  *      - Modify the database directly (mitigated by audit log verification)
  *      - Suppress verification failures (mitigated by external anchoring)
- *      - Issue false audit entries (mitigated by hash chain + external anchors)
+ *      - Issue false audit entries (DNS evidence makes them checkable for DNSSEC zones)
  * 
  * 2. COMPROMISED DNS INFRASTRUCTURE
  *    - If ALL queried DNS resolvers are compromised, verification can be bypassed
@@ -235,7 +229,7 @@ export interface ExportManifest {
  *    - Once exported, trust store integrity is user's responsibility
  *    - Mitigation: Signed manifests allow verification of export integrity
  */
-export const THREAT_MODEL_VERSION = "1.0.0";
+export const THREAT_MODEL_VERSION = "1.1.0";
 
 // ============================================================
 // OPERATOR TRUST ASSUMPTIONS
@@ -268,7 +262,7 @@ export const THREAT_MODEL_VERSION = "1.0.0";
  * === TRUST MINIMIZATION MEASURES ===
  * 
  * 1. CRYPTOGRAPHIC AUDIT LOG
- *    - Hash chain prevents undetected modification of historical entries
+ *    - Merkle tree + anchored checkpoints make modification of history detectable
  *    - External anchoring provides independent timestamp verification
  * 
  * 2. ELIGIBILITY CROSS-VERIFICATION
@@ -287,7 +281,7 @@ export const THREAT_MODEL_VERSION = "1.0.0";
  * 
  * - Add CA without DNS verification (audit log would lack dns events)
  * - Backdate CA addition (external timestamps prevent this)
- * - Silently remove verification failures (hash chain would break)
+ * - Silently remove verification failures (anchored checkpoints would no longer match)
  * - Claim more verifications than occurred (external anchors bound count)
  * 
  * === WHAT OPERATOR COULD THEORETICALLY DO ===

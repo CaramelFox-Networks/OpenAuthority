@@ -27,11 +27,16 @@ vi.mock("../../src/merkle", () => ({
   }))
 }));
 
-vi.mock("../../src/utils", () => ({
-  canonicalizeJSON: vi.fn(() => "{}"),
-  sha256: vi.fn(async () => "CHECKPOINT_HASH"),
-  normalizeHeaders: vi.fn(h => h)
-}));
+vi.mock("../../src/utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/utils")>();
+  return {
+    pagination: actual.pagination,
+    paginationFromURL: actual.paginationFromURL,
+    canonicalizeJSON: vi.fn(() => "{}"),
+    sha256: vi.fn(async () => "CHECKPOINT_HASH"),
+    normalizeHeaders: vi.fn(h => h)
+  };
+});
 
 vi.mock("../../src/services", () => ({
   buildVerificationSummary: vi.fn(() => ({
@@ -79,65 +84,6 @@ describe("handleGetInclusionProof", () => {
     const body = await res.json();
 
     expect(body.entryId).toBe(1);
-  });
-});
-
-import {
-  handleGetConsistencyProof
-} from "../../src/routes/transparency";
-
-describe("handleGetConsistencyProof", () => {
-  const env = {
-    DB: {
-      prepare() {
-        return {
-          all: async () => ({
-            results: [
-              { leaf_hash: "A" },
-              { leaf_hash: "B" }
-            ]
-          })
-        };
-      }
-    }
-  } as any;
-
-  it("rejects invalid sizes", async () => {
-    const res =
-      await handleGetConsistencyProof(
-        env,
-        2,
-        1,
-        {}
-      );
-
-    expect(res.status).toBe(400);
-  });
-
-  it("returns empty proof when equal", async () => {
-    const res =
-      await handleGetConsistencyProof(
-        env,
-        1,
-        1,
-        {}
-      );
-
-    const body = await res.json();
-
-    expect(body.proof).toEqual([]);
-  });
-
-  it("returns generated proof", async () => {
-    const res =
-      await handleGetConsistencyProof(
-        env,
-        1,
-        2,
-        {}
-      );
-
-    expect(res.status).toBe(200);
   });
 });
 

@@ -35,10 +35,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - run: pip install -r monitor/requirements.txt
       - run: python -m unittest discover -s monitor -v
 
@@ -47,16 +47,16 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - run: pip install -r monitor/requirements.txt
 
       # State from the previous run: the last verified tree head, the checkpoints
       # seen, and anchors already verified. Lets this run detect rewrites.
       - name: Restore monitor state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: monitor-state.json
           key: monitor-state-${{ github.run_id }}
@@ -77,14 +77,14 @@ jobs:
 
       - name: Save monitor state
         if: always() && hashFiles('monitor-state.json') != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: monitor-state.json
           key: monitor-state-${{ github.run_id }}
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: monitor-report-${{ github.run_id }}
           path: |

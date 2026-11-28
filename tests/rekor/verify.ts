@@ -1,130 +1,52 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { verifyRekorEntry } from "../../src/rekor/verify";
 
+const UUID = "108e9186e8c5677a" + "a".repeat(64);
+const HASH = "b".repeat(64);
+const KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtestkey";
+
+function entry(hash: string, key = KEY) {
+  const pem = `-----BEGIN PUBLIC KEY-----\n${key}\n-----END PUBLIC KEY-----\n`;
+  return btoa(JSON.stringify({ spec: { data: { hash: { value: hash } }, signature: { publicKey: { content: btoa(pem) } } } }));
+}
+
+function stub(body: string | null, ok = true) {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok, status: ok ? 200 : 404, json: async () => ({ [UUID]: { body } }) }));
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
 describe("verifyRekorEntry", () => {
-  it("verifies valid Rekor entry", async () => {
-    const body = btoa(
-      JSON.stringify({
-        spec: {
-          data: {
-            hash: {
-              value: "abc123",
-            },
-          },
-        },
-      })
-    );
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          uuid1: { body },
-        }),
-      })
-    );
-
-    const result =
-      await verifyRekorEntry(
-        "uuid1",
-        "abc123"
-      );
-
-    expect(result.valid).toBe(true);
+  it("verifies a matching entry signed with the log key", async () => {
+    stub(entry(HASH));
+    expect(await verifyRekorEntry(UUID, HASH, KEY)).toEqual({ valid: true });
   });
 
-  it("detects hash mismatch", async () => {
-    const body = btoa(
-      JSON.stringify({
-        spec: {
-          data: {
-            hash: {
-              value: "wrong",
-            },
-          },
-        },
-      })
-    );
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          uuid1: { body },
-        }),
-      })
-    );
-
-    const result =
-      await verifyRekorEntry(
-        "uuid1",
-        "expected"
-      );
-
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain(
-      "Hash mismatch"
-    );
+  it("detects a hash mismatch", async () => {
+    stub(entry("c".repeat(64)));
+    expect((await verifyRekorEntry(UUID, HASH)).error).toBe("Hash mismatch");
   });
 
-  it("handles missing entry", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 404,
-      })
-    );
-
-    const result =
-      await verifyRekorEntry(
-        "missing",
-        "hash"
-      );
-
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain(
-      "404"
-    );
+  it("rejects an entry signed with another key", async () => {
+    stub(entry(HASH, "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEotherkey"));
+    expect((await verifyRekorEntry(UUID, HASH, KEY)).error).toMatch(/not signed with this log's key/);
   });
 
-  it("handles malformed response", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({}),
-      })
-    );
-
-    const result =
-      await verifyRekorEntry(
-        "uuid",
-        "hash"
-      );
-
-    expect(result.valid).toBe(false);
+  it("handles a missing entry", async () => {
+    stub(null, false);
+    expect((await verifyRekorEntry(UUID, HASH)).valid).toBe(false);
   });
 
   it("handles fetch exceptions", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockRejectedValue(
-        new Error("boom")
-      )
-    );
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network")));
+    expect((await verifyRekorEntry(UUID, HASH)).valid).toBe(false);
+  });
 
-    const result =
-      await verifyRekorEntry(
-        "uuid",
-        "hash"
-      );
-
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain(
-      "Verification failed"
-    );
+  it("rejects malformed input without calling Rekor", async () => {
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    expect((await verifyRekorEntry("../../admin", HASH)).error).toBe("Invalid Rekor UUID");
+    expect((await verifyRekorEntry(UUID, "abc")).error).toBe("Invalid hash");
+    expect(f).not.toHaveBeenCalled();
   });
 });

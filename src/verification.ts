@@ -78,18 +78,19 @@ function requireBytes(
 // DNS QUERY BUILDING
 // ============================================================================
 
-function buildDNSQuery(domain: string, recordType: number): { query: Uint8Array; id: number } {
+export function buildDNSQuery(domain: string, recordType: number): { query: Uint8Array; id: number } {
   const parts: number[] = [];
 
   const bytes = new Uint16Array(1);
   crypto.getRandomValues(bytes);
   const id = bytes[0];
   parts.push((id >> 8) & 0xff, id & 0xff);
-  parts.push(0x01, 0x00);
-  parts.push(0x00, 0x01);
-  parts.push(0x00, 0x00);
-  parts.push(0x00, 0x00);
-  parts.push(0x00, 0x00);
+  // Flags: RD, plus AD (RFC 6840 §5.7: ask the resolver to report validation)
+  parts.push(0x01, 0x20);
+  parts.push(0x00, 0x01); // QDCOUNT
+  parts.push(0x00, 0x00); // ANCOUNT
+  parts.push(0x00, 0x00); // NSCOUNT
+  parts.push(0x00, 0x01); // ARCOUNT: the EDNS0 OPT record below
 
   const labels = domain.split('.');
   for (const label of labels) {
@@ -102,6 +103,14 @@ function buildDNSQuery(domain: string, recordType: number): { query: Uint8Array;
 
   parts.push((recordType >> 8) & 0xff, recordType & 0xff);
   parts.push(0x00, 0x01);
+
+  // EDNS0 OPT (RFC 6891) with the DO bit (RFC 3225), so signed zones return
+  // RRSIGs that are kept in the evidence.
+  parts.push(0x00);             // root name
+  parts.push(0x00, 0x29);       // TYPE OPT
+  parts.push(0x10, 0x00);       // UDP payload size 4096
+  parts.push(0x00, 0x00, 0x80, 0x00); // ext RCODE 0, version 0, DO=1
+  parts.push(0x00, 0x00);       // RDLENGTH 0
 
   return { query: new Uint8Array(parts), id };
 }
@@ -156,8 +165,11 @@ function skipDNSName(data: Uint8Array, offset: number): number {
 // DNS PARSER HARDENING: Safe TXT Response Parsing
 // ============================================================================
 
-function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): string[] {
+interface ParsedTXTResponse { records: string[]; authenticated: boolean; signatures: number }
+
+function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): ParsedTXTResponse {
   const results: string[] = [];
+  let signatures = 0;
 
   if (data.length > DNS_LIMITS.MAX_PACKET_SIZE) {
     throw new DNSParseError(
@@ -237,6 +249,7 @@ function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): string[] {
     offset += 10;
     requireBytes(offset, rdlength, data.length, 'resource record RDATA');
 
+    if (type === 46) signatures++; // RRSIG
     if (type === 16) {
       const txtValue = parseTXTRdata(data, offset, rdlength);
       if (txtValue) {
@@ -247,7 +260,7 @@ function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): string[] {
     offset += rdlength;
   }
 
-  return results;
+  return { records: results, authenticated: (flags & 0x0020) !== 0, signatures };
 }
 
 // ============================================================================
@@ -302,7 +315,7 @@ function parseTXTRdata(
     offset += chunk.length;
   }
 
-  return new TextDecoder('utf-8', { fatal: false }).decode(combined);
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(combined);
 }
 
 // ============================================================================
@@ -312,7 +325,7 @@ function parseTXTRdata(
 async function querySingleResolver(
   resolverUrl: string, 
   domain: string
-): Promise<{ records: string[]; responseTime: number }> {
+): Promise<{ records: string[]; responseTime: number; response: string; url: string; authenticated: boolean; signatures: number }> {
   const { query, id } = buildDNSQuery(domain, 16);
 
   const queryBase64 = btoa(String.fromCharCode(...query))
@@ -341,9 +354,16 @@ async function querySingleResolver(
     const buffer = await response.arrayBuffer();
     const data = new Uint8Array(buffer);
 
-    const records = parseDNSTXTResponse(data, id);
+    const parsed = parseDNSTXTResponse(data, id);
 
-    return { records, responseTime };
+    return {
+      records: parsed.records,
+      responseTime,
+      response: btoa(String.fromCharCode(...data)),
+      url,
+      authenticated: parsed.authenticated,
+      signatures: parsed.signatures
+    };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -364,7 +384,12 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
         resolver: resolver.name,
         success: true,
         records: result.records,
-        responseTime: result.responseTime
+        responseTime: result.responseTime,
+        query: domain,
+        url: result.url,
+        response: result.response,
+        authenticated: result.authenticated,
+        signatures: result.signatures
       });
 
       // Each resolver gets at most one vote per distinct record. Without this,
@@ -377,6 +402,7 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
       resolverResults.push({
         resolver: resolver.name,
         success: false,
+        query: domain,
         error: e instanceof Error ? e.message : String(e)
       });
     }
@@ -391,79 +417,59 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
   return { records: agreedRecords, resolverResults };
 }
 
+function recordMatches(record: string, expectedHash: string): boolean {
+  if (!record.startsWith(TXT_RECORD_PREFIX)) return false;
+  const found = record.substring(TXT_RECORD_PREFIX.length).replace(/\s+/g, '').toLowerCase();
+  return found === expectedHash.toLowerCase();
+}
+
+/**
+ * Look for `openauthority-ca-sha512=<hash>` at `_openauthority.<domain>`, then
+ * at the apex. A record counts only if MIN_RESOLVER_AGREEMENT resolvers return it.
+ * Every resolver's raw response is returned in resolverResults, so callers can
+ * keep it as evidence.
+ */
 export async function verifyDNSTXT(
-  domain: string, 
+  domain: string,
   expectedHash: string
 ): Promise<VerificationResult> {
+  const all: ResolverResult[] = [];
   try {
     const txtRecordDomain = `_openauthority.${domain}`;
     console.log(`[Verify] Checking domain: ${txtRecordDomain} with multi-resolver validation`);
 
-    const { records: txtRecords, resolverResults } = await queryDNSTXTMultiResolver(txtRecordDomain);
+    const label = await queryDNSTXTMultiResolver(txtRecordDomain);
+    all.push(...label.resolverResults);
 
-    console.log(`[Verify] Found ${txtRecords.length} agreed TXT records from ${resolverResults.filter(r => r.success).length} resolvers`);
-
-    const successfulResolvers = resolverResults.filter(r => r.success).length;
+    const successfulResolvers = label.resolverResults.filter(r => r.success).length;
+    console.log(`[Verify] Found ${label.records.length} agreed TXT records from ${successfulResolvers} resolvers`);
     if (successfulResolvers < MIN_RESOLVER_AGREEMENT) {
       return {
-        success: false,
-        domain,
-        expectedHash,
+        success: false, domain, expectedHash,
         error: `Insufficient resolver responses: ${successfulResolvers}/${MIN_RESOLVER_AGREEMENT} required`,
-        resolverResults
+        resolverResults: all
       };
     }
-
-    for (const record of txtRecords) {
-      if (record.startsWith(TXT_RECORD_PREFIX)) {
-        const foundHash = record
-          .substring(TXT_RECORD_PREFIX.length)
-          .replace(/\s+/g, '')
-          .toLowerCase();
-
-        if (foundHash === expectedHash.toLowerCase()) {
-          return {
-            success: true,
-            domain,
-            expectedHash,
-            foundHash,
-            resolverResults
-          };
-        }
-      }
+    if (label.records.some(r => recordMatches(r, expectedHash))) {
+      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all };
     }
 
-    const { records: rootTxtRecords, resolverResults: rootResolverResults } = 
-      await queryDNSTXTMultiResolver(domain);
-
-    for (const record of rootTxtRecords) {
-      if (record.startsWith(TXT_RECORD_PREFIX)) {
-        const foundHash = record.substring(TXT_RECORD_PREFIX.length).toLowerCase();
-        if (foundHash === expectedHash.toLowerCase()) {
-          return {
-            success: true,
-            domain,
-            expectedHash,
-            foundHash,
-            resolverResults: [...resolverResults, ...rootResolverResults]
-          };
-        }
-      }
+    const apex = await queryDNSTXTMultiResolver(domain);
+    all.push(...apex.resolverResults);
+    if (apex.records.some(r => recordMatches(r, expectedHash))) {
+      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all };
     }
 
     return {
-      success: false,
-      domain,
-      expectedHash,
+      success: false, domain, expectedHash,
       error: `No matching TXT record found across ${successfulResolvers} resolvers. Expected: ${TXT_RECORD_PREFIX}${expectedHash}`,
-      resolverResults
+      resolverResults: all
     };
   } catch (e) {
     return {
-      success: false,
-      domain,
-      expectedHash,
-      error: `DNS query failed: ${e instanceof Error ? e.message : String(e)}`
+      success: false, domain, expectedHash,
+      error: `DNS query failed: ${e instanceof Error ? e.message : String(e)}`,
+      resolverResults: all
     };
   }
 }

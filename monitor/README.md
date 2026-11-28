@@ -39,6 +39,8 @@ A first run takes about two minutes, mostly fetching one Rekor entry per checkpo
 | History since last run | **The log was rewritten**: a previously verified root no longer matches, or a checkpoint changed or vanished. |
 | Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or was anchored at a different time than it states. |
 | Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
+| Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), or an eligible CA left out (warning). |
+| Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two resolvers returning the record. |
 
 The one expected warning is that Rekor's search index omits a few entries (it is best-effort); those entries are
 fetched and verified by UUID regardless.
@@ -51,8 +53,10 @@ the two files agree.
 
 ## Limits
 
-- The monitor proves the log is consistent and anchored. It cannot prove that a logged DNS or RDAP check really
-  passed: a "Verified" entry is the operator's claim. Domain owners should watch for CAs that cover their names.
+- The monitor proves the log is consistent and anchored, and that each check's stored evidence supports it. For
+  zones without DNSSEC, the evidence is still the operator's account of what the resolvers said
+  ([`docs/VERIFICATION_EVIDENCE.md`](../docs/VERIFICATION_EVIDENCE.md)). Domain owners should watch for CAs that
+  cover their names.
 - Each monitor sees only the view served to it. Comparing tree heads between independent monitors is what detects a
   log showing different histories to different people.
 - Sigstore's TUF metadata signatures are not verified; the Rekor key is accepted if it appears in the

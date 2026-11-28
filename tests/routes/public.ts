@@ -1,15 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 
+const latest = vi.fn();
 vi.mock("../../src/merkle", () => ({
-  createIncrementalMerkleTree: vi.fn(() => ({
-    getTreeSize: vi.fn().mockResolvedValue(10),
-    getRoot: vi.fn().mockResolvedValue("ROOT"),
-  })),
-  createSignedTreeHead: vi.fn().mockResolvedValue({
-    treeSize: 10,
-    rootHash: "ROOT",
-    signature: "SIG",
-  }),
+  createMerkleStore: vi.fn(() => ({ size: vi.fn().mockResolvedValue(12) })),
+  getLatestTreeHead: (...a: unknown[]) => latest(...a),
 }));
 
 vi.mock("../../src/utils", () => ({
@@ -55,16 +49,16 @@ describe("handleGetPublicKey", () => {
 });
 
 describe("handleGetTreeHead", () => {
-  it("returns signed tree head", async () => {
-    const res = await handleGetTreeHead(
-      env(),
-      {}
-    );
-
+  it("serves the latest checkpoint's signed head, not a fresh signature", async () => {
+    latest.mockResolvedValue({ treeSize: 10, rootHash: "ROOT", signature: "SIG", checkpointId: 7, checkpointHash: "CP" });
+    const res = await handleGetTreeHead(env(), {});
     const body = await res.json();
+    expect(body).toMatchObject({ treeSize: 10, rootHash: "ROOT", signature: "SIG", checkpointId: 7, currentTreeSize: 12 });
+  });
 
-    expect(body.rootHash).toBe("ROOT");
-    expect(body.signature).toBe("SIG");
+  it("404s before the first checkpoint", async () => {
+    latest.mockResolvedValue(null);
+    expect((await handleGetTreeHead(env(), {})).status).toBe(404);
   });
 });
 

@@ -69,12 +69,15 @@ An attacker may attempt to:
 - or modify verification outcomes.
 
 OpenAuthority mitigates this through:
-- append-only audit logging,
-- cryptographic hash chaining,
-- Merkle tree inclusion proofs,
-- and optional external timestamp anchoring.
+- an append-only RFC 6962 Merkle tree over every audit entry,
+- checkpoints (signed tree heads) chained to each other, each anchored in Sigstore's Rekor log and timestamped
+  under RFC 3161 by an independent authority,
+- RFC 6962 consistency proofs between checkpoints and inclusion proofs for every entry,
+- and an independent monitor (`monitor/`) that re-derives all of the above from the public API and remembers what it
+  saw, so a later rewrite fails its next run.
 
-Tampering with historical entries should be detectable by independent verification.
+Tampering with historical entries is detectable by anyone who runs the monitor: a rewrite changes checkpoint hashes
+that are already anchored, with their original times, in Rekor.
 
 ---
 
@@ -124,9 +127,10 @@ Threats include:
 - and selective response manipulation.
 
 Mitigations currently include:
-- multi-resolver verification,
-- response validation,
-- and consistency checks.
+- multi-resolver verification (two resolvers must return the record; one resolver gets one vote),
+- hardened DNS response parsing,
+- and stored evidence: every resolver's raw response is kept and committed to by the log entry, queried with the
+  DNSSEC OK bit so signed zones carry RRSIGs (`docs/VERIFICATION_EVIDENCE.md`).
 
 OpenAuthority does not currently defend against:
 - nation-state DNS interception,
@@ -142,9 +146,31 @@ An attacker controlling infrastructure may attempt to:
 - fork transparency state,
 - or suppress entries.
 
-External timestamp anchoring and reproducible exports are intended to increase the difficulty of undetected log divergence.
+Mitigations:
+- tree heads are signed only when a checkpoint is created, and every checkpoint is stored and anchored in Rekor, so
+  there are no unpublished signed views;
+- the monitor checks that every Rekor entry under the log key is a published checkpoint or a declared retired epoch
+  (`docs/LOG_EPOCHS.md`);
+- trust store releases are bound to a checkpoint and can be recomputed from the log (`docs/TRUST_STORE_RELEASES.md`).
 
-This area remains an active research concern.
+Not yet mitigated: two monitors are only protected against being shown different views if they compare what they
+see. Publishing checkpoints to an independent witness network is future work.
+
+---
+
+## Rogue Operator
+
+The operator holds the database, the signing key and the deployment. What a rogue operator can and cannot do without
+being caught by a monitor:
+
+| Action | Detectable? |
+|---|---|
+| Rewrite, delete or backdate past entries | Yes: checkpoints are anchored in Rekor with independent times. |
+| Put a CA in the trust store that the log doesn't support | Yes: the monitor recomputes every release from the log. |
+| Sign a tree head that isn't a published checkpoint | Yes, if it surfaces: only checkpoints are signed, and all are in Rekor. |
+| Swap the signing key | Yes: the key is pinned in `monitor/known-epochs.json`. |
+| Log a fabricated successful DNS check | For DNSSEC-signed zones, checkable from the stored RRSIGs; otherwise only by the domain owner. |
+| Show different views to different monitors | Only if monitors compare notes (see above). |
 
 ---
 

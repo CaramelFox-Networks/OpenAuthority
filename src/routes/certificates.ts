@@ -12,10 +12,10 @@
 
 import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
-import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders } from "../utils";
+import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL } from "../utils";
 import { parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
-import { createAuditLogEntry } from "../services";
+import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility } from '../trust';
 
@@ -77,6 +77,14 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     );
   }
 
+  const nowDate = new Date();
+  if (parsed.notAfter <= nowDate || parsed.notBefore > nowDate) {
+    return new Response(
+      JSON.stringify({ error: `Certificate is not currently valid (valid ${parsed.notBefore.toISOString()} to ${parsed.notAfter.toISOString()})` }),
+      { status: 400, headers: responseHeaders }
+    );
+  }
+
   const existing = await env.DB.prepare(
     "SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?"
   ).bind(parsed.fingerprint_sha512).first();
@@ -104,9 +112,11 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   }
 
   const dnsVerifications: Array<{ domain: string; success: boolean; error?: string }> = [];
+  const dnsResults: Array<Parameters<typeof dnsEvidence>[0]> = [];
   for (const baseDomain of uniqueDomains) {
     // Use safeDNSLookup wrapper for all DNS operations
     const result = await safeDNSLookup(baseDomain, parsed.fingerprint_sha512, verifyDNSTXT);
+    dnsResults.push(result as Parameters<typeof dnsEvidence>[0]);
     dnsVerifications.push({
       domain: result.normalizedDomain || baseDomain,
       success: result.success,
@@ -125,10 +135,12 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   }
 
   const ipVerifications: Array<{ ip: string; success: boolean; error?: string }> = [];
+  const ipResults: Array<{ range: string; result: Parameters<typeof rdapEvidence>[0] }> = [];
   for (const ipRange of parsed.nameConstraints.permittedIP) {
     // Verify the full CIDR range, not just its network address: the RDAP
     // registration must cover every address the CA is permitted to use.
     const result = await verifyWHOIS(ipRange, parsed.fingerprint_sha512);
+    ipResults.push({ range: ipRange, result });
     const ip = result.ip ?? ipRange;
     ipVerifications.push({
       ip,
@@ -186,15 +198,19 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
       'certificate_added', 
       parsed.subject, 
       true, 
-      `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256.substring(0, 16)}...`
+      `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256}`
     );
 
-    for (const v of dnsVerifications) {
-      await createAuditLogEntry(env, ca.id, 'dns', v.domain, v.success, v.error || 'Initial verification passed');
+    for (const [i, v] of dnsVerifications.entries()) {
+      const evidence = await recordEvidence(env, ca.id, dnsEvidence(dnsResults[i], parsed.fingerprint_sha512));
+      await createAuditLogEntry(env, ca.id, 'dns', v.domain, v.success,
+        withEvidence(v.error || 'Initial verification passed', evidence));
     }
 
-    for (const v of ipVerifications) {
-      await createAuditLogEntry(env, ca.id, 'whois', v.ip, v.success, v.error || 'Initial verification passed');
+    for (const [i, v] of ipVerifications.entries()) {
+      const evidence = await recordEvidence(env, ca.id, rdapEvidence(ipResults[i].result, ipResults[i].range, parsed.fingerprint_sha512));
+      await createAuditLogEntry(env, ca.id, 'whois', v.ip, v.success,
+        withEvidence(v.error || 'Initial verification passed', evidence));
     }
   }
 
@@ -224,8 +240,8 @@ export async function handleListCertificates(
   search: string
 ): Promise<Response> {
   const session = env.DB.withSession();
-  const offset = (page - 1) * limit;
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
+  page = safePage;
 
   let whereClause = "WHERE status IN ('active', 'probationary')";
   const params: any[] = [];
@@ -371,37 +387,6 @@ export async function handleGetCertificateDetails(
   );
 }
 
-export async function handleCertificateAuditLog(
-  env: Env,
-  id: string,
-  corsHeaders: Record<string, string>
-): Promise<Response> {
-  if (!id || !/^\d+$/.test(id)) {
-    return new Response(
-      JSON.stringify({ error: "Invalid certificate ID." }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  }
-
-  const results = await env.DB.prepare(`
-    SELECT * FROM verification_log 
-    WHERE ca_id = ? 
-    ORDER BY id DESC
-  `).bind(id).all<any>();
-
-  return new Response(
-    JSON.stringify({
-      ca_id: parseInt(id),
-      logs: results.results.map((log: any) => ({
-        ...log,
-        success: log.success === 1
-      })),
-      total: results.results.length
-    }),
-    { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-  );
-}
-
 // ============================================
 // ROUTE DISPATCHER
 // ============================================
@@ -429,15 +414,7 @@ export async function handleCertificateRoutes(
     request.method === 'GET' &&
     url.pathname === '/api/certificates'
   ) {
-    const page = Math.max(
-      1,
-      parseInt(url.searchParams.get('page') ?? '1', 10)
-    );
-
-    const limit = Math.max(
-      1,
-      parseInt(url.searchParams.get('limit') ?? '50', 10)
-    );
+    const { page, limit } = paginationFromURL(url);
 
     const search =
       url.searchParams.get('search') ?? '';

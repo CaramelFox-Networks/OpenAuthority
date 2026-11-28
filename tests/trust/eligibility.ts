@@ -1,210 +1,164 @@
-import {
-  describe,
-  it,
-  expect,
-  vi,
-} from "vitest";
+import "reflect-metadata";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createTestD1 } from "../helpers/d1";
+import { appendAt, insertCA, eligibleHistory, signingKeys, DAY, HOUR, TestCA } from "../helpers/log";
+import { createCheckpoint } from "../../src/merkle/checkpoints";
+import { computeLeafHash } from "../../src/merkle/tree";
+import { verifyCertificateEligibility } from "../../src/trust/eligibility";
+import { replayStatus, canonicalEntry, LogEntryRow } from "../../src/trust/log-eligibility";
 
-vi.mock("../../src/utils", () => ({
-  canonicalizeJSON: vi.fn(() => "{}")
-}));
+let db: ReturnType<typeof createTestD1>;
+let env: any;
+let ca: TestCA;
 
-vi.mock("../../src/merkle", () => ({
-  computeLeafHash: vi.fn(async () => "VALID_HASH")
-}));
+const eligibility = (row: Partial<{ status: string }> = {}) =>
+  verifyCertificateEligibility(env, { id: ca.id, status: row.status ?? "active", fingerprint_sha256: ca.fingerprint_sha256 });
 
-function createEnv(overrides: any = {}) {
-  return {
-    DB: {
-      prepare(sql: string) {
-        return {
-          bind() {
-            return {
-              first: async () => {
-                if (
-                  sql.includes("certificate_added")
-                ) {
-                  return overrides.addedEvent ??
-                    { id: 1 };
-                }
+beforeEach(async () => {
+  db = createTestD1();
+  env = { DB: db, ...(await signingKeys()) };
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network disabled in tests"); }));
+  for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => {});
+  ca = await insertCA(db);
+});
 
-                if (
-                  sql.includes("COUNT(*)")
-                ) {
-                  return overrides.auditCount ??
-                    { count: 28 };
-                }
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-                if (
-                  sql.includes("certificate_promoted")
-                ) {
-                  return overrides.promotedEvent ??
-                    { id: 2 };
-                }
+describe("log-derived eligibility (fail closed)", () => {
+  it("is eligible with a complete, checkpointed history", async () => {
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    expect(await eligibility()).toEqual({ eligible: true });
+  });
 
-                if (
-                  sql.includes("checked_at")
-                ) {
-                  return overrides.recentCheck ?? {
-                    checked_at:
-                      new Date().toISOString()
-                  };
-                }
+  it("accepts the 16-hex fingerprint prefix older certificate_added entries used", async () => {
+    await eligibleHistory(env, ca, new Date(), { legacyFingerprint: true });
+    await createCheckpoint(env);
+    expect((await eligibility()).eligible).toBe(true);
+  });
 
-                return null;
-              },
+  it("rejects a row whose hashes were nulled out (the old bypass)", async () => {
+    await eligibleHistory(env, ca, new Date(), { promote: false });
+    await createCheckpoint(env);
+    // The old check skipped rows without a leaf hash, so an attacker could turn
+    // any checkpointed row into a promotion without touching the tree.
+    db.raw.prepare(`
+      UPDATE verification_log SET check_type = 'certificate_promoted', leaf_hash = NULL, nonce = NULL
+      WHERE ca_id = ? AND tree_position = 5
+    `).run(ca.id);
+    expect((await eligibility()).reason).toMatch(/no leaf hash or nonce/);
+  });
 
-              all: async () => ({
-                results:
-                  overrides.criticalEntries ??
-                  [
-                    {
-                      id: 1,
-                      ca_id: 1,
-                      check_type:
-                        "certificate_added",
-                      target: "x",
-                      success: 1,
-                      details: "{}",
-                      checked_at:
-                        new Date().toISOString(),
-                      nonce: "abc",
-                      tree_position: 1,
-                      leaf_hash:
-                        "VALID_HASH"
-                    }
-                  ]
-              })
-            };
-          }
-        };
-      }
-    }
-  } as any;
-}
+  it("a unique position means rows cannot be injected inside a checkpoint", async () => {
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    expect(() => db.raw.prepare(`
+      INSERT INTO verification_log (ca_id, check_type, target, success, details, checked_at, tree_position)
+      VALUES (?, 'certificate_promoted', 't', 1, 'x', 'x', 3)
+    `).run(ca.id)).toThrow(/UNIQUE/);
+  });
 
-import {
-  verifyCertificateEligibility
-} from "../../src/trust/eligibility";
+  it("rejects an edited entry", async () => {
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    db.raw.prepare("UPDATE verification_log SET details = 'edited' WHERE check_type = 'dns' AND ca_id = ? AND tree_position = 3").run(ca.id);
+    expect((await eligibility()).reason).toMatch(/does not match its leaf hash/);
+  });
 
-describe("status validation", () => {
-  it("rejects inactive cert", async () => {
-    const result =
-      await verifyCertificateEligibility(
-        createEnv(),
-        {
-          id: 1,
-          status: "pending",
-          created_at:
-            "2020-01-01T00:00:00Z",
-          fingerprint_sha256: "abc"
-        }
-      );
+  it("rejects a rewritten row whose new leaf hash is not the leaf in the signed tree", async () => {
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    const row = db.raw.prepare("SELECT * FROM verification_log WHERE check_type = 'certificate_promoted'").get() as LogEntryRow;
+    const forged = { ...row, details: "promoted (forged)" };
+    const leaf = await computeLeafHash(canonicalEntry(forged));
+    db.raw.prepare("UPDATE verification_log SET details = ?, leaf_hash = ? WHERE tree_position = ?")
+      .run(forged.details, leaf, row.tree_position);
+    expect((await eligibility()).reason).toMatch(/not the leaf in the signed tree/);
+  });
 
-    expect(result.eligible).toBe(false);
-    expect(result.reason)
-      .toContain("active");
+  it("ignores entries newer than the latest checkpoint", async () => {
+    await eligibleHistory(env, ca, new Date(), { promote: false });
+    await createCheckpoint(env);
+    await appendAt(env, { caId: ca.id, checkType: "certificate_promoted", target: ca.subject, checkedAt: new Date(), details: "promoted" });
+    expect((await eligibility()).reason).toMatch(/Log status is probationary/);
+    await createCheckpoint(env);
+    expect((await eligibility()).eligible).toBe(true);
+  });
+
+  it("requires the database AND the log to say active", async () => {
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    expect((await eligibility({ status: "revoked" })).eligible).toBe(false);
+
+    await appendAt(env, { caId: ca.id, checkType: "certificate_revoked", target: ca.subject, checkedAt: new Date(), success: false, details: "revoked" });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/Log status is revoked/);
+  });
+
+  it("restores eligibility on reinstatement", async () => {
+    await eligibleHistory(env, ca);
+    await appendAt(env, { caId: ca.id, checkType: "certificate_revoked", target: ca.subject, checkedAt: new Date(Date.now() - HOUR), success: false, details: "revoked" });
+    await appendAt(env, { caId: ca.id, checkType: "certificate_reinstated", target: ca.subject, checkedAt: new Date(Date.now() - HOUR / 2),
+      details: "Certificate reinstated. Restored status: active. Scheduled for immediate re-verification." });
+    await createCheckpoint(env);
+    expect((await eligibility()).eligible).toBe(true);
+  });
+
+  it("rejects a certificate_added entry that names another certificate", async () => {
+    const other = await insertCA(db, { dns: "other.example", serial: "02" });
+    await eligibleHistory(env, { ...ca, fingerprint_sha256: other.fingerprint_sha256 });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/does not name this certificate/);
+  });
+
+  it("rejects stale, too-few, probationary and expired cases", async () => {
+    await eligibleHistory(env, ca, new Date(), { lastCheckHoursAgo: 60 });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/too old/);
+
+    db = createTestD1(); env = { ...env, DB: db }; ca = await insertCA(db);
+    await eligibleHistory(env, ca, new Date(), { checks: 20 });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/Insufficient verifications: 20\/28/);
+
+    db = createTestD1(); env = { ...env, DB: db }; ca = await insertCA(db);
+    await eligibleHistory(env, ca, new Date(), { addedDaysAgo: 6.9 });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/Probationary period/);
+
+    db = createTestD1(); env = { ...env, DB: db }; ca = await insertCA(db, { notAfter: new Date(Date.now() - DAY) });
+    await eligibleHistory(env, ca);
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/expired/);
+  });
+
+  it("is not eligible before any checkpoint exists", async () => {
+    await eligibleHistory(env, ca);
+    expect((await eligibility()).reason).toMatch(/No signed checkpoint/);
   });
 });
 
-it("rejects probationary certificate", async () => {
-  const result =
-    await verifyCertificateEligibility(
-      createEnv(),
-      {
-        id: 1,
-        status: "active",
-        created_at:
-          new Date().toISOString(),
-        fingerprint_sha256: "abc"
-      }
-    );
+describe("replayStatus", () => {
+  const ev = (check_type: string, details = ""): LogEntryRow =>
+    ({ ca_id: 1, check_type, target: "", success: true, details, checked_at: "", nonce: "n", leaf_hash: "h", tree_position: 0 });
 
-  expect(result.eligible).toBe(false);
+  it("follows the lifecycle", () => {
+    expect(replayStatus([])).toBe("none");
+    expect(replayStatus([ev("certificate_added")])).toBe("probationary");
+    expect(replayStatus([ev("certificate_added"), ev("certificate_promoted")])).toBe("active");
+    expect(replayStatus([ev("certificate_added"), ev("certificate_promoted"), ev("constraints_reevaluated")])).toBe("probationary");
+    expect(replayStatus([ev("certificate_added"), ev("certificate_promoted"), ev("certificate_revoked")])).toBe("revoked");
+    expect(replayStatus([ev("certificate_added"), ev("certificate_expired")])).toBe("expired");
+  });
+
+  it("only reinstates from revoked, to the recorded status", () => {
+    const revoked = [ev("certificate_added"), ev("certificate_promoted"), ev("certificate_revoked")];
+    expect(replayStatus([...revoked, ev("certificate_reinstated", "Restored status: active.")])).toBe("active");
+    expect(replayStatus([...revoked, ev("certificate_reinstated", "Restored status: probationary (stored...)")])).toBe("probationary");
+    expect(replayStatus([ev("certificate_added"), ev("certificate_expired"), ev("certificate_reinstated", "Restored status: active.")])).toBe("expired");
+    expect(replayStatus([...revoked, ev("certificate_promoted")])).toBe("revoked");
+  });
 });
-
-it("rejects insufficient verifications", async () => {
-  const result =
-    await verifyCertificateEligibility(
-      createEnv({
-        auditCount: { count: 0 }
-      }),
-      validCert()
-    );
-
-  expect(result.eligible)
-    .toBe(false);
-});
-
-it("rejects stale verification", async () => {
-  const result =
-    await verifyCertificateEligibility(
-      createEnv({
-        recentCheck: {
-          checked_at:
-            "2020-01-01T00:00:00Z"
-        }
-      }),
-      validCert()
-    );
-
-  expect(result.reason)
-    .toContain("too old");
-});
-
-import { computeLeafHash }
-  from "../../src/merkle";
-
-it("rejects hash mismatch", async () => {
-  vi.mocked(computeLeafHash)
-    .mockResolvedValueOnce(
-      "COMPUTED"
-    );
-
-  const result =
-    await verifyCertificateEligibility(
-      createEnv({
-        criticalEntries: [
-          {
-            id: 9,
-            ca_id: 1,
-            check_type:
-              "certificate_added",
-            target: "x",
-            success: 1,
-            details: "{}",
-            checked_at:
-              new Date().toISOString(),
-            nonce: "abc",
-            tree_position: 1,
-            leaf_hash: "OTHER"
-          }
-        ]
-      }),
-      validCert()
-    );
-
-  expect(result.reason)
-    .toContain("integrity");
-});
-
-it("returns eligible", async () => {
-  const result =
-    await verifyCertificateEligibility(
-      createEnv(),
-      validCert()
-    );
-
-  expect(result)
-    .toEqual({ eligible: true });
-});
-
-function validCert() {
-  return {
-    id: 1,
-    status: "active",
-    created_at:
-      "2020-01-01T00:00:00Z",
-    fingerprint_sha256: "abc"
-  };
-}

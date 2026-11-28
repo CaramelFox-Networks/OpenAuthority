@@ -86,9 +86,11 @@ export default {
 
       return new Response("Not Found", { status: 404, headers: corsHeaders });
     } catch (e: unknown) {
-      console.error("Error:", e);
+      // Details go to the logs, not to clients.
+      const errorId = crypto.randomUUID();
+      console.error(`Error ${errorId}:`, e);
       return new Response(
-        JSON.stringify({ error: e instanceof Error ? e.message : "Unknown error" }),
+        JSON.stringify({ error: "Internal error", errorId }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }

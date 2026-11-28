@@ -12,11 +12,13 @@
 
 import { validateDomainStrict } from "./domain";
 
-export async function safeDNSLookup(
+type LookupResult = { success: boolean; error?: string };
+
+export async function safeDNSLookup<T extends LookupResult>(
   domain: string,
   fingerprint: string,
-  lookupFn: (domain: string, fingerprint: string) => Promise<{ success: boolean; error?: string }>
-): Promise<{ success: boolean; error?: string; normalizedDomain?: string }> {
+  lookupFn: (domain: string, fingerprint: string) => Promise<T>
+): Promise<(T | LookupResult) & { normalizedDomain?: string }> {
   const validation = validateDomainStrict(domain);
   if (!validation.isValid) {
     return { success: false, error: `Invalid domain: ${validation.error}` };

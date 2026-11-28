@@ -147,6 +147,13 @@ class Deployment:
         self.rekor_key = ec.generate_private_key(ec.SECP256R1())
         self.entries, self.checkpoints, self.rekor_entries = [], [], []
         self.extra_index = []  # extra Rekor UUIDs returned by the index search
+        self.legacy_tree_head = False
+        self.cas = []            # [{"id", "pem", "fingerprint_sha256", "fingerprint_sha512", "not_after", "subject"}]
+        self.release_ca_ids = None   # None: no release published; else the CA ids to include
+        self.release_mutator = None
+        self.evidence = {}       # sha256 -> bytes
+        self.evidence_resolvers = 2     # resolvers that return the record in synthetic evidence
+        self.evidence_record = None     # override the TXT record the resolvers return
         self.retired = []
         self.add_entries(n_entries, checkpoint_every)
 
@@ -171,10 +178,10 @@ class Deployment:
     def tree(self):
         return M.Tree([H(e["leaf_hash"]) for e in self.entries])
 
-    def checkpoint(self):
+    def checkpoint(self, ts=None):
         t, n = self.tree(), len(self.entries)
         prev = self.checkpoints[-1] if self.checkpoints else None
-        ts = T0 + timedelta(minutes=n, seconds=30)
+        ts = ts or (T0 + timedelta(minutes=n, seconds=30))
         c = {"id": len(self.checkpoints) + 1, "tree_size": n, "root_hash": t.root(n).hex(), "timestamp": iso(ts),
              "previous_checkpoint_hash": prev["checkpoint_hash"] if prev else "GENESIS"}
         self.sign_checkpoint(c)
@@ -194,6 +201,113 @@ class Deployment:
         c["signature"] = p1363(self.oa_key, M.jcs({"version": "1.0.0", "treeSize": c["tree_size"],
                                                    "rootHash": c["root_hash"], "timestamp": c["timestamp"],
                                                    "previousSTH": c["previous_checkpoint_hash"]}).encode())
+
+    # ---- CAs and releases ----
+    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10):
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Test CA {ca_id}")])
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                .serial_number(ca_id).not_valid_before(now - timedelta(days=30))
+                .not_valid_after(now + timedelta(days=365))
+                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+                .sign(key, hashes.SHA256()))
+        der = cert.public_bytes(serialization.Encoding.DER)
+        pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+        ca = {"id": ca_id, "pem": pem, "subject": f"CN=Test CA {ca_id}",
+              "fingerprint_sha256": hashlib.sha256(der).hexdigest(),
+              "fingerprint_sha512": hashlib.sha512(der).hexdigest(),
+              "not_after": iso(now + timedelta(days=365))}
+        self.cas.append(ca)
+        pending = self.__dict__.setdefault("pending", [])
+        def add(check_type, at, details, success=True):
+            if check_type == "dns":
+                details = f"Verified [evidence sha256:{self.make_dns_evidence(ca, 'ca.test')}]"
+            pending.append((at, ca_id, check_type, details, success))
+        add("certificate_added", now - timedelta(days=10),
+            f"Certificate added to trust store. Subject: {ca['subject']}, Fingerprint: {ca['fingerprint_sha256']}")
+        for k in range(checks - 1, -1, -1):
+            at = now - timedelta(hours=2 + 6 * k)
+            if promote and k == 11:
+                add("certificate_promoted", at - timedelta(seconds=1), "promoted")
+            add("dns", at, "Verified")
+        return ca
+
+    @staticmethod
+    def dns_wire(qname, txts):
+        out = bytearray([0x12, 0x34, 0x81, 0x80, 0, 1, 0, len(txts), 0, 0, 0, 0])
+        for label in qname.split("."):
+            out += bytes([len(label)]) + label.encode()
+        out += b"\x00\x00\x10\x00\x01"
+        for t in txts:
+            b = t.encode()
+            out += b"\xc0\x0c\x00\x10\x00\x01\x00\x00\x00\x3c" + (len(b) + 1).to_bytes(2, "big") + bytes([len(b)]) + b
+        return bytes(out)
+
+    def make_dns_evidence(self, ca, domain):
+        want = f"openauthority-ca-sha512={ca['fingerprint_sha512']}"
+        record = self.evidence_record or want
+        q = f"_openauthority.{domain}"
+        responses = []
+        for i, name in enumerate(["Cloudflare", "Google", "Quad9"]):
+            txts = [record] if i < self.evidence_resolvers else []
+            responses.append({"resolver": name, "query": q, "url": f"https://{name}.test/dns-query?dns=x", "ok": True,
+                              "response": base64.b64encode(self.dns_wire(q, txts)).decode(),
+                              "authenticated": False, "signatures": 0})
+        responses.append({"resolver": "CaramelFox", "query": q, "ok": False, "error": "HTTP 500"})
+        doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": domain, "expected_record": want,
+               "captured_at": "2026-01-01T00:00:00.000Z", "success": True, "responses": responses}
+        raw = M.jcs(doc).encode()
+        h = hashlib.sha256(raw).hexdigest()
+        self.evidence[h] = raw
+        return h
+
+    def flush_ca_history(self):
+        """Append pending CA events in time order, as a real log would interleave them."""
+        for at, ca_id, check_type, details, success in sorted(self.__dict__.pop("pending", []), key=lambda x: x[0]):
+            i = len(self.entries)
+            e = {"id": i + 1, "ca_id": ca_id, "check_type": check_type, "target": "ca.test", "success": success,
+                 "details": details, "checked_at": iso(at), "nonce": hashlib.md5(f"ca{i}".encode()).hexdigest(),
+                 "tree_position": i}
+            self.rehash(e)
+            self.entries.append(e)
+
+    def release_json(self):
+        c = self.checkpoints[-1]
+        t, size = self.tree(), c["tree_size"]
+        rules = {"minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48}
+        certs, docs = [], []
+        for ca in sorted([x for x in self.cas if x["id"] in self.release_ca_ids], key=lambda x: x["fingerprint_sha256"]):
+            mine = [e for e in self.entries[:size] if e["ca_id"] == ca["id"]]
+            status = [e for e in mine if e["check_type"] in M.STATUS_EVENTS]
+            ok = [e for e in mine if e["check_type"] == "dns" and e["success"]]
+            chosen = sorted(status + ok[-1:], key=lambda e: e["tree_position"])
+            entries = []
+            for e in chosen:
+                d = dict(e)
+                d["inclusion_proof"] = {"leaf_index": e["tree_position"], "tree_size": size,
+                                        "path": [h.hex() for h in t.path(e["tree_position"], size)]}
+                entries.append(d)
+            doc = {"fingerprint_sha256": ca["fingerprint_sha256"], "pem": ca["pem"], "entries": entries}
+            docs.append(doc)
+            certs.append({"ca_id": ca["id"], "fingerprint_sha256": ca["fingerprint_sha256"],
+                          "fingerprint_sha512": ca["fingerprint_sha512"], "subject": ca["subject"],
+                          "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(M.jcs(doc).encode()).hexdigest()})
+        bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n{d['pem']}"
+                               for x, d in zip(certs, docs))
+        manifest = {"type": "openauthority-trust-store-release", "release_format": 2, "version": "1.0.0",
+                    "generatedAt": c["timestamp"],
+                    "checkpoint": {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",
+                                                     "previous_checkpoint_hash", "checkpoint_hash", "signature")},
+                    "rules": rules, "certificateCount": len(certs), "certificates": certs,
+                    "contentHash": hashlib.sha256(bundle.encode()).hexdigest(), "canonicalization": "RFC8785-JCS"}
+        rel = {"id": 1, "manifest": manifest, "signature": p1363(self.oa_key, M.jcs(manifest).encode()),
+               "signatureAlgorithm": "ECDSA-P256-SHA256",
+               "manifestSha256": hashlib.sha256(M.jcs(manifest).encode()).hexdigest(), "evidence": docs}
+        if self.release_mutator:
+            self.release_mutator(rel)
+        return {"manifest": manifest, "release": rel}
 
     # ---- Rekor side ----
     def rekor_body(self, checkpoint_hash, signed_data, key=None):
@@ -250,6 +364,11 @@ class Deployment:
 
         class Fake:
             def get(self, url):
+                if "/api/evidence/" in url:
+                    h = url.rsplit("/", 1)[1]
+                    if h not in dep.evidence:
+                        raise M.FetchError("404")
+                    return dep.evidence[h]
                 return json.dumps(dep.route(url)).encode() if not url.endswith("/publicKey") else \
                     serialization.load_der_public_key(spki(dep.rekor_key.public_key())).public_bytes(
                         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -292,11 +411,25 @@ class Deployment:
         path = path[len("/api"):]
         t, n = self.tree(), len(self.entries)
         if path == "/transparency/tree-head":
-            th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(), "timestamp": iso(T0 + timedelta(days=1)),
-                  "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
-            th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp",
-                                                                          "previousSTH")}).encode())
-            return th
+            if self.legacy_tree_head:
+                th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(),
+                      "timestamp": iso(T0 + timedelta(days=1)), "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
+                th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in (
+                    "version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode())
+                return th
+            c = self.checkpoints[-1]
+            return {"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
+                    "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"],
+                    "signature": c["signature"], "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"],
+                    "currentTreeSize": n}
+        if path == "/export":
+            if self.release_ca_ids is None:
+                raise M.FetchError(f"{url}: HTTP 503")
+            return self.release_json()
+        if path == "/certificates":
+            return {"certificates": [{"id": c["id"], "fingerprint_sha256": c["fingerprint_sha256"],
+                                      "not_after": c["not_after"]} for c in self.cas],
+                    "pagination": {"totalPages": 1}}
         if path == "/transparency/public-key":
             return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
         if path == "/audit/export":
@@ -344,6 +477,116 @@ class EndToEnd(unittest.TestCase):
         rep, _ = run(dep, state, **kw)
         f = failed(rep)
         self.assertTrue(any(needle in x for x in f), f"expected a failure containing {needle!r}, got {f}")
+
+    def test_tiny_logs_do_not_hang(self):
+        # Regression: picking 40 distinct consistency pairs looped forever on a 4-leaf tree.
+        for n in (1, 2, 4):
+            dep = Deployment(n_entries=n, checkpoint_every=1)
+            rep, _ = run(dep, full=True)
+            self.assertEqual(failed(rep), [], rep.text())
+
+    def test_log_ahead_of_latest_checkpoint(self):
+        dep = Deployment(n_entries=40, checkpoint_every=7)  # 40 entries, last checkpoint at 35
+        self.assertEqual(dep.checkpoints[-1]["tree_size"], 35)
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+
+    def test_legacy_tree_head_still_supported(self):
+        dep = Deployment(n_entries=35)
+        dep.legacy_tree_head = True
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+
+    def test_tree_head_not_latest_checkpoint(self):
+        dep = Deployment()
+        real = dep.route
+        def route(url):
+            body = real(url)
+            if url.endswith("/transparency/tree-head"):
+                c = dep.checkpoints[-2]
+                body.update({"treeSize": c["tree_size"], "rootHash": c["root_hash"], "timestamp": c["timestamp"],
+                             "previousSTH": c["previous_checkpoint_hash"], "signature": c["signature"],
+                             "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"]})
+            return body
+        dep.route = route
+        self.assertDetects(dep, "Tree head is the latest checkpoint")
+
+    def release_deployment(self, **kw):
+        dep = Deployment()
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        dep.add_eligible_ca(now, ca_id=10)
+        dep.add_eligible_ca(now, ca_id=11, **kw)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        return dep
+
+    def test_release_verifies_and_matches_the_log(self):
+        dep = self.release_deployment()
+        dep.release_ca_ids = {10, 11}
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertTrue(any(c.label.startswith("Every CA in the release is eligible") and c.ok for c in rep.checks))
+
+    def test_release_with_an_ineligible_ca_fails(self):
+        dep = self.release_deployment(promote=False)   # CA 11 never promoted
+        dep.release_ca_ids = {10, 11}
+        self.assertDetects(dep, "Every CA in the release is eligible according to the log")
+
+    def test_release_omitting_an_eligible_ca_only_warns(self):
+        dep = self.release_deployment()
+        dep.release_ca_ids = {10}
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertTrue(any("Every CA the log makes eligible" in c.label for c in rep.warnings()))
+
+    def test_release_tampering(self):
+        cases = {
+            "Manifest signature verifies": lambda r: r["manifest"]["certificates"][0].__setitem__("subject", "CN=Evil"),
+            "evidence entry is not proven": lambda r: r["evidence"][0]["entries"][0]["inclusion_proof"]["path"].__setitem__(0, "ab" * 32),
+            "PEM does not match": lambda r: r["evidence"][0].__setitem__("pem", r["evidence"][1]["pem"]),
+        }
+        for needle, mutate in cases.items():
+            dep = self.release_deployment()
+            dep.release_ca_ids = {10, 11}
+            dep.release_mutator = mutate
+            self.assertDetects(dep, needle)
+
+    def test_evidence_verifies(self):
+        dep = self.release_deployment()
+        dep.release_ca_ids = {10, 11}
+        rep, _ = run(dep, full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        ev = next(c for c in rep.checks if c.label == "Sampled checks with evidence")
+        self.assertIn("56 of 96", ev.detail)  # the 40 base entries predate evidence
+
+    def test_evidence_tampering(self):
+        dep = self.release_deployment()
+        h = next(iter(dep.evidence))
+        dep.evidence[h] = dep.evidence[h].replace(b'"success":true', b'"success":false')
+        self.assertDetects(dep, "does not match the hash in its entry", full=True)
+
+    def test_evidence_with_one_resolver_fails(self):
+        dep = Deployment()
+        dep.evidence_resolvers = 1
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        dep.add_eligible_ca(now, ca_id=10)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        self.assertDetects(dep, "do not show 2 resolvers", full=True)
+
+    def test_evidence_for_another_record_fails(self):
+        dep = Deployment()
+        dep.evidence_record = "openauthority-ca-sha512=" + "00" * 64
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        dep.add_eligible_ca(now, ca_id=10)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        self.assertDetects(dep, "do not show 2 resolvers", full=True)
+
+    def test_no_release_yet_only_warns(self):
+        dep = self.release_deployment()
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
 
     def test_edited_entry(self):
         dep = Deployment()

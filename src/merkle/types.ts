@@ -93,31 +93,6 @@ export interface RekorEntry {
   };
 }
 
-export interface TrustStoreSnapshot {
-  version: string;
-  generatedAt: string;
-  treeHead: SignedTreeHead;
-  certificates: Array<{
-    fingerprint_sha256: string;
-    subject: string;
-    pem_data: string;
-    addedAt: string;
-    lastVerified: string;
-    inclusionProof: MerkleProof;
-  }>;
-  auditLog: VerifiableLogEntry[];
-  validationRules: {
-    minSuccessfulVerifications: number;
-    probationaryPeriodDays: number;
-    verificationStalenessHours: number;
-    maxConsecutiveFailures: number;
-  };
-  externalAnchors: ExternalAnchor[];
-  contentHash: string;
-  signature?: string;
-  canonicalization?: string;
-}
-
 export interface ValidatedDomain {
   original: string;
   normalized: string;

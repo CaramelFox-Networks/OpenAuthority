@@ -1,0 +1,183 @@
+/*
+ * OpenAuthority
+ * Copyright (C) 2026 CaramelFox Networks LLC
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import { MIN_SUCCESSFUL_VERIFICATIONS, PROBATIONARY_PERIOD_DAYS, VERIFICATION_STALENESS_HOURS } from "../config";
+import { computeLeafHash } from "../merkle/tree";
+import { canonicalizeJSON } from "../utils/json";
+
+// ============================================================
+// ELIGIBILITY, DERIVED FROM THE LOG ALONE
+// ============================================================
+//
+// Whether a CA belongs in the trust store is decided only from its log
+// entries that are covered by a signed checkpoint, evaluated at that
+// checkpoint's time. The database's status column is not consulted here.
+// Given the same log prefix, anyone gets the same answer, which is what lets
+// a monitor recompute and check every trust store release.
+//
+// The rules (also documented in docs/TRUST_STORE_RELEASES.md):
+//   1. every entry for the CA has a leaf hash and nonce, and the leaf hash
+//      recomputes from the entry
+//   2. a certificate_added entry names this certificate's SHA-256 fingerprint
+//   3. replaying status events gives "active"
+//   4. at least MIN_SUCCESSFUL_VERIFICATIONS successful dns/whois checks
+//   5. the most recent successful check is within VERIFICATION_STALENESS_HOURS
+//   6. PROBATIONARY_PERIOD_DAYS have passed since certificate_added
+//   7. the certificate has not expired
+
+export interface LogEntryRow {
+  id?: number;
+  ca_id: number;
+  check_type: string;
+  target: string;
+  success: boolean | number;
+  details: string;
+  checked_at: string;
+  nonce: string | null;
+  leaf_hash: string | null;
+  tree_position: number;
+}
+
+export interface EligibilityRules {
+  minSuccessfulVerifications: number;
+  probationaryPeriodDays: number;
+  verificationStalenessHours: number;
+}
+
+export const DEFAULT_RULES: EligibilityRules = {
+  minSuccessfulVerifications: MIN_SUCCESSFUL_VERIFICATIONS,
+  probationaryPeriodDays: PROBATIONARY_PERIOD_DAYS,
+  verificationStalenessHours: VERIFICATION_STALENESS_HOURS
+};
+
+export type LogStatus = 'none' | 'probationary' | 'active' | 'revoked' | 'expired';
+
+export const STATUS_EVENTS = [
+  'certificate_added', 'certificate_promoted', 'constraints_reevaluated',
+  'certificate_revoked', 'certificate_expired', 'certificate_reinstated'
+] as const;
+
+export interface EligibilityResult {
+  eligible: boolean;
+  reason?: string;
+  status: LogStatus;
+  successfulVerifications: number;
+  /** Entries a client needs to re-check the decision: every status event and the latest successful check. */
+  evidence: LogEntryRow[];
+}
+
+/** The canonical JSON an entry's leaf hash commits to. */
+export function canonicalEntry(e: LogEntryRow): string {
+  return canonicalizeJSON({
+    ca_id: e.ca_id,
+    check_type: e.check_type,
+    target: e.target,
+    success: e.success === true || e.success === 1,
+    details: e.details,
+    checked_at: e.checked_at,
+    nonce: e.nonce,
+    tree_position: e.tree_position
+  });
+}
+
+const isSuccess = (e: LogEntryRow) => e.success === true || e.success === 1;
+
+/** True if a certificate_added entry names this fingerprint (full, or the 16-hex prefix older entries used). */
+export function addedEntryNamesFingerprint(e: LogEntryRow, fingerprintSha256: string): boolean {
+  const fp = fingerprintSha256.toLowerCase();
+  const d = (e.details || "").toLowerCase();
+  return d.includes(`fingerprint: ${fp}`) || d.includes(`fingerprint: ${fp.substring(0, 16)}...`);
+}
+
+/** Replay status events in log order. */
+export function replayStatus(entries: LogEntryRow[]): LogStatus {
+  let status: LogStatus = 'none';
+  for (const e of entries) {
+    switch (e.check_type) {
+      case 'certificate_added': status = 'probationary'; break;
+      case 'certificate_promoted': if (status !== 'revoked' && status !== 'expired') status = 'active'; break;
+      case 'constraints_reevaluated': if (status !== 'revoked' && status !== 'expired') status = 'probationary'; break;
+      case 'certificate_revoked': status = 'revoked'; break;
+      case 'certificate_expired': status = 'expired'; break;
+      case 'certificate_reinstated': {
+        const m = /Restored status: (active|probationary)/.exec(e.details || "");
+        if (status === 'revoked' && m) status = m[1] as LogStatus;
+        break;
+      }
+    }
+  }
+  return status;
+}
+
+export async function evaluateEligibility(
+  entries: LogEntryRow[],
+  cert: { fingerprint_sha256: string; not_after: string },
+  asOf: Date,
+  rules: EligibilityRules = DEFAULT_RULES
+): Promise<EligibilityResult> {
+  const sorted = [...entries].sort((a, b) => a.tree_position - b.tree_position);
+  const statusEvents = sorted.filter(e => (STATUS_EVENTS as readonly string[]).includes(e.check_type));
+  const checks = sorted.filter(e => e.check_type === 'dns' || e.check_type === 'whois');
+  const successes = checks.filter(isSuccess);
+  const latestSuccess = successes[successes.length - 1];
+  const evidence = latestSuccess ? [...statusEvents, latestSuccess].sort((a, b) => a.tree_position - b.tree_position)
+                                 : statusEvents;
+  const result = (eligible: boolean, status: LogStatus, reason?: string): EligibilityResult =>
+    ({ eligible, reason, status, successfulVerifications: successes.length, evidence });
+
+  // 1. Integrity of every entry, not just the important ones
+  for (const e of sorted) {
+    if (!e.leaf_hash || !e.nonce) {
+      return result(false, 'none', `Log entry at position ${e.tree_position} has no leaf hash or nonce`);
+    }
+    if (await computeLeafHash(canonicalEntry(e)) !== e.leaf_hash) {
+      return result(false, 'none', `Log entry at position ${e.tree_position} does not match its leaf hash`);
+    }
+  }
+
+  // 2. The log says this certificate was added
+  const added = sorted.find(e => e.check_type === 'certificate_added');
+  if (!added) return result(false, 'none', 'No certificate_added entry in the log');
+  if (!addedEntryNamesFingerprint(added, cert.fingerprint_sha256)) {
+    return result(false, 'none', 'certificate_added entry does not name this certificate');
+  }
+
+  // 3. Status
+  const status = replayStatus(sorted);
+  if (status !== 'active') return result(false, status, `Log status is ${status}`);
+
+  // 6. Probation, measured from the log
+  const probationEnds = new Date(added.checked_at).getTime() + rules.probationaryPeriodDays * 86400_000;
+  if (asOf.getTime() < probationEnds) {
+    return result(false, status, 'Probationary period has not ended');
+  }
+
+  // 4. Enough successful verifications
+  if (successes.length < rules.minSuccessfulVerifications) {
+    return result(false, status,
+      `Insufficient verifications: ${successes.length}/${rules.minSuccessfulVerifications}`);
+  }
+
+  // 5. Recently verified
+  if (!latestSuccess) return result(false, status, 'No successful verification in the log');
+  const age = asOf.getTime() - new Date(latestSuccess.checked_at).getTime();
+  if (age > rules.verificationStalenessHours * 3600_000) {
+    return result(false, status, `Last successful verification too old: ${latestSuccess.checked_at}`);
+  }
+
+  // 7. Not expired
+  if (!(new Date(cert.not_after).getTime() > asOf.getTime())) {
+    return result(false, status, 'Certificate has expired');
+  }
+
+  return result(true, status);
+}

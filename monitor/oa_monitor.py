@@ -66,7 +66,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -399,6 +399,9 @@ class Snapshot:
     inclusion: dict[int, dict]
     consistency: dict[tuple[int, int], dict]
     taken_at: float = 0.0
+    release: Optional[dict] = None          # /api/export?format=json, or None if not published
+    certificates: list = field(default_factory=list)  # /api/certificates (active + probationary)
+    evidence: dict = field(default_factory=dict)      # sha256 -> exact bytes served by /api/evidence/<sha256>
 
 
 class OpenAuthorityAPI:
@@ -427,8 +430,11 @@ class OpenAuthorityAPI:
             checkpoints = self.checkpoints()
             export = self.json("/audit/export?format=json")
             after = self.json("/transparency/tree-head")
-            if (before["treeSize"], before["rootHash"]) == (after["treeSize"], after["rootHash"]) \
-                    and export["merkle_tree"]["size"] == after["treeSize"]:
+            stable = (before["treeSize"], before["rootHash"], before.get("currentTreeSize")) == \
+                (after["treeSize"], after["rootHash"], after.get("currentTreeSize"))
+            # A published head (checkpoint) may lag the log; a legacy head covers all of it.
+            covered = after.get("currentTreeSize", after["treeSize"])
+            if stable and export["merkle_tree"]["size"] == covered:
                 break
         else:
             raise FetchError("log kept changing while being read; try again")
@@ -438,7 +444,31 @@ class OpenAuthorityAPI:
         consistency = {}
         for m, n in consistency_pairs(after["treeSize"]):
             consistency[(m, n)] = self.json(f"/transparency/consistency?oldSize={m}&newSize={n}")
-        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at)
+        try:
+            release = self.json("/export?format=json")
+            release = release if "release" in release else None   # pre-release servers
+        except FetchError as e:
+            if "HTTP 503" not in str(e):
+                raise
+            release = None
+        certs, page = [], 1
+        while True:
+            body = self.json(f"/certificates?page={page}&limit=100")
+            certs += body["certificates"]
+            if page >= body["pagination"].get("totalPages", 1):
+                break
+            page += 1
+        evidence = {}
+        ids = set(inclusion)
+        for l in logs:
+            if l["id"] in ids and l["check_type"] in ("dns", "whois"):
+                m = EVIDENCE_REF.search(l.get("details") or "")
+                if m and m.group(1) not in evidence:
+                    try:
+                        evidence[m.group(1)] = self.http.get(f"{self.base}/evidence/{m.group(1)}")
+                    except FetchError:
+                        evidence[m.group(1)] = None
+        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence)
 
 
 class Sigstore:
@@ -507,13 +537,26 @@ def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
     th = snap.tree_head
     R.add(S, "Export root equals recomputed root",
           snap.export["merkle_tree"] == {"root": root, "size": n})
-    R.add(S, "Signed tree head equals recomputed root", th["treeSize"] == n and th["rootHash"] == root)
     msg = jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode()
     R.add(S, "Tree head signature verifies with the pinned key",
           bool(th.get("signature")) and ecdsa_p1363_ok(key_pub, th["signature"], msg))
-    if snap.checkpoints:
-        R.add(S, "Tree head chains to the latest checkpoint",
-              th["previousSTH"] == snap.checkpoints[-1]["checkpoint_hash"])
+    if "checkpointHash" in th:
+        # Published head = the latest stored checkpoint (never signed on demand).
+        latest = snap.checkpoints[-1] if snap.checkpoints else None
+        R.add(S, "Tree head is the latest checkpoint", bool(latest) and (
+            th["checkpointId"], th["checkpointHash"], th["treeSize"], th["rootHash"], th["timestamp"],
+            th["previousSTH"], th.get("signature")) == (
+            latest["id"], latest["checkpoint_hash"], latest["tree_size"], latest["root_hash"],
+            latest["timestamp"], latest["previous_checkpoint_hash"], latest.get("signature")))
+        R.add(S, "Tree head root equals MTH of its tree size",
+              1 <= th["treeSize"] <= n and tree.root(th["treeSize"]).hex() == th["rootHash"])
+        R.add(S, "Reported current size equals the log", th.get("currentTreeSize") == n)
+    else:
+        # Legacy: a head signed on request over the whole log.
+        R.add(S, "Signed tree head equals recomputed root", th["treeSize"] == n and th["rootHash"] == root)
+        if snap.checkpoints:
+            R.add(S, "Tree head chains to the latest checkpoint",
+                  th["previousSTH"] == snap.checkpoints[-1]["checkpoint_hash"])
     return tree, by_pos
 
 
@@ -828,6 +871,293 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
         os.unlink(path)
 
 
+# ======================================================================
+# Verification evidence
+# ======================================================================
+
+EVIDENCE_REF = re.compile(r"\[evidence sha256:([0-9a-f]{64})\]")
+
+
+def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
+    """Read a (possibly compressed) DNS name; returns (name, offset after it)."""
+    labels, end = [], None
+    while True:
+        if off >= len(data) or depth > 20:
+            raise ValueError("bad name")
+        n = data[off]
+        if n == 0:
+            off += 1
+            break
+        if n & 0xC0 == 0xC0:
+            ptr = ((n & 0x3F) << 8) | data[off + 1]
+            if end is None:
+                end = off + 2
+            name, _ = _dns_name(data, ptr, depth + 1)
+            labels.append(name)
+            off = None
+            break
+        labels.append(data[off + 1:off + 1 + n].decode("ascii", "replace"))
+        off += 1 + n
+    return ".".join(l for l in labels if l), (end if end is not None else off)
+
+
+def parse_dns_txt(data: bytes) -> dict:
+    """Minimal independent DNS response parser: question, TXT answers, AD bit, RRSIG count."""
+    if len(data) < 12:
+        raise ValueError("short")
+    flags = (data[2] << 8) | data[3]
+    qd, an = (data[4] << 8) | data[5], (data[6] << 8) | data[7]
+    off, questions = 12, []
+    for _ in range(qd):
+        name, off = _dns_name(data, off)
+        questions.append(name.lower())
+        off += 4
+    txt, sigs = [], 0
+    for _ in range(an):
+        _, off = _dns_name(data, off)
+        rtype = (data[off] << 8) | data[off + 1]
+        rdlen = (data[off + 8] << 8) | data[off + 9]
+        rd = data[off + 10: off + 10 + rdlen]
+        off += 10 + rdlen
+        if rtype == 46:
+            sigs += 1
+        elif rtype == 16:
+            parts, i = [], 0
+            while i < len(rd):
+                parts.append(rd[i + 1: i + 1 + rd[i]])
+                i += 1 + rd[i]
+            txt.append(b"".join(parts).decode("utf-8", "replace"))
+    return {"is_response": bool(flags & 0x8000), "ad": bool(flags & 0x20), "questions": questions,
+            "txt": txt, "rrsigs": sigs}
+
+
+def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
+    S = "Verification evidence"
+    fp512 = {c["id"]: c.get("fingerprint_sha512") for c in snap.certificates}
+    if snap.release:
+        for c in snap.release["release"]["manifest"]["certificates"]:
+            fp512.setdefault(c["ca_id"], c["fingerprint_sha512"])
+    sampled = [l for l in by_pos if l["id"] in snap.inclusion and l["check_type"] in ("dns", "whois")]
+    with_ref = [(l, EVIDENCE_REF.search(l.get("details") or "")) for l in sampled]
+    with_ref = [(l, m.group(1)) for l, m in with_ref if m]
+    R.add(S, "Sampled checks with evidence", True, f"{len(with_ref)} of {len(sampled)} sampled checks reference evidence")
+    if not with_ref:
+        return
+    bad: dict[str, list] = {}
+    signed = authenticated = 0
+    for l, ref in with_ref:
+        def fail(label):
+            bad.setdefault(label, []).append(l["id"])
+        raw = snap.evidence.get(ref)
+        if raw is None:
+            fail("evidence is not retrievable"); continue
+        if hashlib.sha256(raw).hexdigest() != ref:
+            fail("evidence does not match the hash in its entry"); continue
+        doc = json.loads(raw)
+        if doc.get("success") != bool(l["success"]):
+            fail("evidence result differs from the entry")
+        expected_fp = fp512.get(l["ca_id"])
+        if l["check_type"] == "dns":
+            if doc.get("type") != "openauthority-dns-evidence" or doc.get("domain") != l["target"]:
+                fail("evidence is for a different check"); continue
+            want = doc.get("expected_record", "")
+            if expected_fp and want != f"openauthority-ca-sha512={expected_fp.lower()}":
+                fail("evidence expects another certificate's record")
+            if l["success"]:
+                agree: dict[str, set] = {}
+                for r in doc.get("responses", []):
+                    if not r.get("ok") or not r.get("response"):
+                        continue
+                    try:
+                        msg = parse_dns_txt(b64d(r["response"]))
+                    except Exception:
+                        continue
+                    q = r.get("query", "").lower()
+                    signed += msg["rrsigs"] > 0
+                    authenticated += msg["ad"]
+                    if msg["is_response"] and msg["questions"] == [q] and any(
+                            re.sub(r"\s+", "", t).lower() == want.lower() for t in msg["txt"]):
+                        agree.setdefault(q, set()).add(r["resolver"])
+                if not any(len(v) >= 2 for v in agree.values()):
+                    fail("raw responses do not show 2 resolvers returning the record")
+        else:
+            if doc.get("type") != "openauthority-rdap-evidence" or doc.get("range") != l["target"]:
+                fail("evidence is for a different check"); continue
+            if expected_fp and doc.get("expected_hash") != expected_fp.lower():
+                fail("evidence expects another certificate's hash")
+            if l["success"]:
+                remarks = (doc.get("response") or {}).get("remarks") or []
+                text = " ".join(d for r in remarks for d in (r.get("description") or []) if isinstance(d, str)).lower()
+                if doc.get("expected_hash", "-") not in text:
+                    fail("RDAP response does not contain the hash in its remarks")
+    for label in ["evidence is not retrievable", "evidence does not match the hash in its entry",
+                  "evidence result differs from the entry", "evidence is for a different check",
+                  "evidence expects another certificate's record", "evidence expects another certificate's hash",
+                  "raw responses do not show 2 resolvers returning the record",
+                  "RDAP response does not contain the hash in its remarks"]:
+        ids = bad.get(label, [])
+        R.add(S, f"No check whose {label}", not ids, _ids(ids) if ids else "")
+    R.facts["dnssec_in_evidence"] = f"{authenticated} AD-flagged, {signed} with RRSIGs"
+
+
+# ======================================================================
+# Trust store releases
+# ======================================================================
+
+STATUS_EVENTS = ("certificate_added", "certificate_promoted", "constraints_reevaluated",
+                 "certificate_revoked", "certificate_expired", "certificate_reinstated")
+
+
+def replay_status(entries: list[dict]) -> str:
+    status = "none"
+    for e in entries:
+        t = e["check_type"]
+        if t == "certificate_added":
+            status = "probationary"
+        elif t == "certificate_promoted" and status not in ("revoked", "expired"):
+            status = "active"
+        elif t == "constraints_reevaluated" and status not in ("revoked", "expired"):
+            status = "probationary"
+        elif t == "certificate_revoked":
+            status = "revoked"
+        elif t == "certificate_expired":
+            status = "expired"
+        elif t == "certificate_reinstated":
+            m = re.search(r"Restored status: (active|probationary)", e.get("details") or "")
+            if status == "revoked" and m:
+                status = m.group(1)
+    return status
+
+
+def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_after: Optional[str],
+                         as_of: datetime, rules: dict) -> tuple[bool, str]:
+    """Independent reimplementation of the eligibility rules (docs/TRUST_STORE_RELEASES.md)."""
+    entries = sorted(entries, key=lambda e: e["tree_position"])
+    for e in entries:
+        if not e.get("leaf_hash") or not e.get("nonce"):
+            return False, "entry without leaf hash"
+    added = next((e for e in entries if e["check_type"] == "certificate_added"), None)
+    if not added:
+        return False, "no certificate_added"
+    if fingerprint is not None:
+        d, fp = (added.get("details") or "").lower(), fingerprint.lower()
+        if f"fingerprint: {fp}" not in d and f"fingerprint: {fp[:16]}..." not in d:
+            return False, "certificate_added names another certificate"
+    status = replay_status(entries)
+    if status != "active":
+        return False, f"log status is {status}"
+    if as_of < parse_iso(added["checked_at"]) + timedelta(days=rules["probationaryPeriodDays"]):
+        return False, "in probation"
+    ok = [e for e in entries if e["check_type"] in ("dns", "whois") and bool(e["success"])]
+    if len(ok) < rules["minSuccessfulVerifications"]:
+        return False, f"{len(ok)} successful checks"
+    if not ok or as_of - parse_iso(ok[-1]["checked_at"]) > timedelta(hours=rules["verificationStalenessHours"]):
+        return False, "last check too old"
+    if not_after is not None and not parse_iso(not_after) > as_of:
+        return False, "expired"
+    return True, ""
+
+
+def _pem_der(pem: str) -> bytes:
+    return pem_to_der(pem)
+
+
+def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Report) -> None:
+    S = "Trust store release"
+    if snap.release is None:
+        R.add(S, "A trust store release is published", False, "none published yet", warn_only=True)
+        return
+    rel = snap.release["release"]
+    m = rel["manifest"]
+    cp = m["checkpoint"]
+    R.facts["release_checkpoint"] = cp["id"]
+    R.add(S, "Manifest signature verifies with the pinned key",
+          bool(rel.get("signature")) and ecdsa_p1363_ok(key_pub, rel["signature"], jcs(m).encode()))
+    R.add(S, "Manifest SHA-256 matches", hashlib.sha256(jcs(m).encode()).hexdigest() == rel.get("manifestSha256"))
+    published = {c["id"]: c for c in snap.checkpoints}.get(cp["id"])
+    R.add(S, "Release checkpoint is a published checkpoint", bool(published) and all(
+        published.get(k) == cp[k] for k in ("tree_size", "root_hash", "timestamp", "previous_checkpoint_hash",
+                                            "checkpoint_hash", "signature")))
+    latest = snap.checkpoints[-1]["id"] if snap.checkpoints else None
+    R.add(S, "Release is for the latest checkpoint", cp["id"] == latest,
+          f"release checkpoint {cp['id']}, latest {latest}", warn_only=True)
+    R.add(S, "Release time is the checkpoint time and counts match",
+          m["generatedAt"] == cp["timestamp"] and m["certificateCount"] == len(m["certificates"]))
+
+    size = cp["tree_size"]
+    root = bytes.fromhex(cp["root_hash"])
+    if not 1 <= size <= len(tree.leaves) or tree.root(size) != root:
+        R.add(S, "Release checkpoint root equals MTH of the log", False)
+        return
+    docs = {d["fingerprint_sha256"]: d for d in rel.get("evidence", [])}
+    bad: dict[str, list] = {}
+    bundle_parts = []
+    for c in sorted(m["certificates"], key=lambda c: c["fingerprint_sha256"]):
+        fp = c["fingerprint_sha256"]
+        def fail(label):
+            bad.setdefault(label, []).append(fp[:16])
+        doc = docs.get(fp)
+        if not doc:
+            fail("evidence document is missing"); continue
+        if hashlib.sha256(jcs(doc).encode()).hexdigest() != c["evidence_sha256"]:
+            fail("evidence does not match its hash")
+        der = _pem_der(doc["pem"])
+        if hashlib.sha256(der).hexdigest() != fp or hashlib.sha512(der).hexdigest() != c["fingerprint_sha512"]:
+            fail("PEM does not match its fingerprints")
+        bundle_parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {fp}\n{doc['pem']}")
+        for e in doc["entries"]:
+            pos = e["tree_position"]
+            if e["ca_id"] != c["ca_id"] or pos >= size or by_pos[pos]["leaf_hash"] != e["leaf_hash"]:
+                fail("evidence entry is not the log entry at its position"); continue
+            obj = {k: e[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
+            obj["success"] = bool(e["success"])
+            if leaf_hash(jcs(obj).encode()).hex() != e["leaf_hash"]:
+                fail("evidence entry does not match its leaf hash")
+            p = e["inclusion_proof"]
+            if (p["leaf_index"], p["tree_size"]) != (pos, size) or \
+                    [h.hex() for h in tree.path(pos, size)] != p["path"] or \
+                    not verify_inclusion(pos, size, bytes.fromhex(e["leaf_hash"]),
+                                         [bytes.fromhex(h) for h in p["path"]], root):
+                fail("evidence entry is not proven in the checkpoint")
+    for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
+                  "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
+                  "evidence entry is not proven in the checkpoint"]:
+        ids = bad.get(label, [])
+        R.add(S, f"No certificate whose {label}", not ids, _ids(ids) if ids else "")
+    R.add(S, "Every certificate has exactly one evidence document", len(docs) == len(m["certificates"]))
+    R.add(S, "contentHash is the PEM bundle's SHA-256",
+          hashlib.sha256("\n\n".join(bundle_parts).encode()).hexdigest() == m["contentHash"])
+
+    # Recompute the release from the whole log prefix.
+    as_of = parse_iso(cp["timestamp"])
+    by_ca: dict[int, list] = {}
+    for l in by_pos[:size]:
+        by_ca.setdefault(l["ca_id"], []).append(l)
+    known = {c["ca_id"]: (c["fingerprint_sha256"], c["not_after"]) for c in m["certificates"]}
+    for c in snap.certificates:
+        known.setdefault(c["id"], (c["fingerprint_sha256"], c["not_after"]))
+    included = {c["ca_id"] for c in m["certificates"]}
+    expected, reasons = set(), {}
+    for ca_id, entries in by_ca.items():
+        fp, na = known.get(ca_id, (None, None))
+        ok, why = evaluate_eligibility(entries, fp, na, as_of, m["rules"])
+        if ok:
+            expected.add(ca_id)
+        reasons[ca_id] = why
+    unsupported = sorted(included - expected)
+    R.add(S, "Every CA in the release is eligible according to the log", not unsupported,
+          f"{len(included)} CA(s)" if not unsupported else
+          "; ".join(f"CA {i}: {reasons.get(i, 'no log entries')}" for i in unsupported[:5]))
+    missing = sorted(expected - included)
+    R.add(S, "Every CA the log makes eligible is in the release", not missing,
+          "" if not missing else f"left out: {missing[:10]} (the database may have a status change not yet logged)",
+          warn_only=True)
+    age = datetime.now(timezone.utc) - as_of
+    R.add(S, f"Release is fresh (checkpoint within {m['rules']['verificationStalenessHours']}h)",
+          age <= timedelta(hours=m["rules"]["verificationStalenessHours"]),
+          f"checkpoint is {age.total_seconds() / 3600:.1f}h old")
+
+
 def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
     """Compare against what earlier runs saw."""
     S = "History since last run"
@@ -881,7 +1211,11 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
         ps = {(m, n) for m in [2 ** i for i in range(0, 40) if 2 ** i < n]}
         if last_size and last_size <= n:
             ps.add((last_size, n))
-        while len(ps) < (40 if full else 12) and n > 2:
+        # Random extra pairs; bounded, since a small tree has few distinct pairs.
+        want = min(40 if full else 12, len(ps) + n * (n - 1) // 2)
+        for _ in range(500):
+            if len(ps) >= want or n < 2:
+                break
             a, b = sorted(rng.sample(range(1, n + 1), 2))
             ps.add((a, b))
         return sorted(ps)
@@ -898,6 +1232,8 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     tree, by_pos = check_log(snap, key_pub, R)
     check_checkpoints(snap, tree, key_pub, R)
     check_proofs(snap, tree, by_pos, R)
+    check_release(snap, tree, by_pos, key_pub, R)
+    check_evidence(snap, by_pos, R)
     check_history(snap, tree, state, R)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)
