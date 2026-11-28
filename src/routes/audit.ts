@@ -11,9 +11,9 @@
  */
 
 import { handleTransparencyVerify } from './transparency';
-import { buildMerkleTree } from '../merkle'
+import { createMerkleStore } from '../merkle'
 import { Env } from '../types';
-import { normalizeHeaders, pagination, paginationFromURL } from '../utils';
+import { normalizeHeaders, pagination, paginationFromURL, cachedResponse } from '../utils';
 import { getEvidence } from '../services/evidence';
 
 export async function handleAuditLog(
@@ -114,7 +114,14 @@ export function csvField(value: unknown): string {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
+/** The full log. O(n), so cached per tree size and format. */
 export async function handleAuditExport(env: Env, format: string, corsHeaders: Record<string, string>): Promise<Response> {
+  const size = await createMerkleStore(env).size();
+  return cachedResponse(`audit-export:${format === "csv" ? "csv" : "json"}:${size}`, 300,
+    () => buildAuditExport(env, format, corsHeaders));
+}
+
+async function buildAuditExport(env: Env, format: string, corsHeaders: Record<string, string>): Promise<Response> {
   const results = await env.DB.prepare(`
     SELECT vl.*, ca.subject, ca.fingerprint_sha256
     FROM verification_log vl
@@ -122,11 +129,10 @@ export async function handleAuditExport(env: Env, format: string, corsHeaders: R
     ORDER BY vl.id ASC
   `).all();
 
-  const entries = await env.DB.prepare(`
-    SELECT leaf_hash FROM verification_log WHERE leaf_hash IS NOT NULL ORDER BY tree_position ASC
-  `).all<{ leaf_hash: string }>();
-  const leafHashes = entries.results.map(e => e.leaf_hash);
-  const { root } = await buildMerkleTree(leafHashes);
+  const store = createMerkleStore(env);
+  const treeSize = await store.size();
+  const root = await store.rootAt(treeSize);
+  const leafHashes = { length: treeSize };
 
   if (format === "csv") {
     const headers = "id,ca_id,subject,fingerprint_sha256,check_type,target,success,details,checked_at,nonce,leaf_hash,tree_position\n";
