@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.ts"],
+    // Shared test utilities, not test suites
+    exclude: ["tests/helpers/**", "node_modules/**"],
 
     coverage: {
       provider: "v8",

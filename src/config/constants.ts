@@ -34,6 +34,11 @@ export const CHECKPOINT_INTERVAL_ENTRIES = 100;
 export const CHECKPOINT_INTERVAL_HOURS = 1;
 export const MERKLE_TREE_VERSION = "1.0.0";
 
+// Version of the stored transparency_checkpoints.consistency_proof format.
+// 2 = RFC 6962 compliant SUBPROOF (b flag honoured). Proofs without this
+// version were produced by the pre-fix generator and are regenerated.
+export const CONSISTENCY_PROOF_VERSION = 2;
+
 // ============================================================
 // RESOURCE EXHAUSTION LIMITS
 // ============================================================

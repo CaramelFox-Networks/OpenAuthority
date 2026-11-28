@@ -1,87 +1,8 @@
 import "reflect-metadata";
-import { describe, it, expect, beforeAll } from "vitest";
-import * as x509 from "@peculiar/x509";
-import * as asn1js from "asn1js";
+import { describe, it, expect } from "vitest";
 import { parseCertificate } from "../../src/certificate";
+import { makeCA, V4_ALL, V6_ALL, DNS_ALL } from "../helpers/certs";
 
-// ------------------------------------------------------------------
-// Helpers: build real self-signed CA certificates with hand-encoded
-// NameConstraints so we can exercise malformed / edge-case encodings.
-// ------------------------------------------------------------------
-
-type Name =
-  | { dns: string }
-  | { ip: number[] }            // raw address+mask bytes
-  | { email: string };
-
-function generalName(n: Name): asn1js.BaseBlock {
-  if ("dns" in n) {
-    return new asn1js.Primitive({
-      idBlock: { tagClass: 3, tagNumber: 2 },
-      valueHex: new TextEncoder().encode(n.dns)
-    });
-  }
-  if ("ip" in n) {
-    return new asn1js.Primitive({
-      idBlock: { tagClass: 3, tagNumber: 7 },
-      valueHex: new Uint8Array(n.ip)
-    });
-  }
-  return new asn1js.Primitive({
-    idBlock: { tagClass: 3, tagNumber: 1 },
-    valueHex: new TextEncoder().encode(n.email)
-  });
-}
-
-function subtrees(tag: 0 | 1, names: Name[]): asn1js.Constructed {
-  return new asn1js.Constructed({
-    idBlock: { tagClass: 3, tagNumber: tag },
-    value: names.map(n => new asn1js.Sequence({ value: [generalName(n)] }))
-  });
-}
-
-function nameConstraintsDER(permitted: Name[], excluded: Name[]): ArrayBuffer {
-  const value: asn1js.BaseBlock[] = [];
-  if (permitted.length) value.push(subtrees(0, permitted));
-  if (excluded.length) value.push(subtrees(1, excluded));
-  return new asn1js.Sequence({ value }).toBER();
-}
-
-const V4_ALL = { ip: [0, 0, 0, 0, 0, 0, 0, 0] };
-const V6_ALL = { ip: new Array(32).fill(0) };
-const DNS_ALL = { dns: "" };
-
-let keys: CryptoKeyPair;
-const alg = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
-
-async function makeCA(
-  permitted: Name[],
-  excluded: Name[],
-  opts: { critical?: boolean } = {}
-): Promise<string> {
-  const cert = await x509.X509CertificateGenerator.createSelfSigned({
-    serialNumber: "01",
-    name: "CN=Test Constrained CA",
-    notBefore: new Date(Date.now() - 60_000),
-    notAfter: new Date(Date.now() + 365 * 24 * 3600 * 1000),
-    signingAlgorithm: alg,
-    keys,
-    extensions: [
-      new x509.BasicConstraintsExtension(true, undefined, true),
-      new x509.Extension(
-        "2.5.29.30",
-        opts.critical ?? true,
-        nameConstraintsDER(permitted, excluded)
-      )
-    ]
-  });
-  return cert.toString("pem");
-}
-
-beforeAll(async () => {
-  x509.cryptoProvider.set(globalThis.crypto as Crypto);
-  keys = (await crypto.subtle.generateKey(alg, true, ["sign", "verify"])) as CryptoKeyPair;
-});
 
 describe("Name Constraints: every name type must be bounded", () => {
   it("rejects a DNS-only CA that does not exclude IP addresses", async () => {
