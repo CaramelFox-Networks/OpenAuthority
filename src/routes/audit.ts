@@ -13,7 +13,7 @@
 import { handleTransparencyVerify } from './transparency';
 import { buildMerkleTree } from '../merkle'
 import { Env } from '../types';
-import { normalizeHeaders } from '../utils';
+import { normalizeHeaders, pagination, paginationFromURL } from '../utils';
 import { getEvidence } from '../services/evidence';
 
 export async function handleAuditLog(
@@ -25,8 +25,8 @@ export async function handleAuditLog(
 ): Promise<Response> {
   const session = env.DB.withSession();
 
-  const offset = (page - 1) * limit;
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
+  page = safePage;
 
   let whereClause = "";
   const params: any[] = [];
@@ -103,6 +103,17 @@ async function handleCertificateAuditLog(
   );
 }
 
+/**
+ * One CSV field (RFC 4180): always quoted, quotes doubled. Values that a
+ * spreadsheet would treat as a formula (=, +, -, @, tab, CR) are prefixed with
+ * an apostrophe, since subjects and details can come from uploaded certificates.
+ */
+export function csvField(value: unknown): string {
+  let text = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 export async function handleAuditExport(env: Env, format: string, corsHeaders: Record<string, string>): Promise<Response> {
   const results = await env.DB.prepare(`
     SELECT vl.*, ca.subject, ca.fingerprint_sha256
@@ -119,9 +130,10 @@ export async function handleAuditExport(env: Env, format: string, corsHeaders: R
 
   if (format === "csv") {
     const headers = "id,ca_id,subject,fingerprint_sha256,check_type,target,success,details,checked_at,nonce,leaf_hash,tree_position\n";
-    const rows = results.results.map((log: any) => 
-      `${log.id},${log.ca_id},"${log.subject}","${log.fingerprint_sha256}",${log.check_type},"${log.target}",${log.success},"${log.details}",${log.checked_at},${log.nonce || ''},${log.leaf_hash || ''},${log.tree_position || ''}`
-    ).join('\n');
+    const rows = results.results.map((log: any) => [
+      log.id, log.ca_id, log.subject, log.fingerprint_sha256, log.check_type, log.target, log.success,
+      log.details, log.checked_at, log.nonce, log.leaf_hash, log.tree_position
+    ].map(csvField).join(',')).join('\n');
 
     return new Response(headers + rows, {
       headers: {
@@ -199,15 +211,7 @@ export async function handleAuditRoutes(
       url.pathname === '/api/audit'
     )
   ){
-    const page = Math.max(
-      1,
-      parseInt(url.searchParams.get('page') ?? '1', 10)
-    );
-
-    const limit = Math.max(
-      1,
-      parseInt(url.searchParams.get('limit') ?? '50', 10)
-    );
+    const { page, limit } = paginationFromURL(url);
 
     const caId = url.searchParams.get('ca_id');
 

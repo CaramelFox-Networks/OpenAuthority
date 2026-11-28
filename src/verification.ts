@@ -315,7 +315,7 @@ function parseTXTRdata(
     offset += chunk.length;
   }
 
-  return new TextDecoder('utf-8', { fatal: false }).decode(combined);
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(combined);
 }
 
 // ============================================================================

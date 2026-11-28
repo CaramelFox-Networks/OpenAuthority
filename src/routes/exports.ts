@@ -87,7 +87,7 @@ export async function handleExport(env: Env, format: string, corsHeaders: Record
 
   if (format === "zip") {
     const encoder = new TextEncoder();
-    const files: Array<{ name: string; data: Uint8Array<ArrayBuffer> }> = [];
+    const files: Array<{ name: string; data: Uint8Array }> = [];
     const readme = `OpenAuthority Trust Store
 ========================
 

@@ -12,9 +12,18 @@
 
 export async function verifyRekorEntry(
   uuid: string,
-  expectedHash: string
+  expectedHash: string,
+  expectedPublicKeyB64?: string
 ): Promise<{ valid: boolean; error?: string }> {
   const REKOR_URL = "https://rekor.sigstore.dev";
+
+  // UUIDs are a 64-hex leaf hash, optionally prefixed with a 16-hex tree ID.
+  if (!/^([0-9a-f]{16})?[0-9a-f]{64}$/.test(uuid)) {
+    return { valid: false, error: "Invalid Rekor UUID" };
+  }
+  if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+    return { valid: false, error: "Invalid hash" };
+  }
 
   try {
     const response = await fetch(`${REKOR_URL}/api/v1/log/entries/${uuid}`);
@@ -31,6 +40,15 @@ export async function verifyRekorEntry(
 
     if (storedHash !== expectedHash) {
       return { valid: false, error: 'Hash mismatch' };
+    }
+
+    // The entry must be signed with this log's key, not just mention the hash.
+    if (expectedPublicKeyB64) {
+      const pem = atob(body.spec?.signature?.publicKey?.content ?? "");
+      const der = pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+      if (der !== expectedPublicKeyB64.replace(/\s+/g, "")) {
+        return { valid: false, error: 'Entry is not signed with this log\'s key' };
+      }
     }
 
     return { valid: true };

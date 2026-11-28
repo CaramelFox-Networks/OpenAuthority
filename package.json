@@ -9,6 +9,7 @@
     "db:migrate": "wrangler d1 migrations apply openauthority-db",
     "preview": "wrangler dev",
     "test": "vitest run",
+    "typecheck": "tsc -p .",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },

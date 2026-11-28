@@ -27,11 +27,16 @@ vi.mock("../../src/merkle", () => ({
   }))
 }));
 
-vi.mock("../../src/utils", () => ({
-  canonicalizeJSON: vi.fn(() => "{}"),
-  sha256: vi.fn(async () => "CHECKPOINT_HASH"),
-  normalizeHeaders: vi.fn(h => h)
-}));
+vi.mock("../../src/utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/utils")>();
+  return {
+    pagination: actual.pagination,
+    paginationFromURL: actual.paginationFromURL,
+    canonicalizeJSON: vi.fn(() => "{}"),
+    sha256: vi.fn(async () => "CHECKPOINT_HASH"),
+    normalizeHeaders: vi.fn(h => h)
+  };
+});
 
 vi.mock("../../src/services", () => ({
   buildVerificationSummary: vi.fn(() => ({

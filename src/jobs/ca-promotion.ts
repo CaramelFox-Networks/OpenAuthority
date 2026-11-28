@@ -11,7 +11,7 @@
  */
 
 import { Env, CertificateAuthority } from "../types";
-import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS } from "../config";
+import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, PROBATIONARY_CHECK_HOURS } from "../config";
 import { createAuditLogEntry } from "../services";
 
 export async function promoteEligibleCertificates(env: Env): Promise<void> {
@@ -22,6 +22,7 @@ export async function promoteEligibleCertificates(env: Env): Promise<void> {
     FROM certificate_authorities
     WHERE status = 'probationary'
       AND successful_verification_count >= ?
+      AND COALESCE(consecutive_failures, 0) = 0
   `)
   .bind(MIN_SUCCESSFUL_VERIFICATIONS)
   .all<CertificateAuthority>();
@@ -32,7 +33,12 @@ export async function promoteEligibleCertificates(env: Env): Promise<void> {
       PROBATIONARY_PERIOD_DAYS * 24 * 60 * 60 * 1000
     );
 
-    if (now >= probationEndDate) {
+    // Only promote a CA whose latest check succeeded recently: no outstanding
+    // failures (filtered above) and checked within two probationary intervals.
+    const lastCheck = new Date(cert.last_check_at).getTime();
+    const recentlyChecked = now.getTime() - lastCheck <= 2 * PROBATIONARY_CHECK_HOURS * 3600_000;
+
+    if (now >= probationEndDate && recentlyChecked) {
       await env.DB.prepare(`
         UPDATE certificate_authorities
         SET status = 'active'

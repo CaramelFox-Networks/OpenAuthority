@@ -166,22 +166,6 @@ export interface ExternalAnchor {
   submitted_body?: string;
 }
 
-// Signed export manifest
-export interface ExportManifest {
-  version: string;
-  generatedAt: string;
-  certificateCount: number;
-  certificates: Array<{
-    fingerprint_sha256: string;
-    subject: string;
-    addedAt: string;
-    lastVerified: string;
-  }>;
-  contentHash: string;
-  canonicalization?: string;
-  signature?: string;
-  signatureAlgorithm?: string;
-}
 
 // ============================================================
 // EXPLICIT THREAT MODEL

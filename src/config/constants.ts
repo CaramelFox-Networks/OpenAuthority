@@ -49,6 +49,8 @@ export const MAX_PROOF_SIBLINGS = 40;
 export const MAX_EXPORT_CERTIFICATES = 10_000;
 export const MAX_SNAPSHOT_SIZE = 100_000_000;
 export const MAX_RECURSION_DEPTH = 100;
+// Each permitted name is verified on upload and on every cron check.
+export const MAX_NAME_CONSTRAINTS = 32;
 
 // ============================================================
 // DNS VALIDATION CONSTANTS (RFC 1035)

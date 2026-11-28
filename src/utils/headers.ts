@@ -12,7 +12,9 @@
 
 export function normalizeHeaders(headers: HeadersInit): Record<string, string> {
   if (headers instanceof Headers) {
-    return Object.fromEntries(headers.entries());
+    const out: Record<string, string> = {};
+    headers.forEach((value, key) => { out[key] = value; });
+    return out;
   }
 
   if (Array.isArray(headers)) {

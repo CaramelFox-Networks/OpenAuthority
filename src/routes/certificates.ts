@@ -12,7 +12,7 @@
 
 import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
-import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders } from "../utils";
+import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL } from "../utils";
 import { parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
@@ -73,6 +73,14 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   } catch (e: unknown) {
     return new Response(
       JSON.stringify({ error: `Certificate parsing failed: ${e instanceof Error ? e.message : String(e)}` }),
+      { status: 400, headers: responseHeaders }
+    );
+  }
+
+  const nowDate = new Date();
+  if (parsed.notAfter <= nowDate || parsed.notBefore > nowDate) {
+    return new Response(
+      JSON.stringify({ error: `Certificate is not currently valid (valid ${parsed.notBefore.toISOString()} to ${parsed.notAfter.toISOString()})` }),
       { status: 400, headers: responseHeaders }
     );
   }
@@ -232,8 +240,8 @@ export async function handleListCertificates(
   search: string
 ): Promise<Response> {
   const session = env.DB.withSession();
-  const offset = (page - 1) * limit;
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
+  page = safePage;
 
   let whereClause = "WHERE status IN ('active', 'probationary')";
   const params: any[] = [];
@@ -379,37 +387,6 @@ export async function handleGetCertificateDetails(
   );
 }
 
-export async function handleCertificateAuditLog(
-  env: Env,
-  id: string,
-  corsHeaders: Record<string, string>
-): Promise<Response> {
-  if (!id || !/^\d+$/.test(id)) {
-    return new Response(
-      JSON.stringify({ error: "Invalid certificate ID." }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  }
-
-  const results = await env.DB.prepare(`
-    SELECT * FROM verification_log 
-    WHERE ca_id = ? 
-    ORDER BY id DESC
-  `).bind(id).all<any>();
-
-  return new Response(
-    JSON.stringify({
-      ca_id: parseInt(id),
-      logs: results.results.map((log: any) => ({
-        ...log,
-        success: log.success === 1
-      })),
-      total: results.results.length
-    }),
-    { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-  );
-}
-
 // ============================================
 // ROUTE DISPATCHER
 // ============================================
@@ -437,15 +414,7 @@ export async function handleCertificateRoutes(
     request.method === 'GET' &&
     url.pathname === '/api/certificates'
   ) {
-    const page = Math.max(
-      1,
-      parseInt(url.searchParams.get('page') ?? '1', 10)
-    );
-
-    const limit = Math.max(
-      1,
-      parseInt(url.searchParams.get('limit') ?? '50', 10)
-    );
+    const { page, limit } = paginationFromURL(url);
 
     const search =
       url.searchParams.get('search') ?? '';

@@ -10,11 +10,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { ExportManifest } from "../types";
-import { Env } from "../types";
-import { canonicalizeJSON } from "../utils"
 
-export function generateZip(files: Array<{ name: string; data: Uint8Array<ArrayBuffer> }>): ArrayBuffer {
+export function generateZip(files: Array<{ name: string; data: Uint8Array }>): ArrayBuffer {
   const encoder = new TextEncoder();
 
   let centralDirectorySize = 0;
@@ -123,74 +120,4 @@ export async function computeContentHash(content: string): Promise<string> {
   return Array.from(new Uint8Array(hashBuffer))
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-export async function generateReproducibleExport(
-  certificates: Array<{ pem_data: string; subject: string; fingerprint_sha256: string; created_at: string; last_check_at: string }>
-): Promise<{ content: string; manifest: ExportManifest }> {
-  const sortedCerts = [...certificates].sort((a, b) => 
-    a.fingerprint_sha256.localeCompare(b.fingerprint_sha256)
-  );
-
-  const bundle = sortedCerts.map(cert => 
-    `# Subject: ${cert.subject}\n# Fingerprint: ${cert.fingerprint_sha256}\n${cert.pem_data}`
-  ).join("\n\n");
-
-  const manifest: ExportManifest = {
-    version: "1.0.0",
-    generatedAt: new Date().toISOString(),
-    certificateCount: sortedCerts.length,
-    certificates: sortedCerts.map(c => ({
-      fingerprint_sha256: c.fingerprint_sha256,
-      subject: c.subject,
-      addedAt: c.created_at,
-      lastVerified: c.last_check_at
-    })),
-    contentHash: await computeContentHash(bundle)
-  };
-
-  return { content: bundle, manifest };
-}
-
-export async function signManifest(env: Env, manifest: ExportManifest): Promise<ExportManifest> {
-  if (!env.SIGNING_PRIVATE_KEY) {
-    return manifest;
-  }
-
-  try {
-    const keyData = Uint8Array.from(atob(env.SIGNING_PRIVATE_KEY), c => c.charCodeAt(0));
-    const privateKey = await crypto.subtle.importKey(
-      "pkcs8", keyData, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]
-    );
-
-    const manifestForSigning = { ...manifest };
-    delete manifestForSigning.signature;
-    delete manifestForSigning.signatureAlgorithm;
-    delete (manifestForSigning as any).canonicalization;
-
-    // CRITICAL: Use RFC 8785 canonical JSON for signing
-    const canonicalJson = canonicalizeJSON(manifestForSigning);
-
-    const signature = await crypto.subtle.sign(
-      { name: "ECDSA", hash: "SHA-256" },
-      privateKey,
-      new TextEncoder().encode(canonicalJson)
-    );
-
-    const signatureBytes = new Uint8Array(signature);
-    let binarySignature = "";
-    for (let i = 0; i < signatureBytes.length; i++) {
-      binarySignature += String.fromCharCode(signatureBytes[i]);
-    }
-
-    return {
-      ...manifest,
-      signature: btoa(binarySignature),
-      signatureAlgorithm: "ECDSA-P256-SHA256",
-      canonicalization: "RFC8785-JCS"
-    };
-  } catch (e: unknown) {
-    console.error("Failed to sign manifest:", e);
-    return manifest;
-  }
 }

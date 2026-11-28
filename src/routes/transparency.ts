@@ -14,7 +14,7 @@ import { Env } from '../types';
 import { MAX_MERKLE_TREE_SIZE } from '../config';
 import { verifyRekorEntry } from '../rekor'
 import { getInclusionProofForEntry, generateConsistencyProof, computeLeafHash, TransparencyCheckpoint, createIncrementalMerkleTree } from '../merkle';
-import { canonicalizeJSON, sha256, normalizeHeaders } from '../utils';
+import { canonicalizeJSON, sha256, normalizeHeaders, pagination, paginationFromURL } from '../utils';
 import { buildVerificationSummary } from '../services';
 import { handleGetTreeHead } from './public';
 
@@ -205,7 +205,7 @@ export async function handleTransparencyVerify(
   `).all<{ rekor_entry_uuid: string; checkpoint_hash: string }>();
 
   for (const cp of checkpointsWithRekor.results) {
-    const rekorResult = await verifyRekorEntry(cp.rekor_entry_uuid, cp.checkpoint_hash);
+    const rekorResult = await verifyRekorEntry(cp.rekor_entry_uuid, cp.checkpoint_hash, env.SIGNING_PUBLIC_KEY);
     externalVerifications.push({
       type: 'rekor',
       valid: rekorResult.valid,
@@ -313,8 +313,8 @@ export async function handleListCheckpoints(
   page: number,
   limit: number
 ): Promise<Response> {
-  const offset = (page - 1) * limit;
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
+  page = safePage;
 
   const countResult = await env.DB.prepare(
     "SELECT COUNT(*) as total FROM transparency_checkpoints"
@@ -439,15 +439,7 @@ export async function handleTransparencyRoutes(
     request.method === 'GET' &&
     url.pathname === '/api/transparency/checkpoints'
   ) {
-    const page = Math.max(
-      1,
-      parseInt(url.searchParams.get('page') ?? '1', 10)
-    );
-
-    const limit = Math.max(
-      1,
-      parseInt(url.searchParams.get('limit') ?? '50', 10)
-    );
+    const { page, limit } = paginationFromURL(url);
 
     return handleListCheckpoints(
       env,

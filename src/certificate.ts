@@ -19,6 +19,7 @@ import {
 } from "@peculiar/asn1-x509";
 import * as asn1js from "asn1js";
 import { ParsedCertificate, NameConstraints, BasicConstraints } from "./types";
+import { MAX_NAME_CONSTRAINTS } from "./config/constants";
 import { ipRangeFromConstraintBytes } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
 
@@ -322,6 +323,12 @@ export function emailConstraintCoveredByDNS(email: string, permittedDNS: string[
  * At least one dNSName or iPAddress must be permitted.
  */
 export function assertConstraintsBoundAllNameTypes(nc: NameConstraints): void {
+  const total = nc.permittedDNS.length + nc.permittedIP.length + nc.permittedEmail.length +
+    nc.excludedDNS.length + nc.excludedIP.length + nc.excludedEmail.length;
+  if (total > MAX_NAME_CONSTRAINTS) {
+    throw new Error(`Certificate has ${total} name constraints; at most ${MAX_NAME_CONSTRAINTS} are accepted.`);
+  }
+
   if (nc.permittedDNS.length === 0 && nc.permittedIP.length === 0) {
     throw new Error(
       "Certificate must have Name Constraints extension with permitted DNS names or IP addresses. " +
