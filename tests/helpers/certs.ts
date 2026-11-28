@@ -9,7 +9,8 @@ import * as asn1js from "asn1js";
 export type Name =
   | { dns: string }
   | { ip: number[] }            // raw address+mask bytes
-  | { email: string };
+  | { email: string }
+  | { uri: string };
 
 function generalName(n: Name): asn1js.BaseBlock {
   if ("dns" in n) {
@@ -22,6 +23,12 @@ function generalName(n: Name): asn1js.BaseBlock {
     return new asn1js.Primitive({
       idBlock: { tagClass: 3, tagNumber: 7 },
       valueHex: new Uint8Array(n.ip)
+    });
+  }
+  if ("uri" in n) {
+    return new asn1js.Primitive({
+      idBlock: { tagClass: 3, tagNumber: 6 },
+      valueHex: new TextEncoder().encode(n.uri)
     });
   }
   return new asn1js.Primitive({

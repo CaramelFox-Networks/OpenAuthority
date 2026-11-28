@@ -1,21 +1,17 @@
 import "reflect-metadata";
 import { describe, it, expect } from "vitest";
-import { parseCertificate } from "../../src/certificate";
+import { parseCertificate, emailConstraintCoveredByDNS } from "../../src/certificate";
 import { makeCA, V4_ALL, V6_ALL, DNS_ALL } from "../helpers/certs";
 
-
-describe("Name Constraints: every name type must be bounded", () => {
-  it("rejects a DNS-only CA that does not exclude IP addresses", async () => {
+describe("Name Constraints policy", () => {
+  it("accepts a DNS-only CA with no IP constraints (IP names are not checked)", async () => {
     const pem = await makeCA([{ dns: "example.com" }], []);
-    await expect(parseCertificate(pem)).rejects.toThrow(/every IP address/);
+    const parsed = await parseCertificate(pem);
+    expect(parsed.nameConstraints.permittedDNS).toEqual(["example.com"]);
+    expect(parsed.nameConstraints.permittedIP).toEqual([]);
   });
 
-  it("rejects a DNS-only CA that excludes only IPv4", async () => {
-    const pem = await makeCA([{ dns: "example.com" }], [V4_ALL]);
-    await expect(parseCertificate(pem)).rejects.toThrow(/::\/0/);
-  });
-
-  it("accepts a DNS-only CA that excludes all IPv4 and IPv6", async () => {
+  it("records IP exclusions when present", async () => {
     const pem = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
     const parsed = await parseCertificate(pem);
     expect(parsed.nameConstraints.permittedDNS).toEqual(["example.com"]);
@@ -64,10 +60,43 @@ describe("Name Constraints: every name type must be bounded", () => {
 
   it("rejects permitted name types that cannot be verified", async () => {
     const pem = await makeCA(
-      [{ dns: "example.com" }, { email: "example.com" }],
-      [V4_ALL, V6_ALL]
+      [{ dns: "example.com" }, { uri: "example.com" }],
+      []
     );
+    await expect(parseCertificate(pem)).rejects.toThrow(/uniformResourceIdentifier/);
+  });
+
+  it("accepts email constraints under a permitted DNS name", async () => {
+    const pem = await makeCA(
+      [{ dns: "example.com" }, { email: "example.com" }, { email: ".example.com" }, { email: "ops@mail.example.com" }],
+      []
+    );
+    const parsed = await parseCertificate(pem);
+    expect(parsed.nameConstraints.permittedEmail).toEqual(["example.com", ".example.com", "ops@mail.example.com"]);
+  });
+
+  it("rejects email constraints outside every permitted DNS name", async () => {
+    const pem = await makeCA([{ dns: "example.com" }, { email: "gmail.com" }], []);
+    await expect(parseCertificate(pem)).rejects.toThrow(/"gmail.com".*not within any permitted DNS name/);
+  });
+
+  it("rejects email constraints on an IP-only CA", async () => {
+    const pem = await makeCA([{ ip: [10, 0, 0, 0, 255, 0, 0, 0] }, { email: "example.com" }], [DNS_ALL]);
     await expect(parseCertificate(pem)).rejects.toThrow(/rfc822Name/);
+  });
+
+  // Shapes of the two live CAs revoked on 2026-11-28 (synthesised, same constraints)
+  it("accepts the CaramelFox root's constraint shape", async () => {
+    const pem = await makeCA([
+      { dns: ".caramelfox.net" }, { dns: "caramelfox.net" },
+      { email: ".caramelfox.net" }, { email: "caramelfox.net" }
+    ], []);
+    await expect(parseCertificate(pem)).resolves.toBeDefined();
+  });
+
+  it("accepts the WinterFox root's constraint shape", async () => {
+    const pem = await makeCA([{ dns: ".winterfox.tech" }], []);
+    await expect(parseCertificate(pem)).resolves.toBeDefined();
   });
 
   it("allows excluded name types it does not verify", async () => {
@@ -87,4 +116,35 @@ describe("Name Constraints: every name type must be bounded", () => {
     const pem = await makeCA([], [DNS_ALL, V4_ALL, V6_ALL]);
     await expect(parseCertificate(pem)).rejects.toThrow(/Unconstrained root CAs/);
   });
+});
+
+describe("emailConstraintCoveredByDNS", () => {
+  const cases: Array<[string, string[], boolean]> = [
+    // host form: mailboxes at exactly that host
+    ["example.com", ["example.com"], true],
+    ["mail.example.com", ["example.com"], true],
+    ["example.com", [".example.com"], false],   // apex not in subdomain-only DNS constraint
+    ["mail.example.com", [".example.com"], true],
+    // subdomain form
+    [".example.com", ["example.com"], true],
+    [".example.com", [".example.com"], true],
+    [".mail.example.com", [".example.com"], true],
+    [".com", ["example.com"], false],
+    // mailbox form
+    ["ops@example.com", ["example.com"], true],
+    ["ops@EXAMPLE.com", ["example.com"], true],
+    ["ops@example.org", ["example.com"], false],
+    // look-alikes and junk
+    ["notexample.com", ["example.com"], false],
+    ["example.com.evil.net", ["example.com"], false],
+    ["", ["example.com"], false],
+    ["@", ["example.com"], false],
+    ["example.com", [], false],
+  ];
+
+  for (const [email, dns, expected] of cases) {
+    it(`${JSON.stringify(email)} under ${JSON.stringify(dns)} -> ${expected}`, () => {
+      expect(emailConstraintCoveredByDNS(email, dns)).toBe(expected);
+    });
+  }
 });

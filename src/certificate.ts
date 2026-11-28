@@ -20,6 +20,7 @@ import {
 import * as asn1js from "asn1js";
 import { ParsedCertificate, NameConstraints, BasicConstraints } from "./types";
 import { ipRangeFromConstraintBytes } from "./utils/ip";
+import { validateDomainStrict } from "./utils/domain";
 
 // OID for Name Constraints extension
 const NAME_CONSTRAINTS_OID = "2.5.29.30";
@@ -124,12 +125,28 @@ const GENERAL_NAME_TAG_NAMES: Record<number, string> = Object.fromEntries(
  * converter returns a lossy string (it drops non-contiguous mask
  * information), which is not usable for a trust decision.
  */
+/** Read an IA5String-valued GeneralName (dNSName, rfc822Name) as printable ASCII. */
+function readIA5(base: asn1js.BaseBlock, kind: string): string {
+  const bytes: Uint8Array = (base as any).valueBlock?.valueHexView;
+  if (!bytes || base.idBlock.isConstructed) {
+    throw new Error(`Malformed ${kind} in Name Constraints`);
+  }
+  for (const b of bytes) {
+    if (b < 0x20 || b > 0x7e) {
+      throw new Error(`${kind} name constraint must be printable ASCII (IA5String)`);
+    }
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export function parseNameConstraints(cert: x509.X509Certificate): NameConstraints {
   const constraints: NameConstraints = {
     permittedDNS: [],
     permittedIP: [],
     excludedDNS: [],
-    excludedIP: []
+    excludedIP: [],
+    permittedEmail: [],
+    excludedEmail: []
   };
 
   const ncExt = cert.extensions.find(ext => ext.type === NAME_CONSTRAINTS_OID);
@@ -174,6 +191,7 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
     const isPermitted = subtrees.idBlock.tagNumber === 0;
     const dnsTarget = isPermitted ? constraints.permittedDNS : constraints.excludedDNS;
     const ipTarget = isPermitted ? constraints.permittedIP : constraints.excludedIP;
+    const emailTarget = isPermitted ? constraints.permittedEmail : constraints.excludedEmail;
 
     const items = (subtrees as asn1js.Constructed).valueBlock?.value;
     if (!Array.isArray(items) || items.length === 0) {
@@ -207,16 +225,9 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
       const tag = base.idBlock.tagNumber;
 
       if (tag === GENERAL_NAME_TAG.dNSName) {
-        const bytes: Uint8Array = (base as any).valueBlock?.valueHexView;
-        if (!bytes || base.idBlock.isConstructed) {
-          throw new Error("Malformed dNSName in Name Constraints");
-        }
-        for (const b of bytes) {
-          if (b < 0x20 || b > 0x7e) {
-            throw new Error("dNSName name constraint must be printable ASCII (IA5String)");
-          }
-        }
-        dnsTarget.push(new TextDecoder().decode(bytes));
+        dnsTarget.push(readIA5(base, "dNSName"));
+      } else if (tag === GENERAL_NAME_TAG.rfc822Name) {
+        emailTarget.push(readIA5(base, "rfc822Name"));
       } else if (tag === GENERAL_NAME_TAG.iPAddress) {
         const bytes: Uint8Array = (base as any).valueBlock?.valueHexView;
         if (!bytes || base.idBlock.isConstructed) {
@@ -224,12 +235,12 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
         }
         ipTarget.push(ipRangeFromConstraintBytes(bytes).cidr);
       } else if (isPermitted) {
-        // We can only prove control of DNS names (TXT) and IP ranges (RDAP).
-        // A permitted subtree of any other type would grant the CA authority
-        // over names nobody verified.
+        // We can only prove control of DNS names (TXT), IP ranges (RDAP), and
+        // email domains under a verified DNS name. A permitted subtree of any
+        // other type would grant the CA authority over names nobody verified.
         throw new Error(
           `Permitted ${GENERAL_NAME_TAG_NAMES[tag] ?? `GeneralName [${tag}]`} name constraints ` +
-          `cannot be verified by OpenAuthority. Only dNSName and iPAddress may be permitted.`
+          `cannot be verified by OpenAuthority. Only dNSName, iPAddress and rfc822Name may be permitted.`
         );
       }
       // Excluded subtrees of other types only narrow the CA; ignore them.
@@ -244,19 +255,71 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
 }
 
 /**
- * Enforce that the constraints bound the CA for every name type a TLS
- * relying party will check.
+ * The set of DNS names a dNSName or rfc822Name domain constraint covers.
  *
- * RFC 5280 §4.2.1.10 applies constraints per name type: if a certificate
- * has no permitted subtree for a type, names of that type are
- * UNCONSTRAINED. So a CA verified only for "example.com" could otherwise
- * issue for any IP address, and vice versa. Each type must therefore be
- * either permitted (and verified) or excluded entirely — the same rule the
- * CA/Browser Forum Baseline Requirements apply to technically constrained
- * CAs (§7.1.2.10.8).
+ *   "example.com"  -> example.com and every subdomain   (RFC 5280 dNSName;
+ *                     for rfc822Name, mailboxes at example.com only)
+ *   ".example.com" -> subdomains of example.com only
+ */
+interface DomainSet { base: string; includesBase: boolean }
+
+function dnsConstraintSet(constraint: string): DomainSet {
+  const lower = constraint.toLowerCase().replace(/\.$/, '');
+  return lower.startsWith('.')
+    ? { base: lower.slice(1), includesBase: false }
+    : { base: lower, includesBase: true };
+}
+
+function isSubdomainOrSelf(name: string, base: string): boolean {
+  return name === base || name.endsWith(`.${base}`);
+}
+
+/**
+ * True if every mailbox an rfc822Name constraint permits has a domain inside
+ * some permitted dNSName constraint — and therefore inside a domain whose
+ * control OpenAuthority verifies via DNS TXT.
+ */
+export function emailConstraintCoveredByDNS(email: string, permittedDNS: string[]): boolean {
+  const lower = email.toLowerCase().replace(/\.$/, '');
+  if (lower.length === 0) return false; // "" would permit every mailbox
+
+  // RFC 5280 forms: "user@host" (one mailbox), "host" (all mailboxes at
+  // host), ".host" (all mailboxes at any subdomain of host).
+  const at = lower.lastIndexOf('@');
+  const host = at >= 0 ? lower.slice(at + 1) : lower;
+  const subdomainsOnly = at < 0 && host.startsWith('.');
+  const domain = subdomainsOnly ? host.slice(1) : host;
+  if (!validateDomainStrict(domain).isValid) return false;
+
+  return permittedDNS.some(dns => {
+    const set = dnsConstraintSet(dns);
+    if (subdomainsOnly) {
+      // subdomains(domain) ⊆ set
+      return isSubdomainOrSelf(domain, set.base);
+    }
+    // {domain} ⊆ set
+    return set.includesBase
+      ? isSubdomainOrSelf(domain, set.base)
+      : domain.endsWith(`.${set.base}`);
+  });
+}
+
+/**
+ * Policy check on a CA's name constraints.
  *
- *   - no permitted dNSName  -> excluded dNSName "" (zero length = all names)
- *   - no permitted iPAddress -> excluded 0.0.0.0/0 AND ::/0
+ * RFC 5280 §4.2.1.10 applies constraints per name type: a type with no
+ * permitted subtree is UNCONSTRAINED. OpenAuthority's policy:
+ *
+ *   - dNSName: must be permitted (each verified by DNS TXT), or excluded
+ *     entirely with a zero-length dNSName. An IP-only CA that left DNS open
+ *     would be trusted for every hostname.
+ *   - iPAddress: optional. Permitted ranges are verified via RDAP; if none
+ *     are listed, IP names are not checked. (Operator decision: IP-address
+ *     certificates are rare, so an unconstrained IP namespace is accepted.)
+ *   - rfc822Name: permitted entries must fall under a permitted dNSName, so
+ *     the DNS verification also proves control of the email domain.
+ *
+ * At least one dNSName or iPAddress must be permitted.
  */
 export function assertConstraintsBoundAllNameTypes(nc: NameConstraints): void {
   if (nc.permittedDNS.length === 0 && nc.permittedIP.length === 0) {
@@ -274,14 +337,15 @@ export function assertConstraintsBoundAllNameTypes(nc: NameConstraints): void {
     );
   }
 
-  if (nc.permittedIP.length === 0) {
-    const missing = ["0.0.0.0/0", "::/0"].filter(r => !nc.excludedIP.includes(r));
-    if (missing.length > 0) {
-      throw new Error(
-        "Certificate permits no IP addresses but does not exclude them, so it would be " +
-        `trusted for every IP address. Add ${missing.join(" and ")} to excludedSubtrees.`
-      );
-    }
+  const uncovered = nc.permittedEmail.filter(
+    email => !emailConstraintCoveredByDNS(email, nc.permittedDNS)
+  );
+  if (uncovered.length > 0) {
+    throw new Error(
+      `Permitted rfc822Name constraint(s) ${uncovered.map(e => JSON.stringify(e)).join(", ")} ` +
+      "are not within any permitted DNS name, so their domains cannot be verified. " +
+      "Each email constraint's domain must fall under a permitted dNSName."
+    );
   }
 }
 

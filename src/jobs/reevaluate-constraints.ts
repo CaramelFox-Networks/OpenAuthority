@@ -44,6 +44,14 @@ import { createAuditLogEntry } from "../services";
 //                                 constraints_reevaluated)
 //   - otherwise                -> unchanged
 //
+// Revoked CAs are also reconsidered, but ONLY when their most recent
+// status change was a revocation made by this job (policy revocations, not
+// verification failures or expiry) and the certificate is unexpired. If such
+// a CA now satisfies the current policy (e.g. after a policy relaxation), it
+// is REINSTATED to the status it held before that revocation and scheduled
+// for immediate re-verification (audit: certificate_reinstated). If its
+// stored constraints are also wrong, it is reinstated to probation instead.
+//
 // Set CONSTRAINT_REEVALUATION_MODE = "report" to log what would change
 // without modifying anything.
 
@@ -57,7 +65,11 @@ export interface ConstraintReevaluationResult {
     before: { dns: string[]; ip: string[] };
     after: { dns: string[]; ip: string[] };
   }>;
+  reinstated: Array<{ id: number; status: 'active' | 'probationary'; revocationEntryId: number }>;
 }
+
+/** Prefix of audit details for revocations made by this job; reinstatement keys off it. */
+export const REEVALUATION_REVOCATION_PREFIX = 'Certificate revoked on name constraint re-evaluation: ';
 
 /** Forces the validator to pick the CA up on its next run. */
 const IMMEDIATE_RECHECK = '1970-01-01T00:00:00.000Z';
@@ -84,7 +96,8 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
     checked: 0,
     unchanged: 0,
     revoked: [],
-    reprobated: []
+    reprobated: [],
+    reinstated: []
   };
 
   const cas = await env.DB.prepare(`
@@ -143,7 +156,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
           'certificate_revoked',
           ca.subject,
           false,
-          `Certificate revoked on name constraint re-evaluation: ${reason}`
+          `${REEVALUATION_REVOCATION_PREFIX}${reason} Previous status: ${ca.status}.`
         );
       }
       console.warn(`[Reevaluate] revoked CA ${ca.id}: ${reason}`);
@@ -210,12 +223,145 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
     console.warn(`[Reevaluate] CA ${ca.id} constraints corrected; returned to probation`);
   }
 
-  if (result.revoked.length || result.reprobated.length) {
+  await reconsiderPolicyRevocations(env, mode, result);
+
+  if (result.revoked.length || result.reprobated.length || result.reinstated.length) {
     console.log(
       `[Reevaluate] mode=${mode} checked=${result.checked} ` +
-      `revoked=${result.revoked.length} reprobated=${result.reprobated.length}`
+      `revoked=${result.revoked.length} reprobated=${result.reprobated.length} ` +
+      `reinstated=${result.reinstated.length}`
     );
   }
 
   return result;
+}
+
+/**
+ * Reinstate CAs that this job revoked for policy reasons, if they satisfy
+ * the current policy. Never touches CAs revoked for verification failures,
+ * expired CAs, or CAs whose latest status change was something else.
+ */
+async function reconsiderPolicyRevocations(
+  env: Env,
+  mode: 'enforce' | 'report',
+  result: ConstraintReevaluationResult
+): Promise<void> {
+  const revoked = await env.DB.prepare(`
+    SELECT id, subject, pem_data, fingerprint_sha512, not_after,
+           name_constraints_dns, name_constraints_ip
+    FROM certificate_authorities
+    WHERE status = 'revoked'
+    ORDER BY id ASC
+  `).all<{
+    id: number;
+    subject: string;
+    pem_data: string;
+    fingerprint_sha512: string;
+    not_after: string;
+    name_constraints_dns: string;
+    name_constraints_ip: string;
+  }>();
+
+  for (const ca of revoked.results) {
+    // The most recent status-changing event must be a policy revocation by this job.
+    const last = await env.DB.prepare(`
+      SELECT id, check_type, details
+      FROM verification_log
+      WHERE ca_id = ?
+        AND check_type IN ('certificate_revoked', 'certificate_expired', 'certificate_reinstated')
+      ORDER BY id DESC
+      LIMIT 1
+    `).bind(ca.id).first<{ id: number; check_type: string; details: string | null }>();
+
+    if (
+      !last ||
+      last.check_type !== 'certificate_revoked' ||
+      !(last.details ?? '').startsWith(REEVALUATION_REVOCATION_PREFIX)
+    ) {
+      continue;
+    }
+
+    if (!(new Date(ca.not_after).getTime() > Date.now())) {
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = await parseCertificate(ca.pem_data);
+    } catch {
+      continue; // still fails the current policy
+    }
+    if (parsed.fingerprint_sha512 !== ca.fingerprint_sha512) {
+      continue;
+    }
+
+    const storedDNS = parseStoredList(ca.name_constraints_dns);
+    const storedIP = parseStoredList(ca.name_constraints_ip);
+    const constraintsMatch =
+      storedDNS !== null && storedIP !== null &&
+      sameSet(storedDNS, parsed.nameConstraints.permittedDNS) &&
+      sameSet(storedIP, parsed.nameConstraints.permittedIP);
+
+    // Status before the revocation: active iff the latest promotion-relevant
+    // event before it was a promotion (a constraints_reevaluated event
+    // returns a CA to probation).
+    const priorEvent = await env.DB.prepare(`
+      SELECT check_type
+      FROM verification_log
+      WHERE ca_id = ? AND id < ?
+        AND check_type IN ('certificate_promoted', 'constraints_reevaluated')
+      ORDER BY id DESC
+      LIMIT 1
+    `).bind(ca.id, last.id).first<{ check_type: string }>();
+
+    const status: 'active' | 'probationary' =
+      constraintsMatch && priorEvent?.check_type === 'certificate_promoted'
+        ? 'active'
+        : 'probationary';
+
+    result.reinstated.push({ id: ca.id, status, revocationEntryId: last.id });
+
+    if (mode === 'report') {
+      console.warn(`[Reevaluate] (report) would reinstate CA ${ca.id} as ${status}`);
+      continue;
+    }
+
+    const update = constraintsMatch
+      ? await env.DB.prepare(`
+          UPDATE certificate_authorities
+          SET status = ?, consecutive_failures = 0, last_check_at = ?
+          WHERE id = ? AND status = 'revoked'
+        `).bind(status, IMMEDIATE_RECHECK, ca.id).run()
+      : await env.DB.prepare(`
+          UPDATE certificate_authorities
+          SET status = 'probationary',
+              name_constraints_dns = ?,
+              name_constraints_ip = ?,
+              successful_verification_count = 0,
+              consecutive_failures = 0,
+              last_check_at = ?
+          WHERE id = ? AND status = 'revoked'
+        `).bind(
+          JSON.stringify(parsed.nameConstraints.permittedDNS),
+          JSON.stringify(parsed.nameConstraints.permittedIP),
+          IMMEDIATE_RECHECK,
+          ca.id
+        ).run();
+
+    if ((update.meta?.changes ?? 1) > 0) {
+      await createAuditLogEntry(
+        env,
+        ca.id,
+        'certificate_reinstated',
+        ca.subject,
+        true,
+        `Certificate reinstated: it was revoked on name constraint re-evaluation ` +
+        `(audit entry ${last.id}) and now satisfies the current name constraint policy. ` +
+        `Restored status: ${status}` +
+        (constraintsMatch ? '.' : ' (stored constraints corrected; verification count reset).') +
+        ` Scheduled for immediate re-verification.`
+      );
+    }
+    console.warn(`[Reevaluate] reinstated CA ${ca.id} as ${status}`);
+  }
 }
