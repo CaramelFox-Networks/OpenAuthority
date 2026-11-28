@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS transparency_checkpoints (
   rekor_log_index INTEGER,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
-CREATE TABLE merkle_nodes (
+CREATE TABLE IF NOT EXISTS merkle_nodes (
   level INTEGER NOT NULL,
   idx INTEGER NOT NULL,
   hash TEXT NOT NULL,
@@ -64,4 +64,7 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_hash ON transparency_checkpoints(chec
 CREATE INDEX IF NOT EXISTS idx_checkpoints_timestamp ON transparency_checkpoints(timestamp);
 CREATE INDEX IF NOT EXISTS idx_log_tree_position ON verification_log(tree_position);
 CREATE INDEX IF NOT EXISTS idx_log_leaf_hash ON verification_log(leaf_hash);
-CREATE INDEX idx_merkle_level ON merkle_nodes(level);
+CREATE INDEX IF NOT EXISTS idx_merkle_level ON merkle_nodes(level);
+
+-- migrations/0001_unique_tree_position.sql
+CREATE UNIQUE INDEX IF NOT EXISTS idx_log_tree_position_unique ON verification_log(tree_position);

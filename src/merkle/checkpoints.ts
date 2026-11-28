@@ -13,83 +13,113 @@
 import { Env, ExternalAnchor } from "../types";
 import { SignedTreeHead, TransparencyCheckpoint } from "./types";
 import { MERKLE_TREE_VERSION, CHECKPOINT_INTERVAL_ENTRIES, CHECKPOINT_INTERVAL_HOURS, CONSISTENCY_PROOF_VERSION } from "../config/";
-import { createIncrementalMerkleTree } from "./incremental";
+import { createMerkleStore } from "./store";
 import { canonicalizeJSON, sha256 } from "../utils";
-import { generateConsistencyProof } from "./consistency";
 import { submitToRekor, createRFC3161Timestamp } from "../rekor";
 
 // ============================================================
-// SIGNED TREE HEAD MANAGEMENT
+// SIGNED TREE HEADS
 // ============================================================
+//
+// A tree head is signed only when a checkpoint is created, and every signed
+// head is stored as that checkpoint and anchored in Rekor. The API serves the
+// latest checkpoint rather than signing a fresh head per request, so every
+// signature the log key has ever made over a tree head is on the public
+// record, and two different views of the log cannot both be backed by
+// unpublished signatures.
 
+async function importSigningKey(env: Env): Promise<CryptoKey | null> {
+  if (!env.SIGNING_PRIVATE_KEY) return null;
+  const keyData = Uint8Array.from(atob(env.SIGNING_PRIVATE_KEY), c => c.charCodeAt(0));
+  return crypto.subtle.importKey("pkcs8", keyData, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+}
+
+/** Sign tree head fields. Throws if a key is configured but signing fails. */
 export async function createSignedTreeHead(
   env: Env,
   treeSize: number,
   rootHash: string,
-  previousSTHHash?: string
+  previousSTHHash?: string,
+  timestamp: string = new Date().toISOString()
 ): Promise<SignedTreeHead> {
   const sth: SignedTreeHead = {
     version: MERKLE_TREE_VERSION,
     treeSize,
     rootHash,
-    timestamp: new Date().toISOString(),
+    timestamp,
     previousSTH: previousSTHHash || 'GENESIS',
     canonicalization: 'RFC8785-JCS'
   };
 
-  if (env.SIGNING_PRIVATE_KEY) {
-    try {
-      const keyData = Uint8Array.from(atob(env.SIGNING_PRIVATE_KEY), c => c.charCodeAt(0));
-      const privateKey = await crypto.subtle.importKey(
-        "pkcs8",
-        keyData,
-        { name: "ECDSA", namedCurve: "P-256" },
-        false,
-        ["sign"]
-      );
-
-      const sthForSigning = {
-        version: sth.version,
-        treeSize: sth.treeSize,
-        rootHash: sth.rootHash,
-        timestamp: sth.timestamp,
-        previousSTH: sth.previousSTH
-      };
-      const sthData = canonicalizeJSON(sthForSigning);
-
-      const signature = await crypto.subtle.sign(
-        { name: "ECDSA", hash: "SHA-256" },
-        privateKey,
-        new TextEncoder().encode(sthData)
-      );
-
-      sth.signature = btoa(String.fromCharCode(...new Uint8Array(signature)));
-      sth.signatureAlgorithm = "ECDSA-P256-SHA256";
-    } catch (e) {
-      console.error("Failed to sign STH:", e);
-    }
+  const key = await importSigningKey(env);
+  if (key) {
+    const sthData = canonicalizeJSON({
+      version: sth.version,
+      treeSize: sth.treeSize,
+      rootHash: sth.rootHash,
+      timestamp: sth.timestamp,
+      previousSTH: sth.previousSTH
+    });
+    const signature = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(sthData)
+    );
+    sth.signature = btoa(String.fromCharCode(...new Uint8Array(signature)));
+    sth.signatureAlgorithm = "ECDSA-P256-SHA256";
+  } else {
+    console.warn("SIGNING_PRIVATE_KEY not configured: tree head is unsigned");
   }
-
   return sth;
 }
 
+export interface PublishedTreeHead extends SignedTreeHead {
+  checkpointId: number;
+  checkpointHash: string;
+}
+
+/** The latest checkpoint, as a signed tree head. */
+export async function getLatestTreeHead(env: Env): Promise<PublishedTreeHead | null> {
+  const cp = await env.DB.prepare(`
+    SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1
+  `).first<TransparencyCheckpoint>();
+  return cp ? checkpointAsTreeHead(cp) : null;
+}
+
+export function checkpointAsTreeHead(cp: TransparencyCheckpoint): PublishedTreeHead {
+  return {
+    version: MERKLE_TREE_VERSION,
+    treeSize: cp.tree_size,
+    rootHash: cp.root_hash,
+    timestamp: cp.timestamp,
+    previousSTH: cp.previous_checkpoint_hash,
+    signature: cp.signature ?? undefined,
+    signatureAlgorithm: cp.signature ? "ECDSA-P256-SHA256" : undefined,
+    canonicalization: 'RFC8785-JCS',
+    checkpointId: cp.id,
+    checkpointHash: cp.checkpoint_hash
+  };
+}
+
 // ============================================================
-// CHECKPOINT MANAGEMENT 
+// CHECKPOINT MANAGEMENT
 // ============================================================
 
 export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint | null> {
-  const tree = createIncrementalMerkleTree(env);
-  const treeSize = await tree.getTreeSize();
+  const store = createMerkleStore(env);
+  const treeSize = await store.size();
 
   if (treeSize === 0) return null;
 
-  const root = await tree.getRoot();
+  const root = await store.rootAt(treeSize);
 
   const prevCheckpoint = await env.DB.prepare(`
     SELECT checkpoint_hash, tree_size, root_hash
     FROM transparency_checkpoints
     ORDER BY id DESC LIMIT 1
   `).first<{ checkpoint_hash: string; tree_size: number; root_hash: string; }>();
+
+  if (prevCheckpoint && prevCheckpoint.tree_size === treeSize) {
+    return null; // nothing new to checkpoint
+  }
 
   const previousCheckpointHash = prevCheckpoint?.checkpoint_hash || 'GENESIS';
 
@@ -107,21 +137,9 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   let consistencyProof: string | null = null;
 
   if (prevCheckpoint) {
-    const entries = await env.DB.prepare(`
-      SELECT leaf_hash FROM verification_log
-      WHERE leaf_hash IS NOT NULL
-      ORDER BY tree_position ASC
-    `).all<{ leaf_hash: string }>();
+    const proof = await store.consistencyProof(prevCheckpoint.tree_size, treeSize);
 
-    const leafHashes = entries.results.map((e: {leaf_hash: string}) => e.leaf_hash);
-
-    const proof = await generateConsistencyProof(
-      leafHashes,
-      prevCheckpoint.tree_size,
-      treeSize
-    );
-
-    // Only publish a proof if the log still reproduces both tree heads.
+    // Only publish a proof if the log still reproduces the previous tree head.
     // Otherwise leave it null: backfillConsistencyProofs will report the
     // mismatch on every run rather than us storing a misleading proof.
     if (proof.oldRoot === prevCheckpoint.root_hash && proof.newRoot === root) {
@@ -129,12 +147,18 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
         proof_version: CONSISTENCY_PROOF_VERSION,
         from_tree_size: prevCheckpoint.tree_size,
         to_tree_size: treeSize,
-        proof
+        proof: {
+          oldSize: prevCheckpoint.tree_size,
+          newSize: treeSize,
+          oldRoot: proof.oldRoot,
+          newRoot: proof.newRoot,
+          proof: proof.proof
+        }
       });
     } else {
       console.error(
         `Consistency check failed creating checkpoint at size ${treeSize}: ` +
-        `log does not reproduce previous root at size ${prevCheckpoint.tree_size} or current root`
+        `log does not reproduce previous root at size ${prevCheckpoint.tree_size}`
       );
     }
   }
@@ -161,14 +185,14 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
 
   await env.DB.prepare(`
     INSERT INTO transparency_checkpoints (
-      tree_size, root_hash, timestamp, signature, 
+      tree_size, root_hash, timestamp, signature,
       previous_checkpoint_hash, checkpoint_hash, external_anchors,
       consistency_proof, rekor_entry_uuid, rekor_log_index
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
-    treeSize, root, sth.timestamp, sth.signature || null,
+    treeSize, root, sth.timestamp, sth.signature ?? null,
     previousCheckpointHash, checkpointHash, JSON.stringify(externalAnchors),
-    consistencyProof, rekorEntry?.uuid || null, rekorEntry?.logIndex || null
+    consistencyProof, rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null
   ).run();
 
   console.log(`Checkpoint created: tree_size=${treeSize}, root=${root.substring(0, 16)}...`);
@@ -180,15 +204,11 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
 
 export async function shouldCreateCheckpoint(env: Env): Promise<boolean> {
   const lastCheckpoint = await env.DB.prepare(`
-    SELECT tree_size, timestamp FROM transparency_checkpoints 
+    SELECT tree_size, timestamp FROM transparency_checkpoints
     ORDER BY id DESC LIMIT 1
   `).first<{ tree_size: number; timestamp: string }>();
 
-  const currentEntryCount = await env.DB.prepare(`
-    SELECT COUNT(*) as count FROM verification_log WHERE leaf_hash IS NOT NULL
-  `).first<{ count: number }>();
-
-  const entryCount = currentEntryCount?.count || 0;
+  const entryCount = await createMerkleStore(env).size();
 
   if (!lastCheckpoint) return entryCount > 0;
 

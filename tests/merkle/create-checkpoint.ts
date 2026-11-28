@@ -63,7 +63,9 @@ describe("createCheckpoint consistency proofs", () => {
   it("stores no proof if the log no longer reproduces the previous root", async () => {
     await append(5);
     await createCheckpoint(env);
-    db.raw.prepare("UPDATE verification_log SET leaf_hash = ? WHERE tree_position = 1")
+    // Rewrite history in the tree itself (the source checkpoints are built from)
+    // (the root of 5 leaves is H(subtree[0:4], leaf 4); rewrite the complete subtree)
+    db.raw.prepare("UPDATE merkle_nodes SET hash = ? WHERE level = 2 AND idx = 0")
       .run(await computeLeafHash("rewritten"));
     await append(3);
 

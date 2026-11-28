@@ -21,14 +21,14 @@ export async function computeLeafHash(
   leafData: string
 ): Promise<string> {
 
-  if (leafData.length > MAX_AUDIT_LOG_ENTRY_SIZE) {
+  const leafBytes =
+    new TextEncoder().encode(leafData);
+
+  if (leafBytes.length > MAX_AUDIT_LOG_ENTRY_SIZE) {
     throw new Error(
       `Leaf data exceeds maximum size of ${MAX_AUDIT_LOG_ENTRY_SIZE} bytes`
     );
   }
-
-  const leafBytes =
-    new TextEncoder().encode(leafData);
 
   const data =
     new Uint8Array(1 + leafBytes.length);

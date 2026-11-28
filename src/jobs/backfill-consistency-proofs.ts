@@ -11,7 +11,7 @@
  */
 
 import { Env } from "../types";
-import { generateConsistencyProof } from "../merkle";
+import { createMerkleStore } from "../merkle";
 import { CONSISTENCY_PROOF_VERSION } from "../config";
 
 export interface BackfillResult {
@@ -70,19 +70,13 @@ export async function backfillConsistencyProofs(
     if (!isCurrentProof(rows[i].consistency_proof)) pending.push(i);
   }
 
-  // Common case: nothing to do. Avoid loading the whole log.
+  // Common case: nothing to do.
   if (pending.length === 0) {
     return result;
   }
 
-  const entries = await env.DB.prepare(`
-    SELECT leaf_hash
-    FROM verification_log
-    WHERE leaf_hash IS NOT NULL
-    ORDER BY tree_position ASC
-  `).all<{ leaf_hash: string }>();
-
-  const leafHashes = entries.results.map(e => e.leaf_hash);
+  const store = createMerkleStore(env);
+  const logSize = await store.size();
   const updates = [];
 
   for (const i of pending) {
@@ -102,18 +96,21 @@ export async function backfillConsistencyProofs(
       continue;
     }
 
-    if (current.tree_size > leafHashes.length) {
+    if (current.tree_size > logSize) {
       reportMismatch(
-        `checkpoint tree size ${current.tree_size} exceeds the ${leafHashes.length} leaves in the log`
+        `checkpoint tree size ${current.tree_size} exceeds the ${logSize} leaves in the log`
       );
       continue;
     }
 
-    const proof = await generateConsistencyProof(
-      leafHashes,
-      previous.tree_size,
-      current.tree_size
-    );
+    const p = await store.consistencyProof(previous.tree_size, current.tree_size);
+    const proof = {
+      oldSize: previous.tree_size,
+      newSize: current.tree_size,
+      oldRoot: p.oldRoot,
+      newRoot: p.newRoot,
+      proof: p.proof
+    };
 
     if (proof.oldRoot !== previous.root_hash || proof.newRoot !== current.root_hash) {
       reportMismatch(

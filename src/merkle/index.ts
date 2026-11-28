@@ -14,5 +14,6 @@ export * from './checkpoints';
 export * from './consistency';
 export * from './inclusion';
 export * from './incremental';
+export * from './store';
 export * from './tree';
 export * from './types';

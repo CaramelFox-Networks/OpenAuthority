@@ -4,6 +4,7 @@ import { computeLeafHash, buildMerkleTree } from "../../src/merkle/tree";
 import { generateConsistencyProof } from "../../src/merkle/consistency";
 import { backfillConsistencyProofs } from "../../src/jobs/backfill-consistency-proofs";
 import { CONSISTENCY_PROOF_VERSION } from "../../src/config";
+import { appendLeafStatements } from "../../src/merkle/store";
 
 let db: ReturnType<typeof createTestD1>;
 let env: any;
@@ -50,6 +51,7 @@ beforeEach(async () => {
       INSERT INTO verification_log (ca_id, check_type, target, success, checked_at, leaf_hash, tree_position)
       VALUES (1, 'dns', 'example.com', 1, '2026-01-01', ?, ?)
     `).run(leaf, i);
+    await db.batch(await appendLeafStatements(env, i, leaf, "t") as any);
   }
 });
 
@@ -104,14 +106,14 @@ describe("backfillConsistencyProofs", () => {
     const result = await backfillConsistencyProofs(env);
 
     expect(result).toEqual({ checked: 0, written: 0, rootMismatches: [] });
-    expect(prepare.mock.calls.some(([sql]) => /verification_log/.test(sql))).toBe(false);
+    expect(prepare.mock.calls.some(([sql]) => /merkle_nodes|verification_log/.test(sql))).toBe(false);
   });
 
   it("refuses to write a proof when the log does not reproduce a stored root", async () => {
     insertCheckpoint(1, 4, await rootAt(4), null);
     insertCheckpoint(2, 8, await rootAt(8), null);
     // Tamper with a historical entry after both checkpoints were published
-    db.raw.prepare("UPDATE verification_log SET leaf_hash = ? WHERE tree_position = 2")
+    db.raw.prepare("UPDATE merkle_nodes SET hash = ? WHERE level = 2 AND idx = 0")
       .run(await computeLeafHash("rewritten history"));
 
     const result = await backfillConsistencyProofs(env);
