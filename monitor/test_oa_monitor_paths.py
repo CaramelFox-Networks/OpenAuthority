@@ -17,10 +17,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 import urllib.error
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
-from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_monitor as M  # noqa: E402
@@ -381,7 +381,7 @@ class Anchors(unittest.TestCase):
         c = dep.checkpoints[0]
         c["external_anchors"] = json.dumps([{"type": "rfc3161", "proof": base64.b64encode(b"not a token").decode()}])
         with mock.patch.object(M, "_check_rfc3161", return_value=False) as chk:
-            rep = self.rep(dep)
+            self.rep(dep)
         chk.assert_called_once()
 
     def test_unaccounted_entries(self):
