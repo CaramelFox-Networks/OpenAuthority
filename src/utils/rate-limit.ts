@@ -12,21 +12,44 @@
 
 import { RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS } from "../config/constants";
 import { Env } from "../types";
+import { ensureSchema } from "../db/schema";
 
-export async function checkRateLimit(env: Env, ip: string): Promise<{ allowed: boolean; remaining: number }> {
-  if (!env.RATE_LIMIT_KV) {
-    console.warn("Rate limiting KV not configured - allowing request");
-    return { allowed: true, remaining: RATE_LIMIT_MAX_REQUESTS };
-  }
+// Fixed-window upload limit, counted in D1 with one atomic upsert: the
+// read-and-increment happens inside a single statement, so concurrent
+// requests can't all read the same count and slip past the limit (as they
+// could with the earlier KV get-then-put). Client addresses are stored only
+// as SHA-256 hashes.
 
-  const key = `upload:${ip}`;
-  const current = await env.RATE_LIMIT_KV.get(key);
-  const count = current ? parseInt(current, 10) : 0;
+async function clientKey(ip: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`upload:${ip}`));
+  return "upload:" + [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
 
-  if (count >= RATE_LIMIT_MAX_REQUESTS) {
-    return { allowed: false, remaining: 0 };
-  }
+export async function checkRateLimit(
+  env: Env,
+  ip: string,
+  nowMs: number = Date.now()
+): Promise<{ allowed: boolean; remaining: number }> {
+  await ensureSchema(env);
+  const now = Math.floor(nowMs / 1000);
+  const row = await env.DB.prepare(`
+    INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1)
+    ON CONFLICT(key) DO UPDATE SET
+      count = CASE WHEN window_start <= ?3 THEN 1 ELSE count + 1 END,
+      window_start = CASE WHEN window_start <= ?3 THEN ?2 ELSE window_start END
+    RETURNING count
+  `).bind(await clientKey(ip), now, now - RATE_LIMIT_WINDOW_SECONDS).first<{ count: number }>();
 
-  await env.RATE_LIMIT_KV.put(key, String(count + 1), { expirationTtl: RATE_LIMIT_WINDOW_SECONDS });
-  return { allowed: true, remaining: RATE_LIMIT_MAX_REQUESTS - count - 1 };
+  const count = row?.count ?? Number.MAX_SAFE_INTEGER;
+  return {
+    allowed: count <= RATE_LIMIT_MAX_REQUESTS,
+    remaining: Math.max(RATE_LIMIT_MAX_REQUESTS - count, 0)
+  };
+}
+
+/** Delete counters from windows that have ended. */
+export async function pruneRateLimits(env: Env, nowMs: number = Date.now()): Promise<void> {
+  await ensureSchema(env);
+  await env.DB.prepare("DELETE FROM rate_limits WHERE window_start <= ?")
+    .bind(Math.floor(nowMs / 1000) - RATE_LIMIT_WINDOW_SECONDS).run();
 }

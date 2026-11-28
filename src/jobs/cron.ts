@@ -12,6 +12,7 @@ import { runCheckpointMaintenance } from "./checkpoints";
 import { runValidator } from "./validator";
 import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
+import { pruneRateLimits } from "../utils/rate-limit";
 
 /** Run one step; a failure is logged and does not stop the remaining steps. */
 async function step(name: string, fn: () => Promise<unknown>): Promise<boolean> {
@@ -45,6 +46,9 @@ export async function runCron(env: Env): Promise<void> {
 
   // 6. Fill in / regenerate consistency proofs between checkpoints.
   await step("backfill consistency proofs", () => backfillConsistencyProofs(env));
+
+  // 7. Drop upload rate-limit counters from windows that have ended.
+  await step("prune rate limits", () => pruneRateLimits(env));
 
   console.log("Cron tasks finished...");
 }

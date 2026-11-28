@@ -112,6 +112,22 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The statement that stores an evidence document, and the document's SHA-256 (of its RFC 8785 canonical JSON). */
+export async function evidenceStatement(
+  env: Env,
+  caId: number,
+  doc: DNSEvidence | RDAPEvidence
+): Promise<{ hash: string; statement: D1PreparedStatement }> {
+  const canonical = canonicalizeJSON(doc);
+  const hash = await sha256Hex(canonical);
+  const statement = env.DB.prepare(`
+    INSERT OR IGNORE INTO verification_evidence (sha256, ca_id, kind, target, captured_at, content)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).bind(hash, caId, doc.type === "openauthority-dns-evidence" ? "dns" : "whois",
+          doc.type === "openauthority-dns-evidence" ? doc.domain : doc.range, doc.captured_at, canonical);
+  return { hash, statement };
+}
+
 /** Store an evidence document; returns its SHA-256 (of the RFC 8785 canonical JSON). */
 export async function storeEvidence(
   env: Env,
@@ -119,13 +135,8 @@ export async function storeEvidence(
   doc: DNSEvidence | RDAPEvidence
 ): Promise<string> {
   await ensureSchema(env);
-  const canonical = canonicalizeJSON(doc);
-  const hash = await sha256Hex(canonical);
-  await env.DB.prepare(`
-    INSERT OR IGNORE INTO verification_evidence (sha256, ca_id, kind, target, captured_at, content)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).bind(hash, caId, doc.type === "openauthority-dns-evidence" ? "dns" : "whois",
-          doc.type === "openauthority-dns-evidence" ? doc.domain : doc.range, doc.captured_at, canonical).run();
+  const { hash, statement } = await evidenceStatement(env, caId, doc);
+  await statement.run();
   return hash;
 }
 

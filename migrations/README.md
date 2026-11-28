@@ -10,7 +10,8 @@ here instead, and a test keeps the files comment-free.
 | `0001_unique_tree_position.sql` | One log entry per position. A concurrent writer that took the same position now fails and is retried (`src/services/audit-service.ts`). Building the index **fails if duplicates already exist**, so it can't paper over a corrupted log; check with `SELECT tree_position, COUNT(*) FROM verification_log GROUP BY tree_position HAVING COUNT(*) > 1;` |
 | `0002_trust_store_releases.sql` | Trust store releases (`src/trust/release.ts`, `docs/TRUST_STORE_RELEASES.md`). `manifest` is the RFC 8785 canonical JSON that `signature` (ECDSA P-256, IEEE P1363, base64) covers; `excluded` lists active CAs left out and why; each `evidence` row is a canonical JSON evidence document whose SHA-256 is in the manifest. |
 | `0003_verification_evidence.sql` | Raw DNS / RDAP evidence behind each check (`src/services/evidence.ts`, `docs/VERIFICATION_EVIDENCE.md`). `sha256` is the SHA-256 of `content`, and the check's log entry records it. |
+| `0004_rate_limits.sql` | Upload rate limiting (`src/utils/rate-limit.ts`): one row per hashed client address and fixed window, counted with a single atomic upsert. Rows from past windows are deleted by the cron job. |
 
-The Worker also creates the tables from 0002 and 0003 itself if they are missing (`src/db/schema.ts`), so a deploy
+The Worker also creates the tables from 0002 to 0004 itself if they are missing (`src/db/schema.ts`), so a deploy
 does not depend on these having been applied first. 0001 is not created at runtime, because it needs a human if the
 log already has duplicates.
