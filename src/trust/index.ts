@@ -12,3 +12,5 @@
 
 export * from './eligibility';
 export * from './snapshot';
+export * from './log-eligibility';
+export * from './release';

@@ -186,7 +186,7 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
       'certificate_added', 
       parsed.subject, 
       true, 
-      `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256.substring(0, 16)}...`
+      `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256}`
     );
 
     for (const v of dnsVerifications) {

@@ -66,7 +66,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -399,6 +399,8 @@ class Snapshot:
     inclusion: dict[int, dict]
     consistency: dict[tuple[int, int], dict]
     taken_at: float = 0.0
+    release: Optional[dict] = None          # /api/export?format=json, or None if not published
+    certificates: list = field(default_factory=list)  # /api/certificates (active + probationary)
 
 
 class OpenAuthorityAPI:
@@ -441,7 +443,21 @@ class OpenAuthorityAPI:
         consistency = {}
         for m, n in consistency_pairs(after["treeSize"]):
             consistency[(m, n)] = self.json(f"/transparency/consistency?oldSize={m}&newSize={n}")
-        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at)
+        try:
+            release = self.json("/export?format=json")
+            release = release if "release" in release else None   # pre-release servers
+        except FetchError as e:
+            if "HTTP 503" not in str(e):
+                raise
+            release = None
+        certs, page = [], 1
+        while True:
+            body = self.json(f"/certificates?page={page}&limit=100")
+            certs += body["certificates"]
+            if page >= body["pagination"].get("totalPages", 1):
+                break
+            page += 1
+        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs)
 
 
 class Sigstore:
@@ -844,6 +860,164 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
         os.unlink(path)
 
 
+# ======================================================================
+# Trust store releases
+# ======================================================================
+
+STATUS_EVENTS = ("certificate_added", "certificate_promoted", "constraints_reevaluated",
+                 "certificate_revoked", "certificate_expired", "certificate_reinstated")
+
+
+def replay_status(entries: list[dict]) -> str:
+    status = "none"
+    for e in entries:
+        t = e["check_type"]
+        if t == "certificate_added":
+            status = "probationary"
+        elif t == "certificate_promoted" and status not in ("revoked", "expired"):
+            status = "active"
+        elif t == "constraints_reevaluated" and status not in ("revoked", "expired"):
+            status = "probationary"
+        elif t == "certificate_revoked":
+            status = "revoked"
+        elif t == "certificate_expired":
+            status = "expired"
+        elif t == "certificate_reinstated":
+            m = re.search(r"Restored status: (active|probationary)", e.get("details") or "")
+            if status == "revoked" and m:
+                status = m.group(1)
+    return status
+
+
+def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_after: Optional[str],
+                         as_of: datetime, rules: dict) -> tuple[bool, str]:
+    """Independent reimplementation of the eligibility rules (docs/TRUST_STORE_RELEASES.md)."""
+    entries = sorted(entries, key=lambda e: e["tree_position"])
+    for e in entries:
+        if not e.get("leaf_hash") or not e.get("nonce"):
+            return False, "entry without leaf hash"
+    added = next((e for e in entries if e["check_type"] == "certificate_added"), None)
+    if not added:
+        return False, "no certificate_added"
+    if fingerprint is not None:
+        d, fp = (added.get("details") or "").lower(), fingerprint.lower()
+        if f"fingerprint: {fp}" not in d and f"fingerprint: {fp[:16]}..." not in d:
+            return False, "certificate_added names another certificate"
+    status = replay_status(entries)
+    if status != "active":
+        return False, f"log status is {status}"
+    if as_of < parse_iso(added["checked_at"]) + timedelta(days=rules["probationaryPeriodDays"]):
+        return False, "in probation"
+    ok = [e for e in entries if e["check_type"] in ("dns", "whois") and bool(e["success"])]
+    if len(ok) < rules["minSuccessfulVerifications"]:
+        return False, f"{len(ok)} successful checks"
+    if not ok or as_of - parse_iso(ok[-1]["checked_at"]) > timedelta(hours=rules["verificationStalenessHours"]):
+        return False, "last check too old"
+    if not_after is not None and not parse_iso(not_after) > as_of:
+        return False, "expired"
+    return True, ""
+
+
+def _pem_der(pem: str) -> bytes:
+    return pem_to_der(pem)
+
+
+def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Report) -> None:
+    S = "Trust store release"
+    if snap.release is None:
+        R.add(S, "A trust store release is published", False, "none published yet", warn_only=True)
+        return
+    rel = snap.release["release"]
+    m = rel["manifest"]
+    cp = m["checkpoint"]
+    R.facts["release_checkpoint"] = cp["id"]
+    R.add(S, "Manifest signature verifies with the pinned key",
+          bool(rel.get("signature")) and ecdsa_p1363_ok(key_pub, rel["signature"], jcs(m).encode()))
+    R.add(S, "Manifest SHA-256 matches", hashlib.sha256(jcs(m).encode()).hexdigest() == rel.get("manifestSha256"))
+    published = {c["id"]: c for c in snap.checkpoints}.get(cp["id"])
+    R.add(S, "Release checkpoint is a published checkpoint", bool(published) and all(
+        published.get(k) == cp[k] for k in ("tree_size", "root_hash", "timestamp", "previous_checkpoint_hash",
+                                            "checkpoint_hash", "signature")))
+    latest = snap.checkpoints[-1]["id"] if snap.checkpoints else None
+    R.add(S, "Release is for the latest checkpoint", cp["id"] == latest,
+          f"release checkpoint {cp['id']}, latest {latest}", warn_only=True)
+    R.add(S, "Release time is the checkpoint time and counts match",
+          m["generatedAt"] == cp["timestamp"] and m["certificateCount"] == len(m["certificates"]))
+
+    size = cp["tree_size"]
+    root = bytes.fromhex(cp["root_hash"])
+    if not 1 <= size <= len(tree.leaves) or tree.root(size) != root:
+        R.add(S, "Release checkpoint root equals MTH of the log", False)
+        return
+    docs = {d["fingerprint_sha256"]: d for d in rel.get("evidence", [])}
+    bad: dict[str, list] = {}
+    bundle_parts = []
+    for c in sorted(m["certificates"], key=lambda c: c["fingerprint_sha256"]):
+        fp = c["fingerprint_sha256"]
+        def fail(label):
+            bad.setdefault(label, []).append(fp[:16])
+        doc = docs.get(fp)
+        if not doc:
+            fail("has no evidence document"); continue
+        if hashlib.sha256(jcs(doc).encode()).hexdigest() != c["evidence_sha256"]:
+            fail("evidence does not match its hash")
+        der = _pem_der(doc["pem"])
+        if hashlib.sha256(der).hexdigest() != fp or hashlib.sha512(der).hexdigest() != c["fingerprint_sha512"]:
+            fail("PEM does not match its fingerprints")
+        bundle_parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {fp}\n{doc['pem']}")
+        for e in doc["entries"]:
+            pos = e["tree_position"]
+            if e["ca_id"] != c["ca_id"] or pos >= size or by_pos[pos]["leaf_hash"] != e["leaf_hash"]:
+                fail("evidence entry is not the log entry at its position"); continue
+            obj = {k: e[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
+            obj["success"] = bool(e["success"])
+            if leaf_hash(jcs(obj).encode()).hex() != e["leaf_hash"]:
+                fail("evidence entry does not match its leaf hash")
+            p = e["inclusion_proof"]
+            if (p["leaf_index"], p["tree_size"]) != (pos, size) or \
+                    [h.hex() for h in tree.path(pos, size)] != p["path"] or \
+                    not verify_inclusion(pos, size, bytes.fromhex(e["leaf_hash"]),
+                                         [bytes.fromhex(h) for h in p["path"]], root):
+                fail("evidence entry is not proven in the checkpoint")
+    for label in ["has no evidence document", "evidence does not match its hash", "PEM does not match its fingerprints",
+                  "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
+                  "evidence entry is not proven in the checkpoint"]:
+        ids = bad.get(label, [])
+        R.add(S, f"No certificate whose {label}", not ids, _ids(ids) if ids else "")
+    R.add(S, "Every certificate has exactly one evidence document", len(docs) == len(m["certificates"]))
+    R.add(S, "contentHash is the PEM bundle's SHA-256",
+          hashlib.sha256("\n\n".join(bundle_parts).encode()).hexdigest() == m["contentHash"])
+
+    # Recompute the release from the whole log prefix.
+    as_of = parse_iso(cp["timestamp"])
+    by_ca: dict[int, list] = {}
+    for l in by_pos[:size]:
+        by_ca.setdefault(l["ca_id"], []).append(l)
+    known = {c["ca_id"]: (c["fingerprint_sha256"], c["not_after"]) for c in m["certificates"]}
+    for c in snap.certificates:
+        known.setdefault(c["id"], (c["fingerprint_sha256"], c["not_after"]))
+    included = {c["ca_id"] for c in m["certificates"]}
+    expected, reasons = set(), {}
+    for ca_id, entries in by_ca.items():
+        fp, na = known.get(ca_id, (None, None))
+        ok, why = evaluate_eligibility(entries, fp, na, as_of, m["rules"])
+        if ok:
+            expected.add(ca_id)
+        reasons[ca_id] = why
+    unsupported = sorted(included - expected)
+    R.add(S, "Every CA in the release is eligible according to the log", not unsupported,
+          f"{len(included)} CA(s)" if not unsupported else
+          "; ".join(f"CA {i}: {reasons.get(i, 'no log entries')}" for i in unsupported[:5]))
+    missing = sorted(expected - included)
+    R.add(S, "Every CA the log makes eligible is in the release", not missing,
+          "" if not missing else f"left out: {missing[:10]} (the database may have a status change not yet logged)",
+          warn_only=True)
+    age = datetime.now(timezone.utc) - as_of
+    R.add(S, f"Release is fresh (checkpoint within {m['rules']['verificationStalenessHours']}h)",
+          age <= timedelta(hours=m["rules"]["verificationStalenessHours"]),
+          f"checkpoint is {age.total_seconds() / 3600:.1f}h old")
+
+
 def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
     """Compare against what earlier runs saw."""
     S = "History since last run"
@@ -914,6 +1088,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     tree, by_pos = check_log(snap, key_pub, R)
     check_checkpoints(snap, tree, key_pub, R)
     check_proofs(snap, tree, by_pos, R)
+    check_release(snap, tree, by_pos, key_pub, R)
     check_history(snap, tree, state, R)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)

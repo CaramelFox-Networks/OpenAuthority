@@ -1,0 +1,423 @@
+/*
+ * OpenAuthority
+ * Copyright (C) 2026 CaramelFox Networks LLC
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import { Env } from "../types";
+import { MAX_EXPORT_CERTIFICATES, MERKLE_TREE_VERSION } from "../config";
+import { TransparencyCheckpoint } from "../merkle/types";
+import { createMerkleStore } from "../merkle/store";
+import { computeLeafHash, computeNodeHash } from "../merkle/tree";
+import { canonicalizeJSON } from "../utils/json";
+import { pemToDer } from "../certificates/parsing";
+import {
+  DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility
+} from "./log-eligibility";
+
+// ============================================================
+// TRUST STORE RELEASES
+// ============================================================
+//
+// A release is the trust store as of one signed checkpoint. It is computed
+// by the cron job right after each checkpoint, stored, and served by every
+// export format. It is deterministic: the same log prefix and certificates
+// produce byte-identical manifests, because the release time IS the
+// checkpoint's timestamp.
+//
+// The signed manifest pins the checkpoint, the rules, and for each
+// certificate a hash of its evidence document. An evidence document holds
+// the certificate PEM and the log entries behind the decision (every status
+// event and the latest successful check), each with an RFC 6962 inclusion
+// proof against the checkpoint root. So anyone can check, offline, that every
+// CA in a release is there because of entries in the signed, anchored log —
+// and a monitor holding the whole log can recompute the release exactly.
+
+export const RELEASE_FORMAT = 2;
+
+export interface ReleaseCheckpoint {
+  id: number;
+  tree_size: number;
+  root_hash: string;
+  timestamp: string;
+  previous_checkpoint_hash: string;
+  checkpoint_hash: string;
+  signature: string | null;
+}
+
+export interface ReleaseManifest {
+  type: "openauthority-trust-store-release";
+  release_format: number;
+  version: string;
+  generatedAt: string;
+  checkpoint: ReleaseCheckpoint;
+  rules: EligibilityRules;
+  certificateCount: number;
+  certificates: Array<{
+    ca_id: number;
+    fingerprint_sha256: string;
+    fingerprint_sha512: string;
+    subject: string;
+    not_after: string;
+    evidence_sha256: string;
+  }>;
+  /** SHA-256 of the PEM bundle served by /api/export?format=pem */
+  contentHash: string;
+  canonicalization: "RFC8785-JCS";
+}
+
+export interface EvidenceEntry extends LogEntryRow {
+  success: boolean;
+  inclusion_proof: { leaf_index: number; tree_size: number; path: string[] };
+}
+
+export interface EvidenceDocument {
+  fingerprint_sha256: string;
+  pem: string;
+  entries: EvidenceEntry[];
+}
+
+export interface Release {
+  id?: number;
+  manifest: ReleaseManifest;
+  signature: string | null;
+  signatureAlgorithm: "ECDSA-P256-SHA256";
+  manifestSha256: string;
+  evidence: EvidenceDocument[];
+  excluded: Array<{ ca_id: number; fingerprint_sha256: string; reason: string }>;
+}
+
+async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const buf = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha512Hex(data: Uint8Array): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-512", data as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The PEM bundle format served by /api/export?format=pem (sorted by fingerprint). */
+export function buildPemBundle(certs: Array<{ subject: string; fingerprint_sha256: string; pem: string }>): string {
+  return [...certs]
+    .sort((a, b) => a.fingerprint_sha256.localeCompare(b.fingerprint_sha256))
+    .map(c => `# Subject: ${c.subject}\n# Fingerprint: ${c.fingerprint_sha256}\n${c.pem}`)
+    .join("\n\n");
+}
+
+async function signCanonical(env: Env, canonical: string): Promise<string | null> {
+  if (!env.SIGNING_PRIVATE_KEY) {
+    console.warn("SIGNING_PRIVATE_KEY not configured: trust store release is unsigned");
+    return null;
+  }
+  const keyData = Uint8Array.from(atob(env.SIGNING_PRIVATE_KEY), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", keyData, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(canonical));
+  return btoa(String.fromCharCode(...new Uint8Array(sig)));
+}
+
+export function releaseCheckpoint(cp: TransparencyCheckpoint): ReleaseCheckpoint {
+  return {
+    id: cp.id,
+    tree_size: cp.tree_size,
+    root_hash: cp.root_hash,
+    timestamp: cp.timestamp,
+    previous_checkpoint_hash: cp.previous_checkpoint_hash,
+    checkpoint_hash: cp.checkpoint_hash,
+    signature: cp.signature ?? null
+  };
+}
+
+/** Log entries for one CA that are covered by a checkpoint of `treeSize`. */
+export async function checkpointedEntries(env: Env, caId: number, treeSize: number): Promise<LogEntryRow[]> {
+  const rows = await env.DB.prepare(`
+    SELECT id, ca_id, check_type, target, success, details, checked_at, nonce, leaf_hash, tree_position
+    FROM verification_log
+    WHERE ca_id = ? AND tree_position < ?
+    ORDER BY tree_position ASC
+  `).bind(caId, treeSize).all<LogEntryRow>();
+  return rows.results;
+}
+
+/**
+ * Build (but don't store) the release for a checkpoint.
+ * Throws if the stored tree does not reproduce the checkpoint root.
+ */
+export async function buildRelease(
+  env: Env,
+  cp: TransparencyCheckpoint,
+  rules: EligibilityRules = DEFAULT_RULES
+): Promise<Release> {
+  const store = createMerkleStore(env);
+  if (await store.rootAt(cp.tree_size) !== cp.root_hash) {
+    throw new Error(`Stored tree does not reproduce checkpoint ${cp.id}'s root; refusing to build a release`);
+  }
+  const asOf = new Date(cp.timestamp);
+
+  // Only CAs the database also considers active are candidates (fail closed
+  // if the database and the log disagree).
+  const candidates = await env.DB.prepare(`
+    SELECT id, fingerprint_sha256, fingerprint_sha512, subject, pem_data, not_after
+    FROM certificate_authorities
+    WHERE status = 'active'
+    ORDER BY fingerprint_sha256 ASC
+    LIMIT ?
+  `).bind(MAX_EXPORT_CERTIFICATES).all<{
+    id: number; fingerprint_sha256: string; fingerprint_sha512: string;
+    subject: string; pem_data: string; not_after: string;
+  }>();
+
+  const included: ReleaseManifest["certificates"] = [];
+  const evidence: EvidenceDocument[] = [];
+  const excluded: Release["excluded"] = [];
+
+  for (const ca of candidates.results) {
+    const exclude = (reason: string) => excluded.push({ ca_id: ca.id, fingerprint_sha256: ca.fingerprint_sha256, reason });
+
+    // The PEM must be the certificate the fingerprints name
+    const der = pemToDer(ca.pem_data);
+    if (await sha256Hex(der) !== ca.fingerprint_sha256 || await sha512Hex(der) !== ca.fingerprint_sha512) {
+      exclude("Stored certificate does not match its fingerprints");
+      continue;
+    }
+
+    const entries = await checkpointedEntries(env, ca.id, cp.tree_size);
+    const decision = await evaluateEligibility(entries, ca, asOf, rules);
+    if (!decision.eligible) {
+      exclude(decision.reason ?? "Not eligible");
+      continue;
+    }
+
+    // Bind the evidence rows to the signed tree
+    const proved: EvidenceEntry[] = [];
+    let bound = true;
+    for (const e of decision.evidence) {
+      const proof = await store.inclusionProof(e.tree_position, cp.tree_size);
+      if (proof.leafHash !== e.leaf_hash || proof.root !== cp.root_hash) {
+        bound = false;
+        break;
+      }
+      proved.push({
+        id: e.id, ca_id: e.ca_id, check_type: e.check_type, target: e.target,
+        success: e.success === true || e.success === 1, details: e.details,
+        checked_at: e.checked_at, nonce: e.nonce, leaf_hash: e.leaf_hash, tree_position: e.tree_position,
+        inclusion_proof: { leaf_index: e.tree_position, tree_size: cp.tree_size, path: proof.siblings.map(s => s.hash) }
+      });
+    }
+    if (!bound) {
+      exclude("Log rows do not match the leaves of the signed tree");
+      continue;
+    }
+
+    const doc: EvidenceDocument = { fingerprint_sha256: ca.fingerprint_sha256, pem: ca.pem_data, entries: proved };
+    evidence.push(doc);
+    included.push({
+      ca_id: ca.id,
+      fingerprint_sha256: ca.fingerprint_sha256,
+      fingerprint_sha512: ca.fingerprint_sha512,
+      subject: ca.subject,
+      not_after: ca.not_after,
+      evidence_sha256: await sha256Hex(canonicalizeJSON(doc))
+    });
+  }
+
+  const bundle = buildPemBundle(evidence.map((d, i) => ({ subject: included[i].subject, fingerprint_sha256: d.fingerprint_sha256, pem: d.pem })));
+
+  const manifest: ReleaseManifest = {
+    type: "openauthority-trust-store-release",
+    release_format: RELEASE_FORMAT,
+    version: MERKLE_TREE_VERSION,
+    generatedAt: cp.timestamp,
+    checkpoint: releaseCheckpoint(cp),
+    rules,
+    certificateCount: included.length,
+    certificates: included,
+    contentHash: await sha256Hex(bundle),
+    canonicalization: "RFC8785-JCS"
+  };
+  const canonical = canonicalizeJSON(manifest);
+
+  return {
+    manifest,
+    signature: await signCanonical(env, canonical),
+    signatureAlgorithm: "ECDSA-P256-SHA256",
+    manifestSha256: await sha256Hex(canonical),
+    evidence,
+    excluded
+  };
+}
+
+/** Publish the release for the latest checkpoint, if it doesn't exist yet. */
+export async function publishLatestRelease(env: Env): Promise<Release | null> {
+  const cp = await env.DB.prepare(
+    "SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1"
+  ).first<TransparencyCheckpoint>();
+  if (!cp) return null;
+
+  const existing = await env.DB.prepare(
+    "SELECT id FROM trust_store_releases WHERE checkpoint_id = ?"
+  ).bind(cp.id).first<{ id: number }>();
+  if (existing) return null;
+
+  const release = await buildRelease(env, cp);
+  const now = new Date().toISOString();
+
+  await env.DB.prepare(`
+    INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, signature, certificate_count, excluded, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).bind(cp.id, canonicalizeJSON(release.manifest), release.manifestSha256, release.signature,
+          release.manifest.certificateCount, JSON.stringify(release.excluded), now).run();
+  const row = await env.DB.prepare(
+    "SELECT id FROM trust_store_releases WHERE checkpoint_id = ?"
+  ).bind(cp.id).first<{ id: number }>();
+  release.id = row!.id;
+
+  if (release.evidence.length) {
+    await env.DB.batch(release.evidence.map(doc =>
+      env.DB.prepare(`
+        INSERT INTO trust_store_release_certificates (release_id, fingerprint_sha256, evidence)
+        VALUES (?, ?, ?)
+      `).bind(release.id, doc.fingerprint_sha256, canonicalizeJSON(doc))
+    ));
+  }
+  console.log(`Published trust store release ${release.id} for checkpoint ${cp.id}: ${release.manifest.certificateCount} CA(s)`);
+  return release;
+}
+
+/** The latest published release, or null if none exists yet. */
+export async function getLatestRelease(env: Env): Promise<Release | null> {
+  const row = await env.DB.prepare(`
+    SELECT id, manifest, manifest_sha256, signature, excluded
+    FROM trust_store_releases ORDER BY checkpoint_id DESC LIMIT 1
+  `).first<{ id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null }>();
+  if (!row) return null;
+  const docs = await env.DB.prepare(`
+    SELECT evidence FROM trust_store_release_certificates WHERE release_id = ? ORDER BY fingerprint_sha256 ASC
+  `).bind(row.id).all<{ evidence: string }>();
+  return {
+    id: row.id,
+    manifest: JSON.parse(row.manifest),
+    signature: row.signature,
+    signatureAlgorithm: "ECDSA-P256-SHA256",
+    manifestSha256: row.manifest_sha256,
+    evidence: docs.results.map(d => JSON.parse(d.evidence)),
+    excluded: row.excluded ? JSON.parse(row.excluded) : []
+  };
+}
+
+// ============================================================
+// OFFLINE VERIFICATION
+// ============================================================
+
+async function verifyAuditPath(index: number, size: number, leaf: string, path: string[], root: string): Promise<boolean> {
+  // RFC 9162 §2.1.3.2
+  if (index >= size) return false;
+  let fn = index, sn = size - 1, r = leaf;
+  for (const p of path) {
+    if (sn === 0) return false;
+    if ((fn & 1) || fn === sn) {
+      r = await computeNodeHash(p, r);
+      if (!(fn & 1)) {
+        while (!(fn & 1) && fn !== 0) { fn >>= 1; sn >>= 1; }
+      }
+    } else {
+      r = await computeNodeHash(r, p);
+    }
+    fn >>= 1; sn >>= 1;
+  }
+  return sn === 0 && r === root;
+}
+
+async function verifyP1363(publicKeyB64: string, sigB64: string, message: string): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey(
+      "spki", Uint8Array.from(atob(publicKeyB64), c => c.charCodeAt(0)),
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]
+    );
+    return crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" }, key,
+      Uint8Array.from(atob(sigB64), c => c.charCodeAt(0)), new TextEncoder().encode(message)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check a release offline: signatures, evidence hashes, certificate
+ * fingerprints, entry hashes and inclusion proofs against the checkpoint.
+ *
+ * This cannot re-check the verification COUNT (the evidence carries only the
+ * latest successful check); monitors with the full log recompute that.
+ */
+export async function verifyRelease(
+  release: Pick<Release, "manifest" | "signature" | "evidence">,
+  publicKeyB64?: string
+): Promise<{ valid: boolean; errors: string[] }> {
+  const errors: string[] = [];
+  const m = release.manifest;
+
+  if (publicKeyB64) {
+    if (!release.signature || !await verifyP1363(publicKeyB64, release.signature, canonicalizeJSON(m))) {
+      errors.push("Manifest signature does not verify");
+    }
+    const cp = m.checkpoint;
+    const cpMsg = canonicalizeJSON({
+      version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
+      timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash
+    });
+    if (!cp.signature || !await verifyP1363(publicKeyB64, cp.signature, cpMsg)) {
+      errors.push("Checkpoint signature does not verify");
+    }
+  }
+  const cpHash = await sha256Hex(canonicalizeJSON({
+    tree_size: m.checkpoint.tree_size, root_hash: m.checkpoint.root_hash,
+    timestamp: m.checkpoint.timestamp, previous_checkpoint_hash: m.checkpoint.previous_checkpoint_hash
+  }));
+  if (cpHash !== m.checkpoint.checkpoint_hash) errors.push("Checkpoint hash does not match its contents");
+  if (m.generatedAt !== m.checkpoint.timestamp) errors.push("Release time is not the checkpoint time");
+  if (m.certificateCount !== m.certificates.length) errors.push("certificateCount does not match");
+
+  const docs = new Map(release.evidence.map(d => [d.fingerprint_sha256, d]));
+  if (docs.size !== m.certificates.length) errors.push("Evidence documents do not match the certificate list");
+
+  const asOf = new Date(m.checkpoint.timestamp);
+  for (const c of m.certificates) {
+    const doc = docs.get(c.fingerprint_sha256);
+    const label = c.fingerprint_sha256.substring(0, 16);
+    if (!doc) { errors.push(`${label}: no evidence document`); continue; }
+    if (await sha256Hex(canonicalizeJSON(doc)) !== c.evidence_sha256) errors.push(`${label}: evidence hash mismatch`);
+    const der = pemToDer(doc.pem);
+    if (await sha256Hex(der) !== c.fingerprint_sha256) errors.push(`${label}: PEM does not match SHA-256 fingerprint`);
+    if (await sha512Hex(der) !== c.fingerprint_sha512) errors.push(`${label}: PEM does not match SHA-512 fingerprint`);
+    for (const e of doc.entries) {
+      if (e.ca_id !== c.ca_id) errors.push(`${label}: evidence entry ${e.tree_position} is for another CA`);
+      if (await computeLeafHash(canonicalEntry(e)) !== e.leaf_hash) {
+        errors.push(`${label}: entry ${e.tree_position} does not match its leaf hash`);
+      }
+      const p = e.inclusion_proof;
+      if (p.leaf_index !== e.tree_position || p.tree_size !== m.checkpoint.tree_size ||
+          !await verifyAuditPath(p.leaf_index, p.tree_size, e.leaf_hash!, p.path, m.checkpoint.root_hash)) {
+        errors.push(`${label}: entry ${e.tree_position} is not proven in the checkpoint`);
+      }
+    }
+    // Re-check everything the evidence can show (status, fingerprint, freshness)
+    const decision = await evaluateEligibility(doc.entries, { fingerprint_sha256: c.fingerprint_sha256, not_after: c.not_after },
+      asOf, { ...m.rules, minSuccessfulVerifications: 0 });
+    if (!decision.eligible) errors.push(`${label}: evidence does not support inclusion (${decision.reason})`);
+  }
+
+  const bundle = buildPemBundle(m.certificates.map(c => ({
+    subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: docs.get(c.fingerprint_sha256)?.pem ?? ""
+  })));
+  if (await sha256Hex(bundle) !== m.contentHash) errors.push("contentHash does not match the PEM bundle");
+
+  return { valid: errors.length === 0, errors };
+}

@@ -11,126 +11,69 @@
  */
 
 import { Env } from "../types";
-import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, VERIFICATION_STALENESS_HOURS } from "../config";
-import { canonicalizeJSON } from "../utils";
-import { computeLeafHash } from "../merkle";
+import { TransparencyCheckpoint } from "../merkle/types";
+import { createMerkleStore } from "../merkle/store";
+import { evaluateEligibility } from "./log-eligibility";
+import { checkpointedEntries } from "./release";
 
 // ============================================================
-// CERTIFICATE ELIGIBILITY VERIFICATION
+// CERTIFICATE ELIGIBILITY
 // ============================================================
+//
+// Fail closed. A CA is eligible only if the database AND the log agree:
+//   - the database row is active, and
+//   - its log entries covered by the latest signed checkpoint, evaluated at
+//     that checkpoint's time, satisfy evaluateEligibility() (log-eligibility.ts),
+//     and the entries the decision rests on are the leaves of the signed tree.
+//
+// Entries newer than the latest checkpoint don't count yet; the cron job
+// checkpoints within one run.
 
 export async function verifyCertificateEligibility(
-  env: Env, 
-  cert: { 
-    id: number; 
-    created_at: string; 
-    status: string; 
-    successful_verification_count?: number;
+  env: Env,
+  cert: {
+    id: number;
+    status: string;
     fingerprint_sha256: string;
-  }
+    not_after?: string;
+    created_at?: string;
+    successful_verification_count?: number;
+  },
+  checkpoint?: TransparencyCheckpoint | null
 ): Promise<{ eligible: boolean; reason?: string }> {
-
   if (cert.status !== 'active') {
     return { eligible: false, reason: 'Status is not active' };
   }
 
-  const createdAt = new Date(cert.created_at);
-  const minAge = PROBATIONARY_PERIOD_DAYS * 24 * 60 * 60 * 1000;
-  if (Date.now() - createdAt.getTime() < minAge) {
-    return { eligible: false, reason: 'Certificate has not completed probationary period' };
+  const cp = checkpoint ?? await env.DB.prepare(
+    "SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1"
+  ).first<TransparencyCheckpoint>();
+  if (!cp) return { eligible: false, reason: 'No signed checkpoint yet' };
+
+  let notAfter = cert.not_after;
+  if (!notAfter) {
+    const row = await env.DB.prepare("SELECT not_after FROM certificate_authorities WHERE id = ?")
+      .bind(cert.id).first<{ not_after: string }>();
+    notAfter = row?.not_after;
   }
+  if (!notAfter) return { eligible: false, reason: 'Certificate not found' };
 
-  const addedEvent = await env.DB.prepare(`
-    SELECT id FROM verification_log 
-    WHERE ca_id = ? AND check_type = 'certificate_added'
-    LIMIT 1
-  `).bind(cert.id).first<{ id: number }>();
+  const entries = await checkpointedEntries(env, cert.id, cp.tree_size);
+  const decision = await evaluateEligibility(
+    entries, { fingerprint_sha256: cert.fingerprint_sha256, not_after: notAfter }, new Date(cp.timestamp)
+  );
+  if (!decision.eligible) return { eligible: false, reason: decision.reason };
 
-  if (!addedEvent) {
-    return { 
-      eligible: false, 
-      reason: 'No certificate_added event found in audit log - possible injection' 
-    };
+  // The rows the decision rests on must be the leaves of the signed tree.
+  const store = createMerkleStore(env);
+  const ranges = decision.evidence.map(e => ({ start: e.tree_position, size: 1 }));
+  const [root, ...leaves] = await store.hashRanges([{ start: 0, size: cp.tree_size }, ...ranges], cp.tree_size);
+  if (root !== cp.root_hash) {
+    return { eligible: false, reason: 'Stored tree does not reproduce the latest checkpoint' };
   }
-
-  const auditCount = await env.DB.prepare(`
-    SELECT COUNT(*) as count 
-    FROM verification_log 
-    WHERE ca_id = ? AND check_type IN ('dns', 'whois') AND success = 1
-  `).bind(cert.id).first<{ count: number }>();
-
-  const verifiedCount = auditCount?.count || 0;
-
-  if (verifiedCount < MIN_SUCCESSFUL_VERIFICATIONS) {
-    return { 
-      eligible: false, 
-      reason: `Insufficient verifications: ${verifiedCount}/${MIN_SUCCESSFUL_VERIFICATIONS}` 
-    };
-  }
-
-  const promotedEvent = await env.DB.prepare(`
-    SELECT id FROM verification_log 
-    WHERE ca_id = ? AND check_type = 'certificate_promoted'
-    LIMIT 1
-  `).bind(cert.id).first<{ id: number }>();
-
-  if (!promotedEvent) {
-    return { 
-      eligible: false, 
-      reason: 'No certificate_promoted event found - status may have been manually set' 
-    };
-  }
-
-  const recentCheck = await env.DB.prepare(`
-    SELECT checked_at 
-    FROM verification_log 
-    WHERE ca_id = ? AND check_type IN ('dns', 'whois') AND success = 1 
-    ORDER BY id DESC 
-    LIMIT 1
-  `).bind(cert.id).first<{ checked_at: string }>();
-
-  if (!recentCheck) {
-    return { eligible: false, reason: 'No successful verifications found in audit log' };
-  }
-
-  const lastVerified = new Date(recentCheck.checked_at);
-  const stalenessLimit = VERIFICATION_STALENESS_HOURS * 60 * 60 * 1000;
-
-  if (Date.now() - lastVerified.getTime() > stalenessLimit) {
-    return { 
-      eligible: false, 
-      reason: `Last verification too old: ${recentCheck.checked_at}` 
-    };
-  }
-
-  const criticalEntries = await env.DB.prepare(`
-    SELECT * FROM verification_log 
-    WHERE ca_id = ? AND check_type IN ('certificate_added', 'certificate_promoted')
-    ORDER BY id ASC
-  `).bind(cert.id).all<any>();
-
-  for (const entry of criticalEntries.results) {
-    if (!entry.leaf_hash || !entry.nonce) continue;
-
-    const entryDataObj = {
-      ca_id: entry.ca_id,
-      check_type: entry.check_type,
-      target: entry.target,
-      success: entry.success === 1,
-      details: entry.details,
-      checked_at: entry.checked_at,
-      nonce: entry.nonce,
-      tree_position: entry.tree_position
-    };
-    const entryData = canonicalizeJSON(entryDataObj);
-    const computedHash = await computeLeafHash(entryData);
-
-    if (computedHash !== entry.leaf_hash) {
-      return { 
-        eligible: false, 
-        reason: `Audit log integrity failure at entry ${entry.id}` 
-      };
-    }
+  const mismatch = decision.evidence.find((e, i) => leaves[i] !== e.leaf_hash);
+  if (mismatch) {
+    return { eligible: false, reason: `Log entry at position ${mismatch.tree_position} is not the leaf in the signed tree` };
   }
 
   return { eligible: true };

@@ -11,6 +11,7 @@ import { promoteEligibleCertificates } from "./ca-promotion";
 import { runCheckpointMaintenance } from "./checkpoints";
 import { runValidator } from "./validator";
 import { reevaluateStoredConstraints } from "./reevaluate-constraints";
+import { publishLatestRelease } from "../trust/release";
 
 /** Run one step; a failure is logged and does not stop the remaining steps. */
 async function step(name: string, fn: () => Promise<unknown>): Promise<boolean> {
@@ -39,7 +40,10 @@ export async function runCron(env: Env): Promise<void> {
   // 4. Checkpoint everything logged above (sign, anchor in Rekor, timestamp).
   await step("checkpoint", () => runCheckpointMaintenance(env));
 
-  // 5. Fill in / regenerate consistency proofs between checkpoints.
+  // 5. Publish the trust store release for the latest checkpoint.
+  await step("publish release", () => publishLatestRelease(env));
+
+  // 6. Fill in / regenerate consistency proofs between checkpoints.
   await step("backfill consistency proofs", () => backfillConsistencyProofs(env));
 
   console.log("Cron tasks finished...");

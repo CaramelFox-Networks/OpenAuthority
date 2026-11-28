@@ -6,6 +6,8 @@ import { parseCertificate } from "../../src/certificate";
 import { reevaluateStoredConstraints, REEVALUATION_REVOCATION_PREFIX } from "../../src/jobs/reevaluate-constraints";
 import { createAuditLogEntry } from "../../src/services";
 import { verifyCertificateEligibility } from "../../src/trust";
+import { createCheckpoint } from "../../src/merkle/checkpoints";
+import { appendAt, DAY, HOUR } from "../helpers/log";
 
 // Fails the current policy: email constraint outside every permitted DNS name.
 const nonCompliant = (serialNumber = "01") =>
@@ -361,20 +363,25 @@ describe("reinstating policy-revoked CAs", () => {
   it("a reinstated active CA is export-eligible again", async () => {
     const pem = await makeCA([{ dns: ".winterfox.tech" }], []);
     const id = await insertCA(db, pem, { status: "revoked", storedDNS: [".winterfox.tech"] });
-    db.raw.prepare("UPDATE certificate_authorities SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(id);
-    await createAuditLogEntry(env, id, "certificate_added", "CN=Test", true, "added");
-    for (let i = 0; i < 28; i++) {
-      await createAuditLogEntry(env, id, "dns", "winterfox.tech", true, "Verified");
+    const fp = getCA(db, id).fingerprint_sha256;
+    const now = Date.now();
+    await appendAt(env, { caId: id, checkType: "certificate_added", target: "CN=Test", checkedAt: new Date(now - 10 * DAY),
+      details: `Certificate added to trust store. Subject: CN=Test, Fingerprint: ${fp}` });
+    for (let i = 27; i >= 0; i--) {
+      await appendAt(env, { caId: id, checkType: "dns", target: "winterfox.tech", checkedAt: new Date(now - 2 * HOUR - i * 6 * HOUR), details: "Verified" });
     }
-    await createAuditLogEntry(env, id, "certificate_promoted", "CN=Test", true, "promoted");
-    await createAuditLogEntry(env, id, "certificate_revoked", "CN=Test", false,
-      `${REEVALUATION_REVOCATION_PREFIX}old rule`);
+    await appendAt(env, { caId: id, checkType: "certificate_promoted", target: "CN=Test", checkedAt: new Date(now - HOUR), details: "promoted" });
+    await appendAt(env, { caId: id, checkType: "certificate_revoked", target: "CN=Test", success: false,
+      checkedAt: new Date(now - HOUR / 2), details: `${REEVALUATION_REVOCATION_PREFIX}old rule` });
+    await createCheckpoint(env);
 
     const ca = () => getCA(db, id);
     expect((await verifyCertificateEligibility(env, ca())).eligible).toBe(false);
 
     await reevaluateStoredConstraints(env);
-
+    // Eligibility only counts checkpointed entries
+    expect((await verifyCertificateEligibility(env, ca())).reason).toMatch(/Log status is revoked/);
+    await createCheckpoint(env);
     expect(await verifyCertificateEligibility(env, ca())).toEqual({ eligible: true });
   }, 30000);
 });

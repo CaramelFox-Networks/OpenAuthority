@@ -1,0 +1,98 @@
+# Trust store releases
+
+Every export format (`/api/export?format=json|pem|bundle|zip|mobileconfig`) and the snapshot
+(`/api/transparency/snapshot`) serve the latest **release**: the trust store as of one signed checkpoint.
+
+A release is built by the cron job right after each checkpoint (`src/trust/release.ts`), stored, and never changed.
+It is deterministic: its time is the checkpoint's timestamp, so the same log prefix and certificates always produce
+the same manifest.
+
+## Why
+
+Before releases, exports were computed on each request from the database and signed by the operator, with nothing
+tying them to the log. A trust store could contain a CA the log never recorded, and no one could tell. Now every CA
+in a release is there because of entries in the signed, Rekor-anchored log, and anyone can check that:
+
+- **offline**, from the release alone (evidence plus inclusion proofs); and
+- **completely**, with the whole log: the [monitor](../monitor/README.md) recomputes which CAs belong in each release.
+
+## Eligibility rules
+
+A CA is in the release for checkpoint *C* if and only if **both**:
+
+- its database row is `active` (so a status change the database has made but not yet logged keeps it out); and
+- its log entries at positions below *C*'s tree size, evaluated at *C*'s timestamp, satisfy all of these:
+
+| # | Rule |
+|---|---|
+| 1 | Every entry for the CA has a leaf hash and nonce, and `SHA-256(0x00 ‖ JCS(entry))` equals the leaf hash. |
+| 2 | A `certificate_added` entry names the certificate's SHA-256 fingerprint (entries before November 2026 name its first 16 hex digits followed by `...`). |
+| 3 | Replaying status events in log order ends in `active`: `certificate_added` → probationary; `certificate_promoted` → active; `constraints_reevaluated` → probationary; `certificate_revoked` → revoked; `certificate_expired` → expired; `certificate_reinstated` (only from revoked) → the "Restored status" it records. Revoked and expired are not left by promotion. |
+| 4 | At least 28 successful `dns` / `whois` checks. |
+| 5 | The most recent successful check is at most 48 hours before *C*'s timestamp. |
+| 6 | At least 7 days between `certificate_added` and *C*'s timestamp. |
+| 7 | The certificate's `notAfter` is after *C*'s timestamp. |
+
+The release also requires that the stored PEM hashes to the CA's recorded fingerprints, and that the evidence rows are
+the leaves of the signed tree. CAs the database lists as active but that fail are recorded, with the reason, in the
+release's `excluded` list (shown under `_meta.excluded` in the JSON export).
+
+Because only checkpointed entries count, a change reaches the trust store at the next checkpoint (within one cron
+run, 30 minutes).
+
+## Format
+
+`GET /api/export?format=json` returns `release`:
+
+```jsonc
+{
+  "id": 12,
+  "manifest": {                       // signed; see below
+    "type": "openauthority-trust-store-release",
+    "release_format": 2,
+    "version": "1.0.0",
+    "generatedAt": "<checkpoint timestamp>",
+    "checkpoint": { "id", "tree_size", "root_hash", "timestamp", "previous_checkpoint_hash", "checkpoint_hash", "signature" },
+    "rules": { "minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48 },
+    "certificateCount": 2,
+    "certificates": [
+      { "ca_id", "fingerprint_sha256", "fingerprint_sha512", "subject", "not_after", "evidence_sha256" }
+    ],                                // sorted by fingerprint_sha256
+    "contentHash": "<SHA-256 of the PEM bundle>",
+    "canonicalization": "RFC8785-JCS"
+  },
+  "signature": "<ECDSA P-256, IEEE P1363, base64, over JCS(manifest)>",
+  "signatureAlgorithm": "ECDSA-P256-SHA256",
+  "manifestSha256": "<SHA-256 of JCS(manifest)>",
+  "evidence": [
+    {
+      "fingerprint_sha256": "...",
+      "pem": "-----BEGIN CERTIFICATE-----...",
+      "entries": [                    // every status event + the latest successful check
+        { "id", "ca_id", "check_type", "target", "success", "details", "checked_at", "nonce", "leaf_hash",
+          "tree_position", "inclusion_proof": { "leaf_index", "tree_size", "path": ["<hex>", ...] } }
+      ]
+    }
+  ]
+}
+```
+
+`evidence_sha256` is `SHA-256(JCS(evidence document))`. The PEM bundle (`format=pem`) is the certificates sorted by
+fingerprint, each as `# Subject: …\n# Fingerprint: …\n<PEM>`, joined by a blank line. Every export response carries
+`X-Release-Id`, `X-Manifest-SHA256`, `X-Checkpoint-Id`, `X-Tree-Size` and `X-Tree-Root` headers.
+
+## Verifying a release
+
+1. Verify `signature` over `JCS(manifest)` with the log key (`/api/transparency/public-key`, pinned in
+   [`monitor/known-epochs.json`](../monitor/known-epochs.json)).
+2. Verify the checkpoint: its signature over `JCS{version, treeSize, rootHash, timestamp, previousSTH}` and
+   `checkpoint_hash = SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash})`. Find it in Rekor.
+3. For each certificate, check `evidence_sha256`, and that the PEM's DER hashes to both fingerprints.
+4. For each evidence entry, recompute its leaf hash and verify its inclusion proof (RFC 9162 §2.1.3.2) against the
+   checkpoint root.
+5. Re-check rules 2, 3, 5, 6 and 7 from the evidence.
+
+`POST /api/transparency/verify-snapshot` performs steps 1–5 on a submitted snapshot, and `verifyRelease()` in
+`src/trust/release.ts` does the same in code. Rule 4 needs the whole log; the monitor checks it, and also checks the
+reverse direction (that no CA the log makes eligible is missing, reported as a warning since the database may be
+holding back a CA whose status change is not yet logged).
