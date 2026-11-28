@@ -92,6 +92,16 @@ export interface ResolverResult {
   records?: string[];
   error?: string;
   responseTime?: number;
+  /** Name queried (the _openauthority label or the apex) */
+  query?: string;
+  /** DoH request URL, including the base64url DNS query */
+  url?: string;
+  /** Raw DNS response (wire format, base64) */
+  response?: string;
+  /** AD bit: the resolver says it validated the answer with DNSSEC */
+  authenticated?: boolean;
+  /** RRSIG records in the answer section */
+  signatures?: number;
 }
 
 // RDAP proof structure

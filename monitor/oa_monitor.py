@@ -401,6 +401,7 @@ class Snapshot:
     taken_at: float = 0.0
     release: Optional[dict] = None          # /api/export?format=json, or None if not published
     certificates: list = field(default_factory=list)  # /api/certificates (active + probationary)
+    evidence: dict = field(default_factory=dict)      # sha256 -> exact bytes served by /api/evidence/<sha256>
 
 
 class OpenAuthorityAPI:
@@ -457,7 +458,17 @@ class OpenAuthorityAPI:
             if page >= body["pagination"].get("totalPages", 1):
                 break
             page += 1
-        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs)
+        evidence = {}
+        ids = set(inclusion)
+        for l in logs:
+            if l["id"] in ids and l["check_type"] in ("dns", "whois"):
+                m = EVIDENCE_REF.search(l.get("details") or "")
+                if m and m.group(1) not in evidence:
+                    try:
+                        evidence[m.group(1)] = self.http.get(f"{self.base}/evidence/{m.group(1)}")
+                    except FetchError:
+                        evidence[m.group(1)] = None
+        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence)
 
 
 class Sigstore:
@@ -861,6 +872,135 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
 
 
 # ======================================================================
+# Verification evidence
+# ======================================================================
+
+EVIDENCE_REF = re.compile(r"\[evidence sha256:([0-9a-f]{64})\]")
+
+
+def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
+    """Read a (possibly compressed) DNS name; returns (name, offset after it)."""
+    labels, end = [], None
+    while True:
+        if off >= len(data) or depth > 20:
+            raise ValueError("bad name")
+        n = data[off]
+        if n == 0:
+            off += 1
+            break
+        if n & 0xC0 == 0xC0:
+            ptr = ((n & 0x3F) << 8) | data[off + 1]
+            if end is None:
+                end = off + 2
+            name, _ = _dns_name(data, ptr, depth + 1)
+            labels.append(name)
+            off = None
+            break
+        labels.append(data[off + 1:off + 1 + n].decode("ascii", "replace"))
+        off += 1 + n
+    return ".".join(l for l in labels if l), (end if end is not None else off)
+
+
+def parse_dns_txt(data: bytes) -> dict:
+    """Minimal independent DNS response parser: question, TXT answers, AD bit, RRSIG count."""
+    if len(data) < 12:
+        raise ValueError("short")
+    flags = (data[2] << 8) | data[3]
+    qd, an = (data[4] << 8) | data[5], (data[6] << 8) | data[7]
+    off, questions = 12, []
+    for _ in range(qd):
+        name, off = _dns_name(data, off)
+        questions.append(name.lower())
+        off += 4
+    txt, sigs = [], 0
+    for _ in range(an):
+        _, off = _dns_name(data, off)
+        rtype = (data[off] << 8) | data[off + 1]
+        rdlen = (data[off + 8] << 8) | data[off + 9]
+        rd = data[off + 10: off + 10 + rdlen]
+        off += 10 + rdlen
+        if rtype == 46:
+            sigs += 1
+        elif rtype == 16:
+            parts, i = [], 0
+            while i < len(rd):
+                parts.append(rd[i + 1: i + 1 + rd[i]])
+                i += 1 + rd[i]
+            txt.append(b"".join(parts).decode("utf-8", "replace"))
+    return {"is_response": bool(flags & 0x8000), "ad": bool(flags & 0x20), "questions": questions,
+            "txt": txt, "rrsigs": sigs}
+
+
+def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
+    S = "Verification evidence"
+    fp512 = {c["id"]: c.get("fingerprint_sha512") for c in snap.certificates}
+    if snap.release:
+        for c in snap.release["release"]["manifest"]["certificates"]:
+            fp512.setdefault(c["ca_id"], c["fingerprint_sha512"])
+    sampled = [l for l in by_pos if l["id"] in snap.inclusion and l["check_type"] in ("dns", "whois")]
+    with_ref = [(l, EVIDENCE_REF.search(l.get("details") or "")) for l in sampled]
+    with_ref = [(l, m.group(1)) for l, m in with_ref if m]
+    R.add(S, "Sampled checks with evidence", True, f"{len(with_ref)} of {len(sampled)} sampled checks reference evidence")
+    if not with_ref:
+        return
+    bad: dict[str, list] = {}
+    signed = authenticated = 0
+    for l, ref in with_ref:
+        def fail(label):
+            bad.setdefault(label, []).append(l["id"])
+        raw = snap.evidence.get(ref)
+        if raw is None:
+            fail("evidence is not retrievable"); continue
+        if hashlib.sha256(raw).hexdigest() != ref:
+            fail("evidence does not match the hash in its entry"); continue
+        doc = json.loads(raw)
+        if doc.get("success") != bool(l["success"]):
+            fail("evidence result differs from the entry")
+        expected_fp = fp512.get(l["ca_id"])
+        if l["check_type"] == "dns":
+            if doc.get("type") != "openauthority-dns-evidence" or doc.get("domain") != l["target"]:
+                fail("evidence is for a different check"); continue
+            want = doc.get("expected_record", "")
+            if expected_fp and want != f"openauthority-ca-sha512={expected_fp.lower()}":
+                fail("evidence expects another certificate's record")
+            if l["success"]:
+                agree: dict[str, set] = {}
+                for r in doc.get("responses", []):
+                    if not r.get("ok") or not r.get("response"):
+                        continue
+                    try:
+                        msg = parse_dns_txt(b64d(r["response"]))
+                    except Exception:
+                        continue
+                    q = r.get("query", "").lower()
+                    signed += msg["rrsigs"] > 0
+                    authenticated += msg["ad"]
+                    if msg["is_response"] and msg["questions"] == [q] and any(
+                            re.sub(r"\s+", "", t).lower() == want.lower() for t in msg["txt"]):
+                        agree.setdefault(q, set()).add(r["resolver"])
+                if not any(len(v) >= 2 for v in agree.values()):
+                    fail("raw responses do not show 2 resolvers returning the record")
+        else:
+            if doc.get("type") != "openauthority-rdap-evidence" or doc.get("range") != l["target"]:
+                fail("evidence is for a different check"); continue
+            if expected_fp and doc.get("expected_hash") != expected_fp.lower():
+                fail("evidence expects another certificate's hash")
+            if l["success"]:
+                remarks = (doc.get("response") or {}).get("remarks") or []
+                text = " ".join(d for r in remarks for d in (r.get("description") or []) if isinstance(d, str)).lower()
+                if doc.get("expected_hash", "-") not in text:
+                    fail("RDAP response does not contain the hash in its remarks")
+    for label in ["evidence is not retrievable", "evidence does not match the hash in its entry",
+                  "evidence result differs from the entry", "evidence is for a different check",
+                  "evidence expects another certificate's record", "evidence expects another certificate's hash",
+                  "raw responses do not show 2 resolvers returning the record",
+                  "RDAP response does not contain the hash in its remarks"]:
+        ids = bad.get(label, [])
+        R.add(S, f"No check whose {label}", not ids, _ids(ids) if ids else "")
+    R.facts["dnssec_in_evidence"] = f"{authenticated} AD-flagged, {signed} with RRSIGs"
+
+
+# ======================================================================
 # Trust store releases
 # ======================================================================
 
@@ -1089,6 +1229,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     check_checkpoints(snap, tree, key_pub, R)
     check_proofs(snap, tree, by_pos, R)
     check_release(snap, tree, by_pos, key_pub, R)
+    check_evidence(snap, by_pos, R)
     check_history(snap, tree, state, R)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)

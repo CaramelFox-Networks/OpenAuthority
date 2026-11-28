@@ -15,7 +15,7 @@ import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PRO
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders } from "../utils";
 import { parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
-import { createAuditLogEntry } from "../services";
+import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility } from '../trust';
 
@@ -104,9 +104,11 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   }
 
   const dnsVerifications: Array<{ domain: string; success: boolean; error?: string }> = [];
+  const dnsResults: Array<Parameters<typeof dnsEvidence>[0]> = [];
   for (const baseDomain of uniqueDomains) {
     // Use safeDNSLookup wrapper for all DNS operations
     const result = await safeDNSLookup(baseDomain, parsed.fingerprint_sha512, verifyDNSTXT);
+    dnsResults.push(result as Parameters<typeof dnsEvidence>[0]);
     dnsVerifications.push({
       domain: result.normalizedDomain || baseDomain,
       success: result.success,
@@ -125,10 +127,12 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   }
 
   const ipVerifications: Array<{ ip: string; success: boolean; error?: string }> = [];
+  const ipResults: Array<{ range: string; result: Parameters<typeof rdapEvidence>[0] }> = [];
   for (const ipRange of parsed.nameConstraints.permittedIP) {
     // Verify the full CIDR range, not just its network address: the RDAP
     // registration must cover every address the CA is permitted to use.
     const result = await verifyWHOIS(ipRange, parsed.fingerprint_sha512);
+    ipResults.push({ range: ipRange, result });
     const ip = result.ip ?? ipRange;
     ipVerifications.push({
       ip,
@@ -189,12 +193,16 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
       `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256}`
     );
 
-    for (const v of dnsVerifications) {
-      await createAuditLogEntry(env, ca.id, 'dns', v.domain, v.success, v.error || 'Initial verification passed');
+    for (const [i, v] of dnsVerifications.entries()) {
+      const evidence = await recordEvidence(env, ca.id, dnsEvidence(dnsResults[i], parsed.fingerprint_sha512));
+      await createAuditLogEntry(env, ca.id, 'dns', v.domain, v.success,
+        withEvidence(v.error || 'Initial verification passed', evidence));
     }
 
-    for (const v of ipVerifications) {
-      await createAuditLogEntry(env, ca.id, 'whois', v.ip, v.success, v.error || 'Initial verification passed');
+    for (const [i, v] of ipVerifications.entries()) {
+      const evidence = await recordEvidence(env, ca.id, rdapEvidence(ipResults[i].result, ipResults[i].range, parsed.fingerprint_sha512));
+      await createAuditLogEntry(env, ca.id, 'whois', v.ip, v.success,
+        withEvidence(v.error || 'Initial verification passed', evidence));
     }
   }
 

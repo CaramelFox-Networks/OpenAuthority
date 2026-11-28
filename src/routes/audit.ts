@@ -14,6 +14,7 @@ import { handleTransparencyVerify } from './transparency';
 import { buildMerkleTree } from '../merkle'
 import { Env } from '../types';
 import { normalizeHeaders } from '../utils';
+import { getEvidence } from '../services/evidence';
 
 export async function handleAuditLog(
   env: Env, 
@@ -176,6 +177,20 @@ export async function handleAuditRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const headers = normalizeHeaders(corsHeaders);
+
+  // Raw evidence behind a DNS / RDAP check, by the SHA-256 its log entry records.
+  const ev = /^\/api\/evidence\/([0-9a-f]{64})$/.exec(url.pathname);
+  if (request.method === 'GET' && ev) {
+    const content = await getEvidence(env, ev[1]);
+    if (!content) {
+      return new Response(JSON.stringify({ error: "Evidence not found" }),
+        { status: 404, headers: { ...headers, "Content-Type": "application/json" } });
+    }
+    // The exact stored bytes: SHA-256 of the body equals the hash in the URL.
+    return new Response(content, {
+      headers: { ...headers, "Content-Type": "application/json", "Cache-Control": "public, max-age=31536000, immutable" }
+    });
+  }
 
   if (
     request.method === 'GET' &&

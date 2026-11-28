@@ -12,7 +12,7 @@
 
 import { Env, CertificateAuthority } from "../types";
 import { PROBATIONARY_CHECK_HOURS, VERIFICATION_MARGIN_MINUTES, ACTIVE_CHECK_HOURS, MAX_CONSECUTIVE_FAILURES } from "../config";
-import { createAuditLogEntry } from "../services";
+import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { safeDNSLookup } from "../utils";
 import { verifyDNSTXT, extractBaseDomain, verifyWHOIS } from "../verification"
 
@@ -77,12 +77,15 @@ export async function runValidator(env: Env): Promise<void> {
       // Use safeDNSLookup wrapper for all DNS operations
       const result = await safeDNSLookup(baseDomain, cert.fingerprint_sha512, verifyDNSTXT);
 
-      if (!result.normalizedDomain) {
-        console.warn(`Skipping invalid domain ${baseDomain}: ${result.error}`);
-        continue;
-      }
-
-      await createAuditLogEntry(env, cert.id, 'dns', result.normalizedDomain, result.success, result.error || 'Verified');
+      // A stored constraint that is no longer a valid domain can't be
+      // verified, so it counts as a failure (it used to be skipped, leaving
+      // the CA trusted for a name nobody checked).
+      const target = result.normalizedDomain ?? baseDomain;
+      const evidence = result.normalizedDomain
+        ? await recordEvidence(env, cert.id, dnsEvidence(result, cert.fingerprint_sha512))
+        : null;
+      await createAuditLogEntry(env, cert.id, 'dns', target, result.success,
+        withEvidence(result.error || 'Verified', evidence));
 
       if (!result.success) {
         allValid = false;
@@ -92,7 +95,9 @@ export async function runValidator(env: Env): Promise<void> {
 
     for (const ipRange of ipConstraints) {
       const result = await verifyWHOIS(ipRange, cert.fingerprint_sha512);
-      await createAuditLogEntry(env, cert.id, 'whois', result.ip ?? ipRange, result.success, result.error || 'Verified');
+      const evidence = await recordEvidence(env, cert.id, rdapEvidence(result, ipRange, cert.fingerprint_sha512));
+      await createAuditLogEntry(env, cert.id, 'whois', result.ip ?? ipRange, result.success,
+        withEvidence(result.error || 'Verified', evidence));
 
       if (!result.success) {
         allValid = false;

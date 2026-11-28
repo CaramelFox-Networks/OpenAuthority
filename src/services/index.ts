@@ -11,3 +11,4 @@
  */
 
 export * from './audit-service';
+export * from './evidence';

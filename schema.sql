@@ -87,3 +87,15 @@ CREATE TABLE IF NOT EXISTS trust_store_release_certificates (
   evidence TEXT NOT NULL,           -- canonical JSON evidence document; hashed in the manifest
   PRIMARY KEY (release_id, fingerprint_sha256)
 );
+
+-- migrations/0003_verification_evidence.sql
+CREATE TABLE IF NOT EXISTS verification_evidence (
+  sha256 TEXT PRIMARY KEY,          -- SHA-256 of content
+  ca_id INTEGER NOT NULL REFERENCES certificate_authorities(id),
+  kind TEXT NOT NULL,               -- 'dns' | 'whois'
+  target TEXT NOT NULL,
+  captured_at TEXT NOT NULL,
+  content TEXT NOT NULL             -- RFC 8785 canonical JSON evidence document
+);
+
+CREATE INDEX IF NOT EXISTS idx_evidence_ca ON verification_evidence(ca_id, captured_at);

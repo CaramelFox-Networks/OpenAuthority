@@ -151,6 +151,9 @@ class Deployment:
         self.cas = []            # [{"id", "pem", "fingerprint_sha256", "fingerprint_sha512", "not_after", "subject"}]
         self.release_ca_ids = None   # None: no release published; else the CA ids to include
         self.release_mutator = None
+        self.evidence = {}       # sha256 -> bytes
+        self.evidence_resolvers = 2     # resolvers that return the record in synthetic evidence
+        self.evidence_record = None     # override the TXT record the resolvers return
         self.retired = []
         self.add_entries(n_entries, checkpoint_every)
 
@@ -219,6 +222,8 @@ class Deployment:
         self.cas.append(ca)
         pending = self.__dict__.setdefault("pending", [])
         def add(check_type, at, details, success=True):
+            if check_type == "dns":
+                details = f"Verified [evidence sha256:{self.make_dns_evidence(ca, 'ca.test')}]"
             pending.append((at, ca_id, check_type, details, success))
         add("certificate_added", now - timedelta(days=10),
             f"Certificate added to trust store. Subject: {ca['subject']}, Fingerprint: {ca['fingerprint_sha256']}")
@@ -228,6 +233,35 @@ class Deployment:
                 add("certificate_promoted", at - timedelta(seconds=1), "promoted")
             add("dns", at, "Verified")
         return ca
+
+    @staticmethod
+    def dns_wire(qname, txts):
+        out = bytearray([0x12, 0x34, 0x81, 0x80, 0, 1, 0, len(txts), 0, 0, 0, 0])
+        for label in qname.split("."):
+            out += bytes([len(label)]) + label.encode()
+        out += b"\x00\x00\x10\x00\x01"
+        for t in txts:
+            b = t.encode()
+            out += b"\xc0\x0c\x00\x10\x00\x01\x00\x00\x00\x3c" + (len(b) + 1).to_bytes(2, "big") + bytes([len(b)]) + b
+        return bytes(out)
+
+    def make_dns_evidence(self, ca, domain):
+        want = f"openauthority-ca-sha512={ca['fingerprint_sha512']}"
+        record = self.evidence_record or want
+        q = f"_openauthority.{domain}"
+        responses = []
+        for i, name in enumerate(["Cloudflare", "Google", "Quad9"]):
+            txts = [record] if i < self.evidence_resolvers else []
+            responses.append({"resolver": name, "query": q, "url": f"https://{name}.test/dns-query?dns=x", "ok": True,
+                              "response": base64.b64encode(self.dns_wire(q, txts)).decode(),
+                              "authenticated": False, "signatures": 0})
+        responses.append({"resolver": "CaramelFox", "query": q, "ok": False, "error": "HTTP 500"})
+        doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": domain, "expected_record": want,
+               "captured_at": "2026-01-01T00:00:00.000Z", "success": True, "responses": responses}
+        raw = M.jcs(doc).encode()
+        h = hashlib.sha256(raw).hexdigest()
+        self.evidence[h] = raw
+        return h
 
     def flush_ca_history(self):
         """Append pending CA events in time order, as a real log would interleave them."""
@@ -330,6 +364,11 @@ class Deployment:
 
         class Fake:
             def get(self, url):
+                if "/api/evidence/" in url:
+                    h = url.rsplit("/", 1)[1]
+                    if h not in dep.evidence:
+                        raise M.FetchError("404")
+                    return dep.evidence[h]
                 return json.dumps(dep.route(url)).encode() if not url.endswith("/publicKey") else \
                     serialization.load_der_public_key(spki(dep.rekor_key.public_key())).public_bytes(
                         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -504,6 +543,38 @@ class EndToEnd(unittest.TestCase):
             dep.release_ca_ids = {10, 11}
             dep.release_mutator = mutate
             self.assertDetects(dep, needle)
+
+    def test_evidence_verifies(self):
+        dep = self.release_deployment()
+        dep.release_ca_ids = {10, 11}
+        rep, _ = run(dep, full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        ev = next(c for c in rep.checks if c.label == "Sampled checks with evidence")
+        self.assertIn("56 of 96", ev.detail)  # the 40 base entries predate evidence
+
+    def test_evidence_tampering(self):
+        dep = self.release_deployment()
+        h = next(iter(dep.evidence))
+        dep.evidence[h] = dep.evidence[h].replace(b'"success":true', b'"success":false')
+        self.assertDetects(dep, "does not match the hash in its entry", full=True)
+
+    def test_evidence_with_one_resolver_fails(self):
+        dep = Deployment()
+        dep.evidence_resolvers = 1
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        dep.add_eligible_ca(now, ca_id=10)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        self.assertDetects(dep, "do not show 2 resolvers", full=True)
+
+    def test_evidence_for_another_record_fails(self):
+        dep = Deployment()
+        dep.evidence_record = "openauthority-ca-sha512=" + "00" * 64
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        dep.add_eligible_ca(now, ca_id=10)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        self.assertDetects(dep, "do not show 2 resolvers", full=True)
 
     def test_no_release_yet_only_warns(self):
         dep = self.release_deployment()
