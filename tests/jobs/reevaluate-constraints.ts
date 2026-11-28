@@ -3,7 +3,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { makeCA, V4_ALL, V6_ALL } from "../helpers/certs";
 import { parseCertificate } from "../../src/certificate";
-import { reevaluateStoredConstraints } from "../../src/jobs/reevaluate-constraints";
+import { reevaluateStoredConstraints, REEVALUATION_REVOCATION_PREFIX } from "../../src/jobs/reevaluate-constraints";
+import { createAuditLogEntry } from "../../src/services";
+import { verifyCertificateEligibility } from "../../src/trust";
+
+// Fails the current policy: email constraint outside every permitted DNS name.
+const nonCompliant = (serialNumber = "01") =>
+  makeCA([{ dns: "example.com" }, { email: "gmail.com" }], [], { serialNumber });
 
 // A CA as earlier versions of OpenAuthority would have stored it.
 async function insertCA(
@@ -82,13 +88,13 @@ afterEach(() => {
 });
 
 describe("reevaluateStoredConstraints", () => {
-  it("revokes a DNS-only CA that leaves IP addresses unconstrained", async () => {
-    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []));
+  it("revokes a CA that fails the current policy", async () => {
+    const id = await insertCA(db, await nonCompliant());
 
     const result = await reevaluateStoredConstraints(env);
 
     expect(result.revoked).toEqual([
-      { id, reason: expect.stringMatching(/every IP address/) }
+      { id, reason: expect.stringMatching(/not within any permitted DNS name/) }
     ]);
     expect(getCA(db, id).status).toBe("revoked");
     expect(auditTypes(db, id)).toEqual(["certificate_revoked"]);
@@ -168,7 +174,7 @@ describe("reevaluateStoredConstraints", () => {
 
   it("report mode changes nothing", async () => {
     env.CONSTRAINT_REEVALUATION_MODE = "report";
-    const bad = await insertCA(db, await makeCA([{ dns: "example.com" }], []));
+    const bad = await insertCA(db, await nonCompliant());
     const drifted = await insertCA(
       db,
       await makeCA([{ dns: "example.org" }, { ip: [10, 0, 0, 0, 255, 0, 0, 0] }], [], { serialNumber: "02" }),
@@ -186,7 +192,7 @@ describe("reevaluateStoredConstraints", () => {
   });
 
   it("is idempotent", async () => {
-    await insertCA(db, await makeCA([{ dns: "example.com" }], []));
+    await insertCA(db, await nonCompliant());
     await insertCA(
       db,
       await makeCA([{ dns: "example.org" }, { ip: [10, 0, 0, 0, 255, 0, 0, 0] }], [], { serialNumber: "02" }),
@@ -213,4 +219,162 @@ describe("reevaluateStoredConstraints", () => {
     expect(JSON.parse(ca.name_constraints_dns)).toEqual(parsed.nameConstraints.permittedDNS);
     expect(JSON.parse(ca.name_constraints_ip)).toEqual(parsed.nameConstraints.permittedIP);
   });
+});
+
+// ------------------------------------------------------------------
+// Reinstatement of CAs this job revoked under an earlier, stricter policy
+// ------------------------------------------------------------------
+
+/** Write the audit history of a CA that was promoted and then policy-revoked. */
+async function policyRevoked(id: number, opts: { promoted?: boolean; reason?: string } = {}) {
+  await createAuditLogEntry(env, id, "certificate_added", "CN=Test", true, "added");
+  if (opts.promoted ?? true) {
+    await createAuditLogEntry(env, id, "certificate_promoted", "CN=Test", true, "promoted");
+  }
+  await createAuditLogEntry(
+    env, id, "certificate_revoked", "CN=Test", false,
+    opts.reason ??
+      `${REEVALUATION_REVOCATION_PREFIX}Certificate permits no IP addresses but does not exclude them, ` +
+      `so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees.`
+  );
+}
+
+describe("reinstating policy-revoked CAs", () => {
+  it("restores a previously active CA that now satisfies the policy", async () => {
+    // WinterFox shape: DNS-only, no IP exclusion — revoked under the old rule
+    const id = await insertCA(db, await makeCA([{ dns: ".winterfox.tech" }], []), {
+      status: "revoked", storedDNS: [".winterfox.tech"], successfulCount: 193
+    });
+    await policyRevoked(id);
+
+    const result = await reevaluateStoredConstraints(env);
+
+    expect(result.reinstated).toEqual([{ id, status: "active", revocationEntryId: expect.any(Number) }]);
+    const ca = getCA(db, id);
+    expect(ca.status).toBe("active");
+    expect(ca.successful_verification_count).toBe(193);
+    expect(ca.consecutive_failures).toBe(0);
+    expect(ca.last_check_at).toBe("1970-01-01T00:00:00.000Z"); // re-verified on this tick
+    expect(auditTypes(db, id).at(-1)).toBe("certificate_reinstated");
+  });
+
+  it("restores the CaramelFox shape (DNS + email under the same domain)", async () => {
+    const id = await insertCA(db, await makeCA([
+      { dns: ".caramelfox.net" }, { dns: "caramelfox.net" },
+      { email: ".caramelfox.net" }, { email: "caramelfox.net" }
+    ], []), { status: "revoked", storedDNS: [".caramelfox.net", "caramelfox.net"] });
+    await policyRevoked(id, {
+      reason: `${REEVALUATION_REVOCATION_PREFIX}Permitted rfc822Name name constraints cannot be verified by OpenAuthority.`
+    });
+
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, id).status).toBe("active");
+  });
+
+  it("restores a never-promoted CA to probation", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    await policyRevoked(id, { promoted: false });
+
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, id).status).toBe("probationary");
+  });
+
+  it("restores to probation, with corrected constraints, if stored constraints were wrong", async () => {
+    const pem = await makeCA([{ dns: "example.org" }, { ip: [10, 0, 0, 0, 255, 0, 0, 0] }], []);
+    const id = await insertCA(db, pem, {
+      status: "revoked", storedDNS: ["example.org"], storedIP: [], successfulCount: 50
+    });
+    await policyRevoked(id);
+
+    await reevaluateStoredConstraints(env);
+
+    const ca = getCA(db, id);
+    expect(ca.status).toBe("probationary");
+    expect(JSON.parse(ca.name_constraints_ip)).toEqual(["10.0.0.0/8"]);
+    expect(ca.successful_verification_count).toBe(0);
+  });
+
+  it("does not reinstate CAs revoked for verification failures", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    await policyRevoked(id, {
+      reason: "Certificate revoked after 3 consecutive verification failures. Last error: no TXT record"
+    });
+
+    const result = await reevaluateStoredConstraints(env);
+    expect(result.reinstated).toEqual([]);
+    expect(getCA(db, id).status).toBe("revoked");
+  });
+
+  it("does not reinstate when a later status event superseded the policy revocation", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    await policyRevoked(id);
+    await createAuditLogEntry(env, id, "certificate_revoked", "CN=Test", false,
+      "Certificate revoked after 3 consecutive verification failures.");
+
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, id).status).toBe("revoked");
+  });
+
+  it("does not reinstate expired certificates", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    db.raw.prepare("UPDATE certificate_authorities SET not_after = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+    await policyRevoked(id);
+
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, id).status).toBe("revoked");
+  });
+
+  it("leaves policy-revoked CAs revoked if they still fail the policy", async () => {
+    const id = await insertCA(db, await nonCompliant(), { status: "revoked" });
+    await policyRevoked(id);
+    const before = auditTypes(db, id);
+
+    const result = await reevaluateStoredConstraints(env);
+    expect(result.reinstated).toEqual([]);
+    expect(getCA(db, id).status).toBe("revoked");
+    expect(auditTypes(db, id)).toEqual(before);
+  });
+
+  it("report mode only reports reinstatements", async () => {
+    env.CONSTRAINT_REEVALUATION_MODE = "report";
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    await policyRevoked(id);
+    const before = auditTypes(db, id);
+
+    const result = await reevaluateStoredConstraints(env);
+    expect(result.reinstated.map(r => r.id)).toEqual([id]);
+    expect(getCA(db, id).status).toBe("revoked");
+    expect(auditTypes(db, id)).toEqual(before);
+  });
+
+  it("reinstates once", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], []), { status: "revoked" });
+    await policyRevoked(id);
+
+    await reevaluateStoredConstraints(env);
+    const second = await reevaluateStoredConstraints(env);
+
+    expect(second.reinstated).toEqual([]);
+    expect(auditTypes(db, id).filter(t => t === "certificate_reinstated")).toHaveLength(1);
+  });
+
+  it("a reinstated active CA is export-eligible again", async () => {
+    const pem = await makeCA([{ dns: ".winterfox.tech" }], []);
+    const id = await insertCA(db, pem, { status: "revoked", storedDNS: [".winterfox.tech"] });
+    db.raw.prepare("UPDATE certificate_authorities SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+    await createAuditLogEntry(env, id, "certificate_added", "CN=Test", true, "added");
+    for (let i = 0; i < 28; i++) {
+      await createAuditLogEntry(env, id, "dns", "winterfox.tech", true, "Verified");
+    }
+    await createAuditLogEntry(env, id, "certificate_promoted", "CN=Test", true, "promoted");
+    await createAuditLogEntry(env, id, "certificate_revoked", "CN=Test", false,
+      `${REEVALUATION_REVOCATION_PREFIX}old rule`);
+
+    const ca = () => getCA(db, id);
+    expect((await verifyCertificateEligibility(env, ca())).eligible).toBe(false);
+
+    await reevaluateStoredConstraints(env);
+
+    expect(await verifyCertificateEligibility(env, ca())).toEqual({ eligible: true });
+  }, 30000);
 });

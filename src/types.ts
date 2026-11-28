@@ -30,6 +30,9 @@ export interface NameConstraints {
   permittedIP: string[];
   excludedDNS: string[];
   excludedIP: string[];
+  /** rfc822Name constraints: "user@host", "host" or ".host" (RFC 5280 §4.2.1.10) */
+  permittedEmail: string[];
+  excludedEmail: string[];
 }
 
 // Properly typed Basic Constraints
@@ -113,6 +116,7 @@ export type AuditEventType =
   | 'certificate_revoked'
   | 'certificate_expired'
   | 'constraints_reevaluated'
+  | 'certificate_reinstated'
   | 'external_anchor'; 
 
 export interface CertificateDetails extends CertificateAuthority {
