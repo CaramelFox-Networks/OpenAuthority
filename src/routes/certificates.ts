@@ -14,7 +14,7 @@ import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails } from
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders } from "../utils";
 import { parseCertificate } from "../certificate";
-import { extractBaseDomain, verifyDNSTXT, extractIPAddress, verifyWHOIS } from "../verification";
+import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { createAuditLogEntry } from "../services";
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility } from '../trust';
@@ -126,8 +126,10 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
 
   const ipVerifications: Array<{ ip: string; success: boolean; error?: string }> = [];
   for (const ipRange of parsed.nameConstraints.permittedIP) {
-    const ip = extractIPAddress(ipRange);
-    const result = await verifyWHOIS(ip, parsed.fingerprint_sha512);
+    // Verify the full CIDR range, not just its network address: the RDAP
+    // registration must cover every address the CA is permitted to use.
+    const result = await verifyWHOIS(ipRange, parsed.fingerprint_sha512);
+    const ip = result.ip ?? ipRange;
     ipVerifications.push({
       ip,
       success: result.success,

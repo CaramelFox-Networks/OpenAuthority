@@ -97,6 +97,9 @@ export interface RDAPProof {
   responseHash: string;
   matchLocation: 'remarks' | 'description' | 'notices' | 'not_found';
   matchedText?: string;
+  networkHandle?: string;
+  networkStartAddress?: string;
+  networkEndAddress?: string;
   fullResponse?: any;
 }
 

@@ -14,7 +14,7 @@ import { Env, CertificateAuthority } from "../types";
 import { PROBATIONARY_CHECK_HOURS, VERIFICATION_MARGIN_MINUTES, ACTIVE_CHECK_HOURS, MAX_CONSECUTIVE_FAILURES } from "../config";
 import { createAuditLogEntry } from "../services";
 import { safeDNSLookup } from "../utils";
-import { verifyDNSTXT, extractBaseDomain, extractIPAddress, verifyWHOIS } from "../verification"
+import { verifyDNSTXT, extractBaseDomain, verifyWHOIS } from "../verification"
 
 export async function runValidator(env: Env): Promise<void> {
   console.log("Starting periodic verification...");
@@ -91,9 +91,8 @@ export async function runValidator(env: Env): Promise<void> {
     }
 
     for (const ipRange of ipConstraints) {
-      const ip = extractIPAddress(ipRange);
-      const result = await verifyWHOIS(ip, cert.fingerprint_sha512);
-      await createAuditLogEntry(env, cert.id, 'whois', ip, result.success, result.error || 'Verified');
+      const result = await verifyWHOIS(ipRange, cert.fingerprint_sha512);
+      await createAuditLogEntry(env, cert.id, 'whois', result.ip ?? ipRange, result.success, result.error || 'Verified');
 
       if (!result.success) {
         allValid = false;
