@@ -14,7 +14,7 @@ import { Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION } from '../types';
 import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
 import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
-import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release } from '../trust';
+import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError } from '../trust';
 
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -23,6 +23,13 @@ function noRelease(corsHeaders: Record<string, string>): Response {
   return new Response(
     JSON.stringify({ error: "No trust store release has been published yet. Releases are built after each checkpoint." }),
     { status: 503, headers: { ...corsHeaders, ...JSON_HEADERS, "Retry-After": "1800" } }
+  );
+}
+
+function releaseUnavailable(corsHeaders: Record<string, string>): Response {
+  return new Response(
+    JSON.stringify({ error: "The trust store release is temporarily unavailable. Please retry shortly." }),
+    { status: 503, headers: { ...corsHeaders, ...JSON_HEADERS, "Retry-After": "300" } }
   );
 }
 
@@ -62,7 +69,13 @@ export async function handleExport(env: Env, format: string, corsHeaders: Record
     );
   }
 
-  const release = await getOrPublishLatestRelease(env);
+  let release: Release | null;
+  try {
+    release = await getOrPublishLatestRelease(env);
+  } catch (e) {
+    if (e instanceof ReleaseUnavailableError) return releaseUnavailable(corsHeaders);
+    throw e;
+  }
   if (!release) return noRelease(corsHeaders);
 
   const m = release.manifest;
@@ -192,7 +205,13 @@ export async function handleGetSnapshot(
   env: Env,
   corsHeaders: Record<string, string>
 ): Promise<Response> {
-  const snapshot = await generateTrustStoreSnapshot(env);
+  let snapshot;
+  try {
+    snapshot = await generateTrustStoreSnapshot(env);
+  } catch (e) {
+    if (e instanceof ReleaseUnavailableError) return releaseUnavailable(corsHeaders);
+    throw e;
+  }
   if (!snapshot) return noRelease(corsHeaders);
   return new Response(JSON.stringify(snapshot, null, 2), {
     headers: {

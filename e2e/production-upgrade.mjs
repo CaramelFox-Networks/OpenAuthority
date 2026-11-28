@@ -90,13 +90,14 @@ out.loaded = { cas: cas.length, entries: logs.length, checkpoints: cps.length, m
 
 // 3. The upgrade itself
 out.migrations = {};
-for (const m of ["0001_unique_tree_position.sql", "0002_trust_store_releases.sql", "0003_verification_evidence.sql"]) {
-  out.migrations[m] = await execSqlFile(db, repo + "migrations/" + m);
-}
+// OA_SKIP_MIGRATIONS=0002,0003 reproduces a deploy where those weren't applied.
+const skip = (process.env.OA_SKIP_MIGRATIONS || "").split(",").filter(Boolean);
+const migrations = ["0001_unique_tree_position.sql", "0002_trust_store_releases.sql", "0003_verification_evidence.sql"]
+  .filter(m => !skip.some(p => m.startsWith(p)));
+out.skippedMigrations = skip;
+for (const m of migrations) out.migrations[m] = await execSqlFile(db, repo + "migrations/" + m);
 // ...and they are idempotent
-for (const m of ["0001_unique_tree_position.sql", "0002_trust_store_releases.sql", "0003_verification_evidence.sql"]) {
-  await execSqlFile(db, repo + "migrations/" + m);
-}
+for (const m of migrations) await execSqlFile(db, repo + "migrations/" + m);
 
 // 4. Before the first cron run
 const first = await get("/api/export?format=json");

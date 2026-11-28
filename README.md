@@ -129,8 +129,9 @@ previous release, and idempotent):
 npm run db:migrate -- --remote        # wrangler d1 migrations apply openauthority-db --remote
 ```
 
-`migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position; it prints the query
-to find them.
+`migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position (see
+`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 and 0003 itself if
+they are missing, so exports keep working if a migration hasn't been applied. Migration files contain no SQL comments.
 
 Run locally:
 

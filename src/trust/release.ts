@@ -20,6 +20,7 @@ import { pemToDer } from "../certificates/parsing";
 import {
   DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility
 } from "./log-eligibility";
+import { ensureSchema } from "../db/schema";
 
 // ============================================================
 // TRUST STORE RELEASES
@@ -254,88 +255,160 @@ export async function buildRelease(
   };
 }
 
+/**
+ * Statements that save a release and all its evidence. They run as ONE D1
+ * batch (a transaction): either the release and every evidence document are
+ * stored, or nothing is. (Saving them separately once left a release with no
+ * evidence in production when the evidence table was missing.)
+ */
+function releaseStatements(env: Env, cp: TransparencyCheckpoint, release: Release, now: string) {
+  return [
+    env.DB.prepare(`
+      INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, signature, certificate_count, excluded, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).bind(cp.id, canonicalizeJSON(release.manifest), release.manifestSha256, release.signature,
+            release.manifest.certificateCount, JSON.stringify(release.excluded), now),
+    ...release.evidence.map(doc =>
+      env.DB.prepare(`
+        INSERT INTO trust_store_release_certificates (release_id, fingerprint_sha256, evidence)
+        VALUES ((SELECT id FROM trust_store_releases WHERE checkpoint_id = ?), ?, ?)
+      `).bind(cp.id, doc.fingerprint_sha256, canonicalizeJSON(doc))
+    )
+  ];
+}
+
 /** Publish the release for the latest checkpoint, if it doesn't exist yet. */
 export async function publishLatestRelease(env: Env): Promise<Release | null> {
+  await ensureSchema(env);
   const cp = await env.DB.prepare(
     "SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1"
   ).first<TransparencyCheckpoint>();
   if (!cp) return null;
 
-  const existing = await env.DB.prepare(
-    "SELECT id FROM trust_store_releases WHERE checkpoint_id = ?"
-  ).bind(cp.id).first<{ id: number }>();
-  if (existing) return null;
+  const existing = await readRelease(env, cp.id);
+  if (existing.kind === "complete") return null;
+  if (existing.kind === "incomplete") {
+    // A half-saved release (from before saves were atomic): drop it and rebuild.
+    console.error(`Release ${existing.id} for checkpoint ${cp.id} is incomplete (${existing.reason}); rebuilding it`);
+    await deleteRelease(env, existing.id);
+  }
 
   const release = await buildRelease(env, cp);
-  const now = new Date().toISOString();
-
-  await env.DB.prepare(`
-    INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, signature, certificate_count, excluded, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).bind(cp.id, canonicalizeJSON(release.manifest), release.manifestSha256, release.signature,
-          release.manifest.certificateCount, JSON.stringify(release.excluded), now).run();
-  const row = await env.DB.prepare(
-    "SELECT id FROM trust_store_releases WHERE checkpoint_id = ?"
-  ).bind(cp.id).first<{ id: number }>();
-  release.id = row!.id;
-
-  if (release.evidence.length) {
-    await env.DB.batch(release.evidence.map(doc =>
-      env.DB.prepare(`
-        INSERT INTO trust_store_release_certificates (release_id, fingerprint_sha256, evidence)
-        VALUES (?, ?, ?)
-      `).bind(release.id, doc.fingerprint_sha256, canonicalizeJSON(doc))
-    ));
+  await env.DB.batch(releaseStatements(env, cp, release, new Date().toISOString()));
+  const saved = await readRelease(env, cp.id);
+  if (saved.kind !== "complete") {
+    throw new Error(`Release for checkpoint ${cp.id} did not read back complete after saving`);
   }
-  console.log(`Published trust store release ${release.id} for checkpoint ${cp.id}: ${release.manifest.certificateCount} CA(s)`);
-  return release;
+  console.log(`Published trust store release ${saved.release.id} for checkpoint ${cp.id}: ${release.manifest.certificateCount} CA(s)`);
+  return saved.release;
 }
 
+async function deleteRelease(env: Env, id: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM trust_store_release_certificates WHERE release_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM trust_store_releases WHERE id = ?").bind(id)
+  ]);
+}
+
+type ReleaseRead =
+  | { kind: "none" }
+  | { kind: "complete"; release: Release }
+  | { kind: "incomplete"; id: number; reason: string };
+
 /**
- * The latest release. If none exists yet but a checkpoint does (e.g. right
- * after the deploy that introduced releases), build and publish it now
- * rather than leaving the trust store unavailable until the next cron run.
+ * Read a release (the latest one, or the one for `checkpointId`) and check
+ * that it is whole: exactly one evidence document per listed certificate.
+ */
+async function readRelease(env: Env, checkpointId?: number): Promise<ReleaseRead> {
+  const row = await env.DB.prepare(`
+    SELECT id, manifest, manifest_sha256, signature, excluded
+    FROM trust_store_releases
+    ${checkpointId === undefined ? "" : "WHERE checkpoint_id = ?"}
+    ORDER BY checkpoint_id DESC LIMIT 1
+  `).bind(...(checkpointId === undefined ? [] : [checkpointId]))
+    .first<{ id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null }>();
+  if (!row) return { kind: "none" };
+
+  const docs = await env.DB.prepare(`
+    SELECT fingerprint_sha256, evidence FROM trust_store_release_certificates
+    WHERE release_id = ? ORDER BY fingerprint_sha256 ASC
+  `).bind(row.id).all<{ fingerprint_sha256: string; evidence: string }>();
+
+  const manifest: ReleaseManifest = JSON.parse(row.manifest);
+  const listed = manifest.certificates.map(c => c.fingerprint_sha256).sort();
+  const stored = docs.results.map(d => d.fingerprint_sha256).sort();
+  if (listed.length !== stored.length || listed.some((fp, i) => fp !== stored[i])) {
+    return { kind: "incomplete", id: row.id,
+      reason: `${stored.length} evidence document(s) for ${listed.length} certificate(s)` };
+  }
+  return {
+    kind: "complete",
+    release: {
+      id: row.id,
+      manifest,
+      signature: row.signature,
+      signatureAlgorithm: "ECDSA-P256-SHA256",
+      manifestSha256: row.manifest_sha256,
+      evidence: docs.results.map(d => JSON.parse(d.evidence)),
+      excluded: row.excluded ? JSON.parse(row.excluded) : []
+    }
+  };
+}
+
+/** Thrown when no complete release can be served; routes answer 503. */
+export class ReleaseUnavailableError extends Error {}
+
+/**
+ * The latest release, publishing (or repairing) the one for the latest
+ * checkpoint first if needed, e.g. right after the deploy that introduced
+ * releases. Returns null only when there is no checkpoint yet. Never returns
+ * an incomplete release; throws ReleaseUnavailableError if none can be made.
  * Concurrent callers are safe: checkpoint_id is UNIQUE.
  */
 export async function getOrPublishLatestRelease(env: Env): Promise<Release | null> {
-  const existing = await getLatestRelease(env);
-  if (existing) return existing;
   try {
-    await publishLatestRelease(env);
+    await ensureSchema(env);
+    const latest = await readRelease(env);
+    const cp = await env.DB.prepare("SELECT id FROM transparency_checkpoints ORDER BY id DESC LIMIT 1")
+      .first<{ id: number }>();
+    const current = latest.kind === "complete" && (!cp || latest.release.manifest.checkpoint.id === cp.id);
+    if (current) return (latest as { release: Release }).release;
+    if (!cp) return null;
+    try {
+      await publishLatestRelease(env);
+    } catch (e) {
+      if (!/UNIQUE constraint failed/i.test(String(e))) {
+        // Keep serving the previous complete release rather than nothing.
+        if (latest.kind === "complete") {
+          console.error(`Publishing the release for checkpoint ${cp.id} failed; serving release ${latest.release.id}:`, e);
+          return latest.release;
+        }
+        throw e;
+      }
+      // someone else published it first
+    }
+    const after = await readRelease(env);
+    if (after.kind === "complete") return after.release;
+    throw new Error(after.kind === "incomplete" ? `latest release is incomplete: ${after.reason}` : "no release after publishing");
   } catch (e) {
-    if (!/UNIQUE constraint failed/i.test(String(e))) throw e; // someone else published it first
+    if (e instanceof ReleaseUnavailableError) throw e;
+    console.error("Trust store release unavailable:", e);
+    throw new ReleaseUnavailableError(e instanceof Error ? e.message : String(e));
   }
-  return getLatestRelease(env);
 }
 
-/** The latest published release, or null if none exists yet. */
+/** The latest complete release, or null. Never publishes. */
 export async function getLatestRelease(env: Env): Promise<Release | null> {
-  let row: { id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null } | null;
   try {
-    row = await env.DB.prepare(`
-      SELECT id, manifest, manifest_sha256, signature, excluded
-      FROM trust_store_releases ORDER BY checkpoint_id DESC LIMIT 1
-    `).first();
+    const r = await readRelease(env);
+    return r.kind === "complete" ? r.release : null;
   } catch (e) {
     if (/no such table/i.test(String(e))) {
-      console.error("trust_store_releases is missing: apply migrations/0002_trust_store_releases.sql");
+      console.error("Release tables are missing; they are created on the next publish");
       return null;
     }
     throw e;
   }
-  if (!row) return null;
-  const docs = await env.DB.prepare(`
-    SELECT evidence FROM trust_store_release_certificates WHERE release_id = ? ORDER BY fingerprint_sha256 ASC
-  `).bind(row.id).all<{ evidence: string }>();
-  return {
-    id: row.id,
-    manifest: JSON.parse(row.manifest),
-    signature: row.signature,
-    signatureAlgorithm: "ECDSA-P256-SHA256",
-    manifestSha256: row.manifest_sha256,
-    evidence: docs.results.map(d => JSON.parse(d.evidence)),
-    excluded: row.excluded ? JSON.parse(row.excluded) : []
-  };
 }
 
 // ============================================================
