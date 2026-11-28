@@ -21,7 +21,10 @@ This project is intentionally experimental and research-oriented.
 - External timestamp anchoring support (RFC3161/Rekor)
 - Reproducible trust store exports
 - Signed export manifests
-- Cryptographic audit log chaining
+- Signed checkpoints anchored in Sigstore Rekor and RFC 3161
+- Trust store releases bound to the log, with per-CA evidence
+- Raw DNS / RDAP evidence for every check
+- An independent monitor
 - Cloudflare Workers + D1 deployment model
 
 ---
@@ -52,7 +55,7 @@ This project exists to explore constrained trust distribution and transparency m
 ## Architecture Overview
 
 Certificate authorities are verified using DNS TXT proofs and periodically re-validated. Successful verification events are recorded in an append-only audit log protected by:
-- cryptographic hash chaining,
+- signed checkpoints anchored in Rekor and RFC 3161,
 - Merkle tree inclusion proofs,
 - and optional external timestamp anchoring.
 
