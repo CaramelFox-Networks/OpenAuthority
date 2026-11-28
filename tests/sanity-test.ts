@@ -1,128 +1,29 @@
 import { describe, it, expect } from 'vitest';
-
-import {
-  buildMerkleTree,
-  computeLeafHash,
-  computeNodeHash,
-} from '../src/merkle/tree';
 import { createHash } from 'crypto';
-import { hashFullSubtree } from '../src/merkle/consistency';
+import { buildMerkleTree, computeLeafHash, computeNodeHash } from '../src/merkle/tree';
+import { generateConsistencyProof, hashFullSubtree } from '../src/merkle/consistency';
 
+const sha256Hex = (...parts: Buffer[]) => createHash('sha256').update(Buffer.concat(parts)).digest('hex');
 
-import {
-  generateConsistencyProof,
-} from '../src/merkle/consistency';
-
-describe('RFC6962 DIAGNOSTIC DUMP', () => {
-
-  it('prints everything needed to diagnose compatibility', async () => {
-
-    const leaves = ['A', 'B', 'C', 'D'];
-
-    const leafHashes = await Promise.all(
-      leaves.map(computeLeafHash)
-    );
-
-    console.log('\n========================================');
-    console.log('LEAF HASHES');
-    console.log('========================================');
-
-    for (const leaf of leaves) {
-      console.log(
-        leaf,
-        await computeLeafHash(leaf)
-      );
-    }
-
-    console.log('\n========================================');
-    console.log('HASH ENCODING TEST');
-    console.log('========================================');
-
-    const hA = await computeLeafHash('A');
-    const hB = await computeLeafHash('B');
-
-    const projectNode =
-      await computeNodeHash(hA, hB);
-
-    function sha256Hex(buf: Buffer): string {
-      return createHash('sha256')
-        .update(buf)
-        .digest('hex');
-    }
-
-    const rfcNode = sha256Hex(
-        Buffer.concat([
-        Buffer.from([0x01]),
-        Buffer.from(hA, 'hex'),
-        Buffer.from(hB, 'hex'),
-      ])
-    );
-
-    console.log('projectNode:', projectNode);
-    console.log('rfcNode:', rfcNode);
-    console.log(
-      'matchesRFC:',
-      projectNode === rfcNode
-    );
-
-
-    console.log('leafA:', hA);
-    console.log('leafB:', hB);
-    console.log('projectNode:', projectNode);
-
-    console.log('\n========================================');
-    console.log('CONSISTENCY PROOFS');
-    console.log('========================================');
-
-    const cases: Array<[number, number]> = [
-      [1, 2],
-      [2, 3],
-      [3, 4],
-      [2, 4],
-    ];
-
-    for (const [oldSize, newSize] of cases) {
-
-      const oldTree =
-        await buildMerkleTree(
-          leafHashes.slice(0, oldSize)
-        );
-
-
-      const newTree = 
-        await buildMerkleTree(
-          leafHashes.slice(0, newSize)
-        );
-
-      const proof =
-        await generateConsistencyProof(
-          leafHashes,
-          oldSize,
-          newSize
-        );
-
-      console.log('\n----------------------------------------');
-      console.log(`${oldSize} -> ${newSize}`);
-      console.log('oldRoot:', oldTree.root);
-      console.log('newRoot:', newTree.root);
-
-      console.log('proof object:');
-      console.dir(proof, { depth: null });
-
-      console.log('proof keys:', Object.keys(proof as any));
-      console.log('proof json:', JSON.stringify(proof, null, 2));
-
-      console.log(
-        'CD subtrees:',
-        await hashFullSubtree(
-          leafHashes,
-          2,
-          2
-        )
-      )
-    }
-
-    expect(true).toBe(true);
+describe('RFC 6962 hashing sanity checks', () => {
+  it('hashes leaves as SHA-256(0x00 || data)', async () => {
+    expect(await computeLeafHash('A')).toBe(sha256Hex(Buffer.from([0x00]), Buffer.from('A')));
   });
 
+  it('hashes nodes as SHA-256(0x01 || left || right)', async () => {
+    const [hA, hB] = await Promise.all(['A', 'B'].map(computeLeafHash));
+    expect(await computeNodeHash(hA, hB))
+      .toBe(sha256Hex(Buffer.from([0x01]), Buffer.from(hA, 'hex'), Buffer.from(hB, 'hex')));
+  });
+
+  it('builds consistency proofs between the roots of both tree sizes', async () => {
+    const leafHashes = await Promise.all(['A', 'B', 'C', 'D'].map(computeLeafHash));
+    for (const [oldSize, newSize] of [[1, 2], [2, 3], [3, 4], [2, 4]]) {
+      const proof = await generateConsistencyProof(leafHashes, oldSize, newSize);
+      expect(proof.oldRoot).toBe((await buildMerkleTree(leafHashes.slice(0, oldSize))).root);
+      expect(proof.newRoot).toBe((await buildMerkleTree(leafHashes.slice(0, newSize))).root);
+    }
+    // MTH of the complete subtree {C, D}
+    expect(await hashFullSubtree(leafHashes, 2, 2)).toBe(await computeNodeHash(leafHashes[2], leafHashes[3]));
+  });
 });

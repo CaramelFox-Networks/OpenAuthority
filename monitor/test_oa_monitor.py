@@ -612,7 +612,7 @@ class EndToEnd(unittest.TestCase):
         dep.entries[2]["details"] = "rewritten"
         dep.rehash(dep.entries[2])
         old = dep.checkpoints
-        dep.checkpoints, n = [], len(dep.entries)
+        dep.checkpoints = []
         entries, dep.entries = dep.entries, []
         for e in entries:
             dep.entries.append(e)
@@ -699,9 +699,9 @@ class EpochFiles(unittest.TestCase):
 
     def setUp(self):
         here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "known-epochs.json")) as f:
+        with open(os.path.join(here, "known-epochs.json"), encoding="utf-8") as f:
             self.ep = json.load(f)
-        with open(os.path.join(here, "..", "docs", "LOG_EPOCHS.md")) as f:
+        with open(os.path.join(here, "..", "docs", "LOG_EPOCHS.md"), encoding="utf-8") as f:
             self.doc = f.read()
 
     def test_structure(self):
@@ -736,7 +736,7 @@ class RFC3161(unittest.TestCase):
     """A real DigiCert token from the live log (checkpoint 391)."""
 
     def setUp(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "rfc3161-checkpoint-391.json")) as f:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "rfc3161-checkpoint-391.json"), encoding="utf-8") as f:
             self.fx = json.load(f)
 
     def check(self, c):
@@ -756,6 +756,7 @@ class RFC3161(unittest.TestCase):
     def test_wrong_time_fails(self):
         ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": "2026-01-01T00:00:00.000Z"})
         self.assertFalse(ok)
+        self.assertTrue(any(p.startswith("RFC 3161 time more than") for p in problems), problems)
 
 
 if __name__ == "__main__":

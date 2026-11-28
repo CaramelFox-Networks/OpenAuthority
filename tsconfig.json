@@ -6,6 +6,8 @@
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types/experimental"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noEmit": true,
     "skipLibCheck": true,
     "experimentalDecorators": true,
