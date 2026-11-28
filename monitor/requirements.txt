@@ -1,0 +1,2 @@
+# Tested version; the monitor only needs ECDSA P-256 and SPKI parsing.
+cryptography==50.0.1

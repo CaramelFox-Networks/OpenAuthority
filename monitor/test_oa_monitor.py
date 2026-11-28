@@ -1,0 +1,519 @@
+#
+# OpenAuthority
+# Copyright (C) 2026 CaramelFox Networks LLC
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""
+Offline tests for oa_monitor.py.
+
+  python3 -m unittest discover -s monitor
+
+The end-to-end tests stand up a complete synthetic deployment in memory —
+an OpenAuthority API, a Rekor log with its own key, and a TUF trusted root —
+with real signatures throughout, then check that the monitor passes a clean
+log and fails on each kind of tampering.
+"""
+import base64
+import copy
+import hashlib
+import json
+import os
+import shutil
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oa_monitor as M  # noqa: E402
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+H = bytes.fromhex
+
+
+class RFC6962Vectors(unittest.TestCase):
+    """Test vectors from the Certificate Transparency reference implementation."""
+    LEAVES = [b"", b"\x00", b"\x10", b"\x20\x21", b"\x30\x31", b"\x40\x41\x42\x43",
+              bytes(range(0x50, 0x58)), bytes(range(0x60, 0x70))]
+    ROOTS = {
+        1: "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+        2: "fac54203e7cc696cf0dfcb42c92a1d9dbaf70ad9e621f4bd8d98662f00e3c125",
+        3: "aeb6bcfe274b70a14fb067a5e5578264db0fa9b51af5e0ba159158f329e06e77",
+        4: "d37ee418976dd95753c1c73862b9398fa2a2cf9b4ff0fdfe8b30cd95209614b7",
+        5: "4e3bbb1f7b478dcfe71fb631631519a3bca12c9aefca1612bfce4c13a86264d4",
+        6: "76e67dadbcdf1e10e1b74ddc608abd2f98dfb16fbce75277b5232a127f2087ef",
+        7: "ddb89be403809e325750d3d263cd78929c2942b7942a34b77e122c9594a74c8c",
+        8: "5dc9da79a70659a9ad559cb701ded9a2ab9d823aad2f4960cfe370eff4604328",
+    }
+
+    def setUp(self):
+        self.t = M.Tree([M.leaf_hash(x) for x in self.LEAVES])
+
+    def test_roots(self):
+        for n, r in self.ROOTS.items():
+            self.assertEqual(self.t.root(n).hex(), r)
+
+    def test_inclusion(self):
+        path = [H("96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"),
+                H("5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e"),
+                H("6b47aaf29ee3c2af9af889bc1fb9254dabd31177f16232dd6aab035ca39bf6e4")]
+        self.assertEqual(self.t.path(0, 8), path)
+        self.assertTrue(M.verify_inclusion(0, 8, self.t.leaves[0], path, self.t.root(8)))
+        self.assertFalse(M.verify_inclusion(1, 8, self.t.leaves[0], path, self.t.root(8)))
+
+    def test_consistency(self):
+        cases = {
+            (1, 8): ["96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+                     "5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e",
+                     "6b47aaf29ee3c2af9af889bc1fb9254dabd31177f16232dd6aab035ca39bf6e4"],
+            (6, 8): ["0ebc5d3437fbe2db158b9f126a1d118e308181031d0a949f8dededebc558ef6a",
+                     "ca854ea128ed050b41b35ffc1b87b8eb2bde461e9e3b5596ece6b9d5975a0ae0",
+                     "d37ee418976dd95753c1c73862b9398fa2a2cf9b4ff0fdfe8b30cd95209614b7"],
+            (2, 5): ["5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e",
+                     "bc1a0643b12e4d2d7c77918f44e0f4f79a838b6cf9ec5b5c283e1f4d88599e6b"],
+        }
+        for (m, n), path in cases.items():
+            path = [H(p) for p in path]
+            self.assertEqual(self.t.proof(m, n), path)
+            self.assertTrue(M.verify_consistency(m, n, self.t.root(m), self.t.root(n), path))
+
+    def test_exhaustive_valid_and_tampered(self):
+        for n in range(1, 34):
+            t = M.Tree([M.leaf_hash(bytes([i])) for i in range(n)])
+            for m in range(n):
+                p = t.path(m, n)
+                self.assertTrue(M.verify_inclusion(m, n, t.leaves[m], p, t.root(n)))
+                if p:
+                    self.assertFalse(M.verify_inclusion(m, n, t.leaves[m], p[:-1] + [b"\0" * 32], t.root(n)))
+            for m in range(1, n):
+                p = t.proof(m, n)
+                self.assertTrue(M.verify_consistency(m, n, t.root(m), t.root(n), p))
+                self.assertFalse(M.verify_consistency(m, n, t.root(m), t.root(n), [b"\0" * 32] + p[1:]))
+            # The pre-fix OpenAuthority bug: an extra MTH(D[0:m]) for power-of-two m
+            for m in (1, 2, 4, 8, 16):
+                if m < n:
+                    self.assertFalse(M.verify_consistency(m, n, t.root(m), t.root(n), [t.root(m)] + t.proof(m, n)))
+
+
+class JCS(unittest.TestCase):
+    def test_rfc8785_basics(self):
+        self.assertEqual(M.jcs({"b": 1, "a": [True, None, "x\"\n\u0001é"]}), '{"a":[true,null,"x\\"\\n\\u0001é"],"b":1}')
+        self.assertEqual(M.jcs({"€": 1, "\r": 2, "1": 3}), '{"\\r":2,"1":3,"€":1}')
+
+
+# ----------------------------------------------------------------------
+# Synthetic deployment
+# ----------------------------------------------------------------------
+
+API, REKOR, TUF = "https://oa.test/api", "https://rekor.test", "https://tuf.test"
+TREE_ID = 123456789
+T0 = datetime(2026, 6, 3, 17, 50, tzinfo=timezone.utc)
+
+
+def iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def spki(pub):
+    return pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def p1363(priv, msg):
+    r, s = decode_dss_signature(priv.sign(msg, ec.ECDSA(hashes.SHA256())))
+    return base64.b64encode(r.to_bytes(32, "big") + s.to_bytes(32, "big")).decode()
+
+
+def der_sig(priv, msg):
+    return priv.sign(msg, ec.ECDSA(hashes.SHA256()))
+
+
+def path_with_positions(t, m, n, start=0):
+    if n == 1:
+        return []
+    k = M._split(n)
+    if m < k:
+        return path_with_positions(t, m, k, start) + [{"hash": t.mth(start + k, n - k).hex(), "position": "right"}]
+    return path_with_positions(t, m - k, n - k, start + k) + [{"hash": t.mth(start, k).hex(), "position": "left"}]
+
+
+class Deployment:
+    """An in-memory OpenAuthority + Rekor + TUF with real signatures."""
+
+    def __init__(self, n_entries=40, checkpoint_every=7):
+        self.oa_key = ec.generate_private_key(ec.SECP256R1())
+        self.rekor_key = ec.generate_private_key(ec.SECP256R1())
+        self.entries, self.checkpoints, self.rekor_entries = [], [], []
+        self.extra_index = []  # extra Rekor UUIDs returned by the index search
+        self.retired = []
+        self.add_entries(n_entries, checkpoint_every)
+
+    # ---- OpenAuthority side ----
+    def add_entries(self, n, checkpoint_every=7):
+        for _ in range(n):
+            i = len(self.entries)
+            e = {"id": i + 1, "ca_id": 1 + i % 2, "check_type": "dns", "target": f"d{i % 2}.test",
+                 "success": True, "details": "Verified", "checked_at": iso(T0 + timedelta(minutes=i)),
+                 "nonce": hashlib.md5(str(i).encode()).hexdigest(), "tree_position": i}
+            self.rehash(e)
+            self.entries.append(e)
+            if (i + 1) % checkpoint_every == 0:
+                self.checkpoint()
+
+    @staticmethod
+    def rehash(e):
+        obj = {k: e[k] for k in ("ca_id", "check_type", "target", "success", "details", "checked_at", "nonce",
+                                 "tree_position")}
+        e["leaf_hash"] = M.leaf_hash(M.jcs(obj).encode()).hex()
+
+    def tree(self):
+        return M.Tree([H(e["leaf_hash"]) for e in self.entries])
+
+    def checkpoint(self):
+        t, n = self.tree(), len(self.entries)
+        prev = self.checkpoints[-1] if self.checkpoints else None
+        ts = T0 + timedelta(minutes=n, seconds=30)
+        c = {"id": len(self.checkpoints) + 1, "tree_size": n, "root_hash": t.root(n).hex(), "timestamp": iso(ts),
+             "previous_checkpoint_hash": prev["checkpoint_hash"] if prev else "GENESIS"}
+        self.sign_checkpoint(c)
+        if prev:
+            m = prev["tree_size"]
+            c["consistency_proof"] = json.dumps({"proof_version": 2, "from_tree_size": m, "to_tree_size": n, "proof": {
+                "oldSize": m, "newSize": n, "oldRoot": prev["root_hash"], "newRoot": c["root_hash"],
+                "proof": [h.hex() for h in t.proof(m, n)]}})
+        else:
+            c["consistency_proof"] = None
+        self.anchor(c, int(ts.timestamp()) + 1)
+        self.checkpoints.append(c)
+
+    def sign_checkpoint(self, c):
+        data = M.checkpoint_data(c)
+        c["checkpoint_hash"] = hashlib.sha256(data).hexdigest()
+        c["signature"] = p1363(self.oa_key, M.jcs({"version": "1.0.0", "treeSize": c["tree_size"],
+                                                   "rootHash": c["root_hash"], "timestamp": c["timestamp"],
+                                                   "previousSTH": c["previous_checkpoint_hash"]}).encode())
+
+    # ---- Rekor side ----
+    def rekor_body(self, checkpoint_hash, signed_data, key=None):
+        key = key or self.oa_key
+        pem = serialization.load_der_public_key(spki(key.public_key())).public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        return json.dumps({"apiVersion": "0.0.1", "kind": "hashedrekord", "spec": {
+            "data": {"hash": {"algorithm": "sha256", "value": checkpoint_hash}},
+            "signature": {"content": base64.b64encode(der_sig(key, signed_data)).decode(),
+                          "publicKey": {"content": base64.b64encode(pem).decode()}}}}).encode()
+
+    def add_rekor_entry(self, body, integrated):
+        idx = len(self.rekor_entries)
+        uuid = f"{TREE_ID:016x}" + M.leaf_hash(body).hex()
+        self.rekor_entries.append({"uuid": uuid, "body": body, "integratedTime": integrated, "logIndex": 1000 + idx,
+                                   "shardIndex": idx})
+        return uuid, 1000 + idx
+
+    def anchor(self, c, integrated):
+        uuid, log_index = self.add_rekor_entry(self.rekor_body(c["checkpoint_hash"], M.checkpoint_data(c)), integrated)
+        c["rekor_entry_uuid"], c["rekor_log_index"] = uuid, log_index
+        c["external_anchors"] = json.dumps([{"type": "rekor", "proof": json.dumps({"uuid": uuid})}])
+
+    def rekor_view(self, uuid):
+        t = M.Tree([M.leaf_hash(e["body"]) for e in self.rekor_entries])
+        size = len(self.rekor_entries)
+        root = t.root(size)
+        e = next(x for x in self.rekor_entries if x["uuid"] == uuid)
+        log_id = hashlib.sha256(spki(self.rekor_key.public_key())).hexdigest()
+        body_b64 = base64.b64encode(e["body"]).decode()
+        set_sig = der_sig(self.rekor_key, M.jcs({"body": body_b64, "integratedTime": e["integratedTime"],
+                                                 "logID": log_id, "logIndex": e["logIndex"]}).encode())
+        head = f"rekor.test - {TREE_ID}\n{size}\n{base64.b64encode(root).decode()}\n"
+        note = head + "\n— rekor.test " + base64.b64encode(b"\x01\x02\x03\x04" + der_sig(
+            self.rekor_key, head.encode())).decode() + "\n"
+        return {uuid: {"body": body_b64, "integratedTime": e["integratedTime"], "logID": log_id,
+                       "logIndex": e["logIndex"], "verification": {
+                           "signedEntryTimestamp": base64.b64encode(set_sig).decode(),
+                           "inclusionProof": {"logIndex": e["shardIndex"], "treeSize": size, "rootHash": root.hex(),
+                                              "hashes": [h.hex() for h in t.path(e["shardIndex"], size)],
+                                              "checkpoint": note}}}}
+
+    # ---- Epoch file ----
+    def epochs(self):
+        g = self.checkpoints[0]
+        return {"log_public_key": base64.b64encode(spki(self.oa_key.public_key())).decode(), "epochs": [
+            {"epoch": 0, "status": "retired", "rekor_entries": [{"uuid": u} for u in self.retired]},
+            {"epoch": 1, "status": "current", "genesis": {"checkpoint_id": g["id"],
+                                                          "checkpoint_hash": g["checkpoint_hash"]}}]}
+
+    # ---- HTTP ----
+    def transport(self):
+        dep = self
+
+        class Fake:
+            def get(self, url):
+                return json.dumps(dep.route(url)).encode() if not url.endswith("/publicKey") else \
+                    serialization.load_der_public_key(spki(dep.rekor_key.public_key())).public_bytes(
+                        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+            def post_json(self, url, body):
+                assert url == f"{REKOR}/api/v1/index/retrieve"
+                mine = base64.b64decode(body["publicKey"]["content"]).decode()
+                want = serialization.load_der_public_key(spki(dep.oa_key.public_key())).public_bytes(
+                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+                assert "".join(mine.split()) == "".join(want.split())
+                return json.dumps([e["uuid"] for e in dep.rekor_entries] + dep.extra_index).encode()
+        return Fake()
+
+    def trusted_root(self):
+        k = spki(self.rekor_key.public_key())
+        return json.dumps({"tlogs": [{"baseUrl": REKOR, "logId": {"keyId": base64.b64encode(hashlib.sha256(k).digest()).decode()},
+                                      "publicKey": {"rawBytes": base64.b64encode(k).decode()}}]}).encode()
+
+    def route(self, url):
+        u = urlparse(url)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        path = u.path
+        base = f"{u.scheme}://{u.netloc}"
+        if base == TUF:
+            tr = self.trusted_root()
+            h = hashlib.sha256(tr).hexdigest()
+            if path == "/timestamp.json":
+                return {"signed": {"meta": {"snapshot.json": {"version": 7}}}}
+            if path == "/7.snapshot.json":
+                return {"signed": {"meta": {"targets.json": {"version": 9}}}}
+            if path == "/9.targets.json":
+                return {"signed": {"targets": {"trusted_root.json": {"hashes": {"sha256": h}}}}}
+            if path == f"/targets/{h}.trusted_root.json":
+                return json.loads(tr)
+        if base == REKOR and path.startswith("/api/v1/log/entries/"):
+            uuid = path.rsplit("/", 1)[1]
+            if not any(e["uuid"] == uuid for e in self.rekor_entries):
+                raise M.FetchError("404")
+            return self.rekor_view(uuid)
+        path = path[len("/api"):]
+        t, n = self.tree(), len(self.entries)
+        if path == "/transparency/tree-head":
+            th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(), "timestamp": iso(T0 + timedelta(days=1)),
+                  "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
+            th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp",
+                                                                          "previousSTH")}).encode())
+            return th
+        if path == "/transparency/public-key":
+            return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
+        if path == "/audit/export":
+            return {"logs": copy.deepcopy(self.entries), "merkle_tree": {"root": t.root(n).hex(), "size": n}}
+        if path == "/transparency/checkpoints":
+            page, per = int(q["page"]), int(q["limit"])
+            cps = list(reversed(self.checkpoints))
+            return {"checkpoints": copy.deepcopy(cps[(page - 1) * per: page * per]),
+                    "pagination": {"totalPages": max(1, -(-len(cps) // per))}}
+        if path.startswith("/transparency/proof/"):
+            eid = int(path.rsplit("/", 1)[1])
+            e = self.entries[eid - 1]
+            m = e["tree_position"]
+            return {"entryId": eid, "proof": {"leafHash": e["leaf_hash"], "leafIndex": m, "treeSize": n,
+                                              "root": t.root(n).hex(), "siblings": path_with_positions(t, m, n)}}
+        if path == "/transparency/consistency":
+            m, nn = int(q["oldSize"]), int(q["newSize"])
+            return {"proof": {"proof": [h.hex() for h in t.proof(m, nn)] if m < nn else []}}
+        raise AssertionError(f"unexpected URL {url}")
+
+
+def run(dep, state=None, **kw):
+    state = {} if state is None else state
+    http = dep.transport()
+    rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), state,
+                require_rfc3161=False, seed=1, **kw)
+    return rep, state
+
+
+def failed(rep):
+    return [f"{c.section}: {c.label}" for c in rep.failures()]
+
+
+class EndToEnd(unittest.TestCase):
+    def test_clean_log_passes_and_second_run_compares(self):
+        dep = Deployment()
+        rep, state = run(dep, full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        dep.add_entries(10)
+        rep2, _ = run(dep, state)
+        self.assertEqual(failed(rep2), [], rep2.text())
+        self.assertTrue(any(c.label.startswith("Previously seen root") and c.ok for c in rep2.checks))
+
+    def assertDetects(self, dep, needle, state=None, **kw):
+        rep, _ = run(dep, state, **kw)
+        f = failed(rep)
+        self.assertTrue(any(needle in x for x in f), f"expected a failure containing {needle!r}, got {f}")
+
+    def test_edited_entry(self):
+        dep = Deployment()
+        dep.entries[5]["details"] = "edited"
+        self.assertDetects(dep, "Leaf hash")
+
+    def test_entry_rewritten_with_new_leaf_hash(self):
+        dep = Deployment()
+        dep.entries[5]["details"] = "edited"
+        dep.rehash(dep.entries[5])
+        self.assertDetects(dep, "Every root equals MTH")
+
+    def test_duplicate_position(self):
+        dep = Deployment()
+        dep.entries[3]["tree_position"] = 4
+        self.assertDetects(dep, "unique")
+
+    def test_history_rewritten_between_runs(self):
+        dep = Deployment()
+        _, state = run(dep)
+        # The operator rewrites an old entry and rebuilds everything consistently, re-signing
+        # checkpoints and anchoring them again.
+        dep.entries[2]["details"] = "rewritten"
+        dep.rehash(dep.entries[2])
+        old = dep.checkpoints
+        dep.checkpoints, n = [], len(dep.entries)
+        entries, dep.entries = dep.entries, []
+        for e in entries:
+            dep.entries.append(e)
+            if len(dep.entries) % 7 == 0:
+                dep.checkpoint()
+        self.assertNotEqual(old[0]["checkpoint_hash"], dep.checkpoints[0]["checkpoint_hash"])
+        self.assertDetects(dep, "Previously seen root is still", state)
+
+    def test_checkpoint_removed_between_runs(self):
+        dep = Deployment()
+        _, state = run(dep)
+        dep.checkpoints.pop()
+        self.assertDetects(dep, "disappeared", state)
+
+    def test_checkpoint_timestamp_changed_and_rehashed(self):
+        dep = Deployment()
+        c = dep.checkpoints[2]
+        c["timestamp"] = iso(T0 - timedelta(days=30))
+        dep.sign_checkpoint(c)  # operator re-signs, but the Rekor entry still has the old hash
+        self.assertDetects(dep, "Entry commits to the checkpoint hash")
+
+    def test_unexplained_rekor_entry_under_log_key(self):
+        dep = Deployment()
+        # A second history signed with the log key that is not in any checkpoint
+        dep.add_rekor_entry(dep.rekor_body("ab" * 32, b"forked checkpoint"), int(T0.timestamp()) + 99)
+        self.assertDetects(dep, "Every Rekor entry under the log key")
+
+    def test_declared_retired_entries_are_accepted(self):
+        dep = Deployment()
+        uuid, _ = dep.add_rekor_entry(dep.rekor_body("cd" * 32, b"old epoch"), int(T0.timestamp()) - 3600)
+        dep.retired.append(uuid)
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+
+    def test_genesis_changed(self):
+        dep = Deployment()
+        ep = dep.epochs()
+        ep["epochs"][-1]["genesis"]["checkpoint_hash"] = "00" * 32
+        http = dep.transport()
+        rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), ep, {}, require_rfc3161=False, seed=1)
+        self.assertIn("Epochs: First checkpoint is the recorded genesis", failed(rep))
+
+    def test_key_swapped(self):
+        dep = Deployment()
+        ep = dep.epochs()
+        dep.oa_key = ec.generate_private_key(ec.SECP256R1())  # served key changes
+        http = dep.transport()
+        rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), ep, {}, require_rfc3161=False, seed=1)
+        self.assertIn("Log key: Published key equals the pinned key in known-epochs.json", failed(rep))
+
+    def test_late_anchor(self):
+        dep = Deployment()
+        dep.rekor_entries[1]["integratedTime"] += 86400
+        self.assertDetects(dep, "Rekor integrated each checkpoint within")
+
+    def test_untrusted_rekor_key(self):
+        dep = Deployment()
+        real = dep.trusted_root
+        other = ec.generate_private_key(ec.SECP256R1())
+        dep.trusted_root = lambda: json.dumps({"tlogs": [{"logId": {"keyId": base64.b64encode(
+            hashlib.sha256(spki(other.public_key())).digest()).decode()}, "publicKey": {
+            "rawBytes": base64.b64encode(spki(other.public_key())).decode()}}]}).encode()
+        self.assertDetects(dep, "TUF trusted root")
+        dep.trusted_root = real
+
+    def test_bad_stored_consistency_proof(self):
+        dep = Deployment()
+        cp = json.loads(dep.checkpoints[3]["consistency_proof"])
+        cp["proof"]["proof"] = [dep.checkpoints[2]["root_hash"]] + cp["proof"]["proof"]
+        dep.checkpoints[3]["consistency_proof"] = json.dumps(cp)
+        self.assertDetects(dep, "Every stored proof")
+
+    def test_failed_run_does_not_advance_baseline(self):
+        dep = Deployment()
+        _, state = run(dep)
+        baseline = copy.deepcopy(state["last_tree_head"])
+        dep.entries[1]["details"] = "edited"
+        run(dep, state)
+        self.assertEqual(state["last_tree_head"], baseline)
+
+
+class EpochFiles(unittest.TestCase):
+    """docs/LOG_EPOCHS.md must agree with monitor/known-epochs.json."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "known-epochs.json")) as f:
+            self.ep = json.load(f)
+        with open(os.path.join(here, "..", "docs", "LOG_EPOCHS.md")) as f:
+            self.doc = f.read()
+
+    def test_structure(self):
+        retired = [e for e in self.ep["epochs"] if e["status"] == "retired"]
+        self.assertEqual(self.ep["epochs"][-1]["status"], "current")
+        for ep in retired:
+            uuids = [e["uuid"] for e in ep["rekor_entries"]]
+            self.assertEqual(len(uuids), ep["rekor_entry_count"])
+            self.assertEqual(len(set(uuids)), len(uuids))
+            self.assertTrue(all(len(u) == 80 for u in uuids))
+            times = [e["integratedTime"] for e in ep["rekor_entries"]]
+            self.assertEqual((min(times), max(times)), (ep["first_entry"], ep["last_entry"]))
+            # Retired entries must all predate the current genesis
+            self.assertLess(ep["last_entry"], self.ep["epochs"][-1]["genesis"]["timestamp"])
+
+    def test_doc_matches_data(self):
+        key = self.ep["log_public_key"]
+        pem = "\n".join(key[i:i + 64] for i in range(0, len(key), 64))
+        self.assertIn(pem, self.doc)
+        self.assertIn(hashlib.sha256(base64.b64decode(key)).hexdigest(), self.doc)
+        g = self.ep["epochs"][-1]["genesis"]
+        self.assertIn(f"`{g['checkpoint_hash']}`", self.doc)
+        self.assertIn(f"`{g['rekor_entry_uuid']}`", self.doc)
+        r = self.ep["epochs"][0]
+        self.assertIn(f"| {r['rekor_entry_count']} (", self.doc)
+        for t in (r["first_entry"], r["last_entry"]):
+            self.assertIn(t.replace("T", " ").replace("Z", " UTC"), self.doc)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+class RFC3161(unittest.TestCase):
+    """A real DigiCert token from the live log (checkpoint 391)."""
+
+    def setUp(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "rfc3161-checkpoint-391.json")) as f:
+            self.fx = json.load(f)
+
+    def check(self, c):
+        problems = []
+        ok = M._check_rfc3161(c, self.fx["token"], lambda label, extra=None: problems.append(label))
+        return ok, problems
+
+    def test_real_token_verifies(self):
+        ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": self.fx["timestamp"]})
+        self.assertTrue(ok, problems)
+
+    def test_wrong_digest_fails(self):
+        ok, problems = self.check({"checkpoint_hash": "00" * 32, "timestamp": self.fx["timestamp"]})
+        self.assertFalse(ok)
+        self.assertIn("RFC 3161 token does not verify", problems)
+
+    def test_wrong_time_fails(self):
+        ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": "2026-01-01T00:00:00.000Z"})
+        self.assertFalse(ok)
+
+
+if __name__ == "__main__":
+    unittest.main()

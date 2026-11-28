@@ -1,0 +1,462 @@
+{
+  "description": "Known history epochs of the OpenAuthority transparency log. Rekor entries signed with the log key are accepted by the monitor only if they belong to a checkpoint of the current epoch or are listed under a retired epoch here. See docs/LOG_EPOCHS.md.",
+  "log": "https://openauthority.dev/api",
+  "log_public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAErVoA3JtWyNrsWX0Nw2iOKO0xKXlbZBnwDj/qIXp7ApMevGCK+kAKCaHmKL5XFpP/x5VuR0QnNDBIC7yyIIW/qg==",
+  "log_public_key_format": "SPKI DER, base64 (ECDSA P-256)",
+  "epochs": [
+    {
+      "epoch": 0,
+      "status": "retired",
+      "first_entry": "2026-05-23T22:17:42Z",
+      "last_entry": "2026-06-03T17:43:29Z",
+      "reason": "Merkle node hashes were computed over the hex text of the child hashes instead of their raw bytes, so every root, checkpoint and proof in this epoch was incompatible with RFC 6962 and could not be verified. The log was wiped and restarted under the same key, so the reset is attributable to the key holder.",
+      "fix_commits": {
+        "5b12d85415d7b11f4324081c5c9351775e94e08f": "Implement True RFC6962 Logs (2026-06-03T17:49:02Z): node hashes over raw bytes",
+        "261959a2401091ef3f95d67cf899bf7aaabc9040": "Fix RFC6962 Proof Generation (2026-06-04T19:26:16Z): proof generation only; roots unaffected, so no further reset"
+      },
+      "rekor_entry_count": 71,
+      "rekor_entries": [
+        {
+          "uuid": "108e9186e8c5677af8954e6b342a5487c73c949b4a5ba89e25a1f44a3a3484c664f05a7daee8cd66",
+          "logIndex": 1615972737,
+          "integratedTime": "2026-05-23T22:17:42Z",
+          "checkpoint_hash": "b7395e08fdb433e4f6ee0fc4082817f1a5780fd90ab927c5591a4f9a3cf0fb4f"
+        },
+        {
+          "uuid": "108e9186e8c5677afc51d3dfbc1bf94adb227d3936c1f9c4163a0519cd554cdcd04f6eed1cf8b549",
+          "logIndex": 1615981819,
+          "integratedTime": "2026-05-23T22:21:48Z",
+          "checkpoint_hash": "72efb1e9e18b1285b04bea044996ac2485234a745d1ae075f057e08557d75bb5"
+        },
+        {
+          "uuid": "108e9186e8c5677a786e83c18677e3d2a1da7482625e5992010e65b1ece1a432be38f8127718a4e0",
+          "logIndex": 1615987526,
+          "integratedTime": "2026-05-23T22:25:12Z",
+          "checkpoint_hash": "9de85221d68d0f76b8dc2d01cdde336a6681aaa9aecb90fedc93e9bb7cfb3aab"
+        },
+        {
+          "uuid": "108e9186e8c5677a70a30f51759730e5a16860fb5a4a58a817629f3b7d7b4bb2e1ee635e4d2827b7",
+          "logIndex": 1616064897,
+          "integratedTime": "2026-05-23T23:11:53Z",
+          "checkpoint_hash": "d43e3baf6484cdab63f22feea6524fc5ba64614183e350a64285b2eca2e2819d"
+        },
+        {
+          "uuid": "108e9186e8c5677a8c803c62b5ba6ec7a16500bf3cd7d25008073e46b483eee1477c2213cd077b05",
+          "logIndex": 1616240801,
+          "integratedTime": "2026-05-24T00:30:43Z",
+          "checkpoint_hash": "dd14f1c629066d32beedb35b8842ee87f9a4ceeaab4ac5ab5254b89d868caaed"
+        },
+        {
+          "uuid": "108e9186e8c5677a5568df84004332263cef4e4f04357dd2e79ee294bf86117fccb91331df5e4801",
+          "logIndex": 1618274352,
+          "integratedTime": "2026-05-24T05:30:50Z",
+          "checkpoint_hash": "f15248a812cb093e75617782fb6cf37b08e036b11e1ccabf2250754123f75899"
+        },
+        {
+          "uuid": "108e9186e8c5677ac258aa79acbb73dc9694f1348a85a8e7b56bc0e79a4ed0a2c7c8c9d97977bd61",
+          "logIndex": 1621967713,
+          "integratedTime": "2026-05-24T11:05:26Z",
+          "checkpoint_hash": "41509f18b1a532336599bece3c47ec96c3457954054b01c975dd33884eb34cfc"
+        },
+        {
+          "uuid": "108e9186e8c5677a0e89c4b96f7dbde634df0de94d8a3ec1bc389f6b7f79d7dc85cb37e3b349f78d",
+          "logIndex": 1622886949,
+          "integratedTime": "2026-05-24T12:30:45Z",
+          "checkpoint_hash": "52b701985e0d6da3d2be674ff281741f043215919156fcf6dd5b5c2c09b0d973"
+        },
+        {
+          "uuid": "108e9186e8c5677a2b756440becc6cfaa54da930d80b6b015627ffca6776af42f70c94c32127c44c",
+          "logIndex": 1624597156,
+          "integratedTime": "2026-05-24T17:00:50Z",
+          "checkpoint_hash": "ef89b6ae208eecd56a102fbd2c314ebaea2c4891a55b0b6983ffa6502f9432fa"
+        },
+        {
+          "uuid": "108e9186e8c5677a0753754ca28398f9e1ce1385b847ab405d34ac897feaf151d9df91c0252b3923",
+          "logIndex": 1624799182,
+          "integratedTime": "2026-05-24T18:30:38Z",
+          "checkpoint_hash": "5f43f7319d5e1d7e626694d177d3eb6fb1bab84123853603a9515fea4e77977a"
+        },
+        {
+          "uuid": "108e9186e8c5677a14fcd668e6b1439316a7af34906b7f4293bd049bdb71fcd05b6c2e3de6e014be",
+          "logIndex": 1625718414,
+          "integratedTime": "2026-05-24T23:00:51Z",
+          "checkpoint_hash": "a5601f12e901a3010be33951fabe79a13b380e10f5449a4ab1e6e9be524d9c06"
+        },
+        {
+          "uuid": "108e9186e8c5677ad6922ea9ec369736858b17a7f0db8ca6fbe2797be51f81f64d62411372a27208",
+          "logIndex": 1626281006,
+          "integratedTime": "2026-05-25T00:00:53Z",
+          "checkpoint_hash": "d5c5140682453c59ffe4a55d08245b7508535320cce9da8990c9f5b0853a8307"
+        },
+        {
+          "uuid": "108e9186e8c5677a366915ccb599918cdf4fabdad217dae3eb82d60218b960953eebefaa867f846c",
+          "logIndex": 1628015169,
+          "integratedTime": "2026-05-25T05:00:51Z",
+          "checkpoint_hash": "39ca5bc79172d54e536fb4cf3b6cb9a9055225e4085ffa5df59bbbe3a0103439"
+        },
+        {
+          "uuid": "108e9186e8c5677a56542a7d5992644b8a3c7c6f487ee1b2dc05c8b98667d1afde4db99521a2c178",
+          "logIndex": 1628362367,
+          "integratedTime": "2026-05-25T06:00:55Z",
+          "checkpoint_hash": "b12060bfae9ab87067ec18cc2ada6ffa49f9a5d4554446d1487467c3eed7bc99"
+        },
+        {
+          "uuid": "108e9186e8c5677af0a0df9d86e2c2d200d22d0844089574d90ce793a4b65e42a8db2da1d6a0497b",
+          "logIndex": 1629317557,
+          "integratedTime": "2026-05-25T11:00:47Z",
+          "checkpoint_hash": "c22ce8a87f798aa6a1903a94b1b49d719590c496c85b98f7d4e7d6612e9cf1a7"
+        },
+        {
+          "uuid": "108e9186e8c5677ae2e4fb77ecdac87000a43996da45f88b41d01c7c286f8691c89f64e4abd35e38",
+          "logIndex": 1629486560,
+          "integratedTime": "2026-05-25T12:00:48Z",
+          "checkpoint_hash": "9152f32b126c38776981c294e754bd88dc0ae31a253af3e02a20d8b9b372b1ea"
+        },
+        {
+          "uuid": "108e9186e8c5677a33c4d7add2834fcbf7384ed267798ed83e810e8ac1d38ca205e32ff0e0633aff",
+          "logIndex": 1630344803,
+          "integratedTime": "2026-05-25T17:00:57Z",
+          "checkpoint_hash": "c04911e179c63e61b3f7720e29e9a078baf612fff624fb63f3862f8fa4a70ac6"
+        },
+        {
+          "uuid": "108e9186e8c5677acee64ce68b92da516448880590f6a65f2abfeca63273f07d0b6fe136dc6011ed",
+          "logIndex": 1630551016,
+          "integratedTime": "2026-05-25T18:01:00Z",
+          "checkpoint_hash": "8a424e2eee266ff522d79cef33cd65ea3103bd6c06adaaa72cd8e384b06f8bf9"
+        },
+        {
+          "uuid": "108e9186e8c5677a04377d2a0a6afd85fb072366b86d811370064c4e5dde8db252ac6167628cb1f3",
+          "logIndex": 1631313676,
+          "integratedTime": "2026-05-25T23:00:58Z",
+          "checkpoint_hash": "4aa2a82d161df153362ad448b2bd470db688e9d55fbd2a4f4ab5f8b37cb260d3"
+        },
+        {
+          "uuid": "108e9186e8c5677aa3dd85d43a281c07645ccee506c216e8de7c415e6d6271014e42ab0e568861e8",
+          "logIndex": 1631446505,
+          "integratedTime": "2026-05-26T00:01:01Z",
+          "checkpoint_hash": "1dcb844b4b57e7cd104746df8ffede3a2b1840c17d81d9d72af1506243179fff"
+        },
+        {
+          "uuid": "108e9186e8c5677ac1ea8c5c5af272ffffbb43542be4bc26537bf9097991644a0f1d957d7a5abadf",
+          "logIndex": 1632107807,
+          "integratedTime": "2026-05-26T05:00:58Z",
+          "checkpoint_hash": "2ba7693e2d70c26c35df63ed7f22d1c131053ee5894bb0355887dff76f54cf20"
+        },
+        {
+          "uuid": "108e9186e8c5677a26644de829c6df30b00f29d87cd0b73eeadef7d4d86494763878ebc907d1f026",
+          "logIndex": 1632225600,
+          "integratedTime": "2026-05-26T06:01:01Z",
+          "checkpoint_hash": "f2a960b7f711505aded03c66a07bf8be29e8c5c3c109a20070064bb3dbcd58e0"
+        },
+        {
+          "uuid": "108e9186e8c5677a5e125a2dfd5539512cc2dcd1afe773467b555c8dba54195b7c40244650f6ca3b",
+          "logIndex": 1633171033,
+          "integratedTime": "2026-05-26T11:00:49Z",
+          "checkpoint_hash": "70b2d98e892f4ead599d47ffff4fa87066dfb32b6fa115aef7c2eb4482727d1b"
+        },
+        {
+          "uuid": "108e9186e8c5677a08bdc981c75d7a2142125fa133efccc09d7032dc908837baebfdf738919fcfb9",
+          "logIndex": 1633258602,
+          "integratedTime": "2026-05-26T12:00:50Z",
+          "checkpoint_hash": "f4a5fe0a5fb678ac5c61eaae6a02dc840dadd28d85008d41daaa8ca1a49dc179"
+        },
+        {
+          "uuid": "108e9186e8c5677abdc557269742f7eff4a1a3f184da856450c99fa0343cac35363d2042b0884578",
+          "logIndex": 1634056789,
+          "integratedTime": "2026-05-26T17:00:49Z",
+          "checkpoint_hash": "542c84981f43ab53a7a875552afa6e87dbc68310151393a0bcd068cd12749dab"
+        },
+        {
+          "uuid": "108e9186e8c5677aab580eaf60d4fd3055f67cea7f44e8a177d69f0b06279b71d7d4110f7edbac29",
+          "logIndex": 1634447605,
+          "integratedTime": "2026-05-26T18:30:41Z",
+          "checkpoint_hash": "44b1c3fa33e846fe85f1dc2605c5a795dda085330866f8c15b0fee64760546a1"
+        },
+        {
+          "uuid": "108e9186e8c5677a29578fdd37f2d3a52407e5a61681c3acbee5a9032f9cc0ca2e5b3d0409a5de34",
+          "logIndex": 1635488068,
+          "integratedTime": "2026-05-26T23:00:49Z",
+          "checkpoint_hash": "0e05e6164819962202b121975bb7d9997944ae22377776ef08f455e1d990902a"
+        },
+        {
+          "uuid": "108e9186e8c5677a59082ce60d9a0243a7ed5e162f2bd6b67f7284ca06d2f2d9275401753b9e1c5e",
+          "logIndex": 1635674071,
+          "integratedTime": "2026-05-27T00:00:50Z",
+          "checkpoint_hash": "326fc2ca696e9f02262590219e50bcff5ef1f82c1a22ca4ba018f3eb9dd82d91"
+        },
+        {
+          "uuid": "108e9186e8c5677a897d0523b6ae2065011b7e3631ddb19f074eef1c2200e96e18536526416fae24",
+          "logIndex": 1638812385,
+          "integratedTime": "2026-05-27T05:00:46Z",
+          "checkpoint_hash": "fed562afdbc4d1f95eba02d0278d03db37b999b6b8fb8c653ecd1953edeb80ba"
+        },
+        {
+          "uuid": "108e9186e8c5677a1d286490fd9a780bd29ee12c45f89d107f681769b53dadd3ca6575cdc99bb732",
+          "logIndex": 1639429205,
+          "integratedTime": "2026-05-27T06:00:47Z",
+          "checkpoint_hash": "b7e4acd293560b3501c7140e7540fb62e562c651585455bd9188fd36f5c089f8"
+        },
+        {
+          "uuid": "108e9186e8c5677ade10b587bfacd097209dcef9db08c2578f7e2f5079fadb05bf53d983c5565228",
+          "logIndex": 1642570072,
+          "integratedTime": "2026-05-27T11:00:46Z",
+          "checkpoint_hash": "154bc20cd0e13ef337fa8b6f5db68cd615d6ce631fd0affb304f5576b12aa60f"
+        },
+        {
+          "uuid": "108e9186e8c5677a2a62fe7a9dcae41134d7e9978d0d8095844540493ed803b01dfedce490128463",
+          "logIndex": 1643076311,
+          "integratedTime": "2026-05-27T12:00:47Z",
+          "checkpoint_hash": "a41701a463c80550e763708ae5381e3dc49ec08dc7fed27640fa4f7ae010eba3"
+        },
+        {
+          "uuid": "108e9186e8c5677a598bdc3ec2d3d8bfbce943f10c47db42628a3174a59ff73490a7f341fc6bb7f6",
+          "logIndex": 1645054377,
+          "integratedTime": "2026-05-27T17:00:47Z",
+          "checkpoint_hash": "78c44b72a97b81739be94eab32efe321063edac9dd7c1b40aba0ea42147ee053"
+        },
+        {
+          "uuid": "108e9186e8c5677ad46defdf5e74e1a35d703a02a264f7f6f01c9c1cfaea02c0861aaaa0e1167082",
+          "logIndex": 1645879559,
+          "integratedTime": "2026-05-27T18:30:36Z",
+          "checkpoint_hash": "5a5d3742936dd88d2699bab7811a0c6cef4a47a27908e6f9b6ef6a4489edf887"
+        },
+        {
+          "uuid": "108e9186e8c5677a0ec09da1bf589b2b2e8b21f471bc01c141a0861fdfe42c52f94c57de6525f2a3",
+          "logIndex": 1648481102,
+          "integratedTime": "2026-05-27T23:00:47Z",
+          "checkpoint_hash": "c2e019cffdb65b7200758f7dfbe59c578139751ddf264be880692ed40e32a45e"
+        },
+        {
+          "uuid": "108e9186e8c5677a7b0ed382d9d87978892441caa76112cf8fc5d95954be137755af1256e183d15b",
+          "logIndex": 1649095380,
+          "integratedTime": "2026-05-28T00:00:49Z",
+          "checkpoint_hash": "30f66e4f553e23f9102558c5ac856d2ce217426df56d3b1508bffba3eb46b281"
+        },
+        {
+          "uuid": "108e9186e8c5677affbcc0df1f940abd277f7a8f76ced4d5cffd948dc75b2bc404542f7f46711024",
+          "logIndex": 1651046946,
+          "integratedTime": "2026-05-28T05:00:47Z",
+          "checkpoint_hash": "2b5fa4349bc76221199e591d93e59f612767959684f66ffeec8021a2f2e3efa2"
+        },
+        {
+          "uuid": "108e9186e8c5677a03595e71ae47d1248588790993e89c43dfc2ba7b8f285af04611de5edbbb3b73",
+          "logIndex": 1651680539,
+          "integratedTime": "2026-05-28T06:00:49Z",
+          "checkpoint_hash": "1210cb11a39b3075ca45f3f952836e205cb6ffba6c5dceea1176f82df22b0284"
+        },
+        {
+          "uuid": "108e9186e8c5677a72d0a52a42a91ad0d4d2129b1116326a9cf509778a57cfd1974616d0e22d6f27",
+          "logIndex": 1654421341,
+          "integratedTime": "2026-05-28T11:00:10Z",
+          "checkpoint_hash": "24fda359c7b557899857d4bd3cdfda7af37ee74af59e1404ffb8122b8f1f105c"
+        },
+        {
+          "uuid": "108e9186e8c5677a602d8ed8c71f0abf631369da3be605748d3551a5ca584544a07845183fe60612",
+          "logIndex": 1655098024,
+          "integratedTime": "2026-05-28T12:00:11Z",
+          "checkpoint_hash": "93ddc3fd5b5190fb6cd8fcfc62e4fe906e3da0d9f72b9f44bc6ded426d6142d5"
+        },
+        {
+          "uuid": "108e9186e8c5677aa81f432c973606cbb656c5a9182694eee88814e2bfd5cac91ac37e359265a4d6",
+          "logIndex": 1658327002,
+          "integratedTime": "2026-05-28T17:00:12Z",
+          "checkpoint_hash": "d8144df4fd0d3dcae82d9e2d2bdb427911d77b221706884f00faa8371d2676ef"
+        },
+        {
+          "uuid": "108e9186e8c5677aa3e1e025f55cfe20e9172a030b65aee69a25b9aa191b9dfc70e138ce8a48d4a5",
+          "logIndex": 1658897835,
+          "integratedTime": "2026-05-28T18:00:13Z",
+          "checkpoint_hash": "ab9f1d7dd4ff67e209cb94f09b0c5f031b1d86cb879add474d85c15e34318e5b"
+        },
+        {
+          "uuid": "108e9186e8c5677a659d182c39d43d760092cef7bcaefd5df29a4aa7fe0d2b4520ff9774f77c72a1",
+          "logIndex": 1661901129,
+          "integratedTime": "2026-05-28T23:00:13Z",
+          "checkpoint_hash": "5d22ae848fcd769be8c37322a9640297260ba244c6c424f6d44d1125a8f10c8f"
+        },
+        {
+          "uuid": "108e9186e8c5677a36d0071725a5dbdd71355146a9b1b0c2713e955625684b9c55929e2649b4643a",
+          "logIndex": 1662522621,
+          "integratedTime": "2026-05-29T00:00:14Z",
+          "checkpoint_hash": "1442ac0ea928d886384e81ed82e0cf76ade81cef76bae39b9d9f750b6d91a5eb"
+        },
+        {
+          "uuid": "108e9186e8c5677a53476ca4465238bb8b9788696256545ce17919296368f91788b52a4b3c486740",
+          "logIndex": 1665404080,
+          "integratedTime": "2026-05-29T05:00:13Z",
+          "checkpoint_hash": "8a6a831cd5dee22fedc41ec3b464d5f70939c2a411afc6fdde8c4ee3ee666ce4"
+        },
+        {
+          "uuid": "108e9186e8c5677a158e0eb057a46af2cddc6f20ab834bd8149c6a7f980999ebefeebd9de2270cb1",
+          "logIndex": 1665981669,
+          "integratedTime": "2026-05-29T06:00:14Z",
+          "checkpoint_hash": "4290e11cf29456a50f991b30aca71877d394e184892f26bb6c1e5a92138cf372"
+        },
+        {
+          "uuid": "108e9186e8c5677a9757ece62d84666e92512479529e8a10a67be9de43fdee4dec2ac6a32810a576",
+          "logIndex": 1669083420,
+          "integratedTime": "2026-05-29T11:01:00Z",
+          "checkpoint_hash": "ce36a5e396a1dc43bd73494d92bd1c94211be6ab3535e8f20d90490b5a4cd7f4"
+        },
+        {
+          "uuid": "108e9186e8c5677aca216a4ed4727ba1703565a7ae1d49783d53d1e486b8d2cf56cfdb9856942c65",
+          "logIndex": 1669723567,
+          "integratedTime": "2026-05-29T12:01:00Z",
+          "checkpoint_hash": "10cdd906c84d8092cadbc7317602f7ff82f24a437bedcd28c861a6528221a779"
+        },
+        {
+          "uuid": "108e9186e8c5677aef5d57c0a859781591bd35f2bd3f90fce25d80bb03c3ac99788ad1d0eb28f0ca",
+          "logIndex": 1671824053,
+          "integratedTime": "2026-05-29T17:00:58Z",
+          "checkpoint_hash": "3aa2f5d6899c02d0d44d36bdb9f8abc4754f5121773566e3a13896be5f451427"
+        },
+        {
+          "uuid": "108e9186e8c5677a8c2b603669c96ae873c84e188e84cefce18caf23d8506c65e8f547fda059debc",
+          "logIndex": 1672152199,
+          "integratedTime": "2026-05-29T18:00:59Z",
+          "checkpoint_hash": "810e488885288919ee3db00321445eb11bfb5020c6ed7577748d3bd1e7c33be6"
+        },
+        {
+          "uuid": "108e9186e8c5677a41b5d907b867e946e5b2b16dacbc169723c0dcbe61e525ccb957a78e5b04a5b2",
+          "logIndex": 1673053174,
+          "integratedTime": "2026-05-29T23:00:58Z",
+          "checkpoint_hash": "a4401a6ebb68f62e17814306a8d4f96921bc3a0fab2d3d45f71522207f6e2460"
+        },
+        {
+          "uuid": "108e9186e8c5677a7ba5554728264fcb4f292d3cbfa03d475ef0128e8b36b6b486614d964242864e",
+          "logIndex": 1673254943,
+          "integratedTime": "2026-05-30T00:01:00Z",
+          "checkpoint_hash": "7976dddfde1e395fe57e96dda67311fdac03e6048dc5eb27f47f42f184b11720"
+        },
+        {
+          "uuid": "108e9186e8c5677adb24e96b4bc69f57611a1977bc5a439ff5405ddaee7560694ce53d1a93737c96",
+          "logIndex": 1674023807,
+          "integratedTime": "2026-05-30T05:00:47Z",
+          "checkpoint_hash": "99116babf2338f517ada5d913b5a62915b3d5135fdceb60a77ca01a5cbe58feb"
+        },
+        {
+          "uuid": "108e9186e8c5677a03fa729e8c42f297a48a6f8beec26d3a4b87c0a61eeaf0cb9f893f66f26d5381",
+          "logIndex": 1674157226,
+          "integratedTime": "2026-05-30T06:00:47Z",
+          "checkpoint_hash": "c7f1381a95d6132921fa21d1f3486be1693948e8ad590274b38ba8b68451422b"
+        },
+        {
+          "uuid": "108e9186e8c5677a1381af9fe4283fd507790c2d57264efb393e2129795d3323be3833059be51bec",
+          "logIndex": 1674965997,
+          "integratedTime": "2026-05-30T11:00:47Z",
+          "checkpoint_hash": "2fbd73744e02b744ff61a4c03e3168230b90314e2a76bdef13c8b37499625a8e"
+        },
+        {
+          "uuid": "108e9186e8c5677a185fbb5774e2c6018a5f52043d1ee91e3fbb7200fc6986811c608a9eb10a4789",
+          "logIndex": 1675172328,
+          "integratedTime": "2026-05-30T12:30:39Z",
+          "checkpoint_hash": "0b44a9ffebc425369738b31439d3ccc5e211a1ad7ba9a30b2291282080f4a9e4"
+        },
+        {
+          "uuid": "108e9186e8c5677ae0e103a3c3d24ac3360e4c9d81c013f76f6ac351aa3d8c2136db1b96445ad5c3",
+          "logIndex": 1675880550,
+          "integratedTime": "2026-05-30T17:00:54Z",
+          "checkpoint_hash": "b7f870ac5cbe472d85ec44c65459eb8c832da5af079a1e62ada02c70b4e6e3fe"
+        },
+        {
+          "uuid": "108e9186e8c5677aaad7a7f02974ea6e71dab014c87fc7edc081da6dbee95fe08ff8e68d17d3d5a1",
+          "logIndex": 1676047585,
+          "integratedTime": "2026-05-30T18:00:56Z",
+          "checkpoint_hash": "7304917411087c03c225db4dac609cd0095d0f372e71f32a695d72a7c3620348"
+        },
+        {
+          "uuid": "108e9186e8c5677a9ceb5284ee9412409da6b8153e7ce27b61abd2d671514ec06f054e6ae6f371e3",
+          "logIndex": 1676683658,
+          "integratedTime": "2026-05-30T23:00:54Z",
+          "checkpoint_hash": "57c8b40ea929f87286810b023a20b91cad9a4ac7f0c0d7b8a39ec9897ec1adf2"
+        },
+        {
+          "uuid": "108e9186e8c5677a6f294e0af54907362d246b691ebd5e19187e6033761989839ef2c9a5ce55be43",
+          "logIndex": 1676804777,
+          "integratedTime": "2026-05-31T00:01:04Z",
+          "checkpoint_hash": "dce00693a92cf7f03dcea268779b39a7f2b94bfe4520343698bdd00c6aeab55d"
+        },
+        {
+          "uuid": "108e9186e8c5677a335487334a1bf397b656e51bfd6860e5003164f5978192478ba85ec68f0510cb",
+          "logIndex": 1677720212,
+          "integratedTime": "2026-05-31T05:00:11Z",
+          "checkpoint_hash": "cdd0df306168e261840c809450d41a9a03e5a69964f96c36504a422298f4fd83"
+        },
+        {
+          "uuid": "108e9186e8c5677ab016efa08726817b7a8fce481172d2f19feb65372a6d7da252f0c5309eeda3b3",
+          "logIndex": 1680894889,
+          "integratedTime": "2026-05-31T11:00:11Z",
+          "checkpoint_hash": "a1c182d8cc2ffe05f9a608d860cb6c09161bc53167cc3d37fe6248fc727003c8"
+        },
+        {
+          "uuid": "108e9186e8c5677af239ef60a3cfdf4967297752b585e41848f47bc11552a48c374456949e263251",
+          "logIndex": 1683610223,
+          "integratedTime": "2026-05-31T17:00:12Z",
+          "checkpoint_hash": "e26f5a993ed2e14fd1987b1d54b0fca0c99eae41d9976f2233aedb4494ef38c6"
+        },
+        {
+          "uuid": "108e9186e8c5677a930419e94248a2d33e378d5a517d633d9165db267ea17eb78179be196a23e9c6",
+          "logIndex": 1684547624,
+          "integratedTime": "2026-05-31T18:30:04Z",
+          "checkpoint_hash": "e57c369b265695a95f13260d10baddef49e1c9a25d9bb79ae2d141e7fc3c71f8"
+        },
+        {
+          "uuid": "108e9186e8c5677a83e07963ca4092e37f3e0a7e675adcdad51e61c0aad09f7331cbd46180dcf4ee",
+          "logIndex": 1687725070,
+          "integratedTime": "2026-06-01T00:00:11Z",
+          "checkpoint_hash": "3912d391cc56686026eff2cda8d02cf9ca7563984978ce3ddf9ba9e76be41f21"
+        },
+        {
+          "uuid": "108e9186e8c5677ae76e274e4e6420e7faf1d6cd327f337aaf524c8a0e64fc75a230ed230a40f9aa",
+          "logIndex": 1694395864,
+          "integratedTime": "2026-06-01T17:01:00Z",
+          "checkpoint_hash": "ef11bad7f1a80f882ebcda899cf69b214e2654545a1122233c4337044e70f995"
+        },
+        {
+          "uuid": "108e9186e8c5677a96cc95551cd38605cb455e3ce4958e75abf9bff745953916343ce4e02401424d",
+          "logIndex": 1698750427,
+          "integratedTime": "2026-06-02T00:00:59Z",
+          "checkpoint_hash": "cc68bf90a529350b99d1239deb0e322717f32cf2fc6b64ad70da1694ba84080d"
+        },
+        {
+          "uuid": "108e9186e8c5677a16bbd1e1755ab75e18c9b7ff4a6d189408d070357cbddfadbc71463d55c48075",
+          "logIndex": 1704656630,
+          "integratedTime": "2026-06-02T17:01:24Z",
+          "checkpoint_hash": "5bbbcf6769c843232af95224f55e7ac13e6d0f2e96c7f7211ac7b454426b8865"
+        },
+        {
+          "uuid": "108e9186e8c5677a443f65c7ca4575ff9590bfb648b734a6187ae89029077ba7130afa27b5543620",
+          "logIndex": 1706486904,
+          "integratedTime": "2026-06-03T00:01:25Z",
+          "checkpoint_hash": "651ecc79bea7ab94d3c7cd7814640c5f77ab192c8e9c83f2e749c7b774caf151"
+        },
+        {
+          "uuid": "108e9186e8c5677abf30faf6dd23e3329b7950fb8ee72e1fc5237ccc593f25fdc855e8a557b5b406",
+          "logIndex": 1710885433,
+          "integratedTime": "2026-06-03T17:01:26Z",
+          "checkpoint_hash": "c6e5c6bd72f7d69b471842ff45a90ef49a06d6df41843c842aeb27d1c315b3c4"
+        },
+        {
+          "uuid": "108e9186e8c5677a1ec6f88fa67468cf094cdf812863967d5e3d989e4bd1985bf86d08cd02f51ba4",
+          "logIndex": 1711025876,
+          "integratedTime": "2026-06-03T17:43:29Z",
+          "checkpoint_hash": "db90ac2c76dd05ed0dea254ca870ef7f31bb0bd5d730bbbc4fc1ee8ca0ea8f91"
+        }
+      ]
+    },
+    {
+      "epoch": 1,
+      "status": "current",
+      "genesis": {
+        "checkpoint_id": 1,
+        "tree_size": 1,
+        "timestamp": "2026-06-03T17:50:43.411Z",
+        "checkpoint_hash": "02e255cfa34ab68649f62d409e32d47d7a013151d87d73f6361ccde50f6ba5cb",
+        "root_hash": "509a65a934b18abccc4e65c78d55569b8b61909405240cf9977c2cdfe7095951",
+        "rekor_entry_uuid": "108e9186e8c5677a6cac3cd4725d0f0b044d0cb0cc63286ed6534bbd59236ef34988efadfe2acfbd",
+        "rekor_log_index": 1711056418,
+        "rekor_integrated_time": "2026-06-03T17:50:43Z"
+      }
+    }
+  ]
+}

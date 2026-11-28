@@ -83,3 +83,10 @@ trust-store-export.json
 
 .dev.vars*
 !.dev.vars.example
+
+# Transparency monitor
+monitor-state.json
+monitor-state.json.tmp
+monitor-report.json
+monitor-output.txt
+__pycache__/
