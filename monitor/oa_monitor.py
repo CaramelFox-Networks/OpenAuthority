@@ -427,8 +427,11 @@ class OpenAuthorityAPI:
             checkpoints = self.checkpoints()
             export = self.json("/audit/export?format=json")
             after = self.json("/transparency/tree-head")
-            if (before["treeSize"], before["rootHash"]) == (after["treeSize"], after["rootHash"]) \
-                    and export["merkle_tree"]["size"] == after["treeSize"]:
+            stable = (before["treeSize"], before["rootHash"], before.get("currentTreeSize")) == \
+                (after["treeSize"], after["rootHash"], after.get("currentTreeSize"))
+            # A published head (checkpoint) may lag the log; a legacy head covers all of it.
+            covered = after.get("currentTreeSize", after["treeSize"])
+            if stable and export["merkle_tree"]["size"] == covered:
                 break
         else:
             raise FetchError("log kept changing while being read; try again")
@@ -507,13 +510,26 @@ def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
     th = snap.tree_head
     R.add(S, "Export root equals recomputed root",
           snap.export["merkle_tree"] == {"root": root, "size": n})
-    R.add(S, "Signed tree head equals recomputed root", th["treeSize"] == n and th["rootHash"] == root)
     msg = jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode()
     R.add(S, "Tree head signature verifies with the pinned key",
           bool(th.get("signature")) and ecdsa_p1363_ok(key_pub, th["signature"], msg))
-    if snap.checkpoints:
-        R.add(S, "Tree head chains to the latest checkpoint",
-              th["previousSTH"] == snap.checkpoints[-1]["checkpoint_hash"])
+    if "checkpointHash" in th:
+        # Published head = the latest stored checkpoint (never signed on demand).
+        latest = snap.checkpoints[-1] if snap.checkpoints else None
+        R.add(S, "Tree head is the latest checkpoint", bool(latest) and (
+            th["checkpointId"], th["checkpointHash"], th["treeSize"], th["rootHash"], th["timestamp"],
+            th["previousSTH"], th.get("signature")) == (
+            latest["id"], latest["checkpoint_hash"], latest["tree_size"], latest["root_hash"],
+            latest["timestamp"], latest["previous_checkpoint_hash"], latest.get("signature")))
+        R.add(S, "Tree head root equals MTH of its tree size",
+              1 <= th["treeSize"] <= n and tree.root(th["treeSize"]).hex() == th["rootHash"])
+        R.add(S, "Reported current size equals the log", th.get("currentTreeSize") == n)
+    else:
+        # Legacy: a head signed on request over the whole log.
+        R.add(S, "Signed tree head equals recomputed root", th["treeSize"] == n and th["rootHash"] == root)
+        if snap.checkpoints:
+            R.add(S, "Tree head chains to the latest checkpoint",
+                  th["previousSTH"] == snap.checkpoints[-1]["checkpoint_hash"])
     return tree, by_pos
 
 

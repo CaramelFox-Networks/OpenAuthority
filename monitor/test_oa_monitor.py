@@ -147,6 +147,7 @@ class Deployment:
         self.rekor_key = ec.generate_private_key(ec.SECP256R1())
         self.entries, self.checkpoints, self.rekor_entries = [], [], []
         self.extra_index = []  # extra Rekor UUIDs returned by the index search
+        self.legacy_tree_head = False
         self.retired = []
         self.add_entries(n_entries, checkpoint_every)
 
@@ -292,11 +293,17 @@ class Deployment:
         path = path[len("/api"):]
         t, n = self.tree(), len(self.entries)
         if path == "/transparency/tree-head":
-            th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(), "timestamp": iso(T0 + timedelta(days=1)),
-                  "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
-            th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp",
-                                                                          "previousSTH")}).encode())
-            return th
+            if self.legacy_tree_head:
+                th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(),
+                      "timestamp": iso(T0 + timedelta(days=1)), "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
+                th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in (
+                    "version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode())
+                return th
+            c = self.checkpoints[-1]
+            return {"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
+                    "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"],
+                    "signature": c["signature"], "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"],
+                    "currentTreeSize": n}
         if path == "/transparency/public-key":
             return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
         if path == "/audit/export":
@@ -344,6 +351,32 @@ class EndToEnd(unittest.TestCase):
         rep, _ = run(dep, state, **kw)
         f = failed(rep)
         self.assertTrue(any(needle in x for x in f), f"expected a failure containing {needle!r}, got {f}")
+
+    def test_log_ahead_of_latest_checkpoint(self):
+        dep = Deployment(n_entries=40, checkpoint_every=7)  # 40 entries, last checkpoint at 35
+        self.assertEqual(dep.checkpoints[-1]["tree_size"], 35)
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+
+    def test_legacy_tree_head_still_supported(self):
+        dep = Deployment(n_entries=35)
+        dep.legacy_tree_head = True
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+
+    def test_tree_head_not_latest_checkpoint(self):
+        dep = Deployment()
+        real = dep.route
+        def route(url):
+            body = real(url)
+            if url.endswith("/transparency/tree-head"):
+                c = dep.checkpoints[-2]
+                body.update({"treeSize": c["tree_size"], "rootHash": c["root_hash"], "timestamp": c["timestamp"],
+                             "previousSTH": c["previous_checkpoint_hash"], "signature": c["signature"],
+                             "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"]})
+            return body
+        dep.route = route
+        self.assertDetects(dep, "Tree head is the latest checkpoint")
 
     def test_edited_entry(self):
         dep = Deployment()

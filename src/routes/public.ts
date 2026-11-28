@@ -11,7 +11,7 @@
  */
 
 import { Env } from "../types";
-import { createIncrementalMerkleTree, createSignedTreeHead } from "../merkle";
+import { createMerkleStore, getLatestTreeHead } from "../merkle";
 import { normalizeHeaders, validateDomainStrict } from "../utils";
 
 export async function handleGetPublicKey(env: Env, corsHeaders: Record<string, string>): Promise<Response> {
@@ -27,24 +27,24 @@ export async function handleGetPublicKey(env: Env, corsHeaders: Record<string, s
   });
 }
 
+/**
+ * The latest signed tree head: the most recent checkpoint, which is stored and
+ * anchored in Rekor. Tree heads are never signed on demand, so every signature
+ * over a tree head is on the public record.
+ *
+ * The log may have grown since; `currentTreeSize` reports the unsigned size,
+ * and the next checkpoint will cover it.
+ */
 export async function handleGetTreeHead(env: Env, corsHeaders: Record<string, string>): Promise<Response> {
-  const tree = createIncrementalMerkleTree(env);
-  const treeSize = await tree.getTreeSize();
-  const root = await tree.getRoot();
-
-  const latestCheckpoint = await env.DB.prepare(`
-    SELECT checkpoint_hash FROM transparency_checkpoints ORDER BY id DESC LIMIT 1
-  `).first<{ checkpoint_hash: string }>();
-
-  const sth = await createSignedTreeHead(
-    env, 
-    treeSize, 
-    root, 
-    latestCheckpoint?.checkpoint_hash
-  );
-
-  return new Response(JSON.stringify(sth, null, 2), {
-    headers: { ...corsHeaders, "Content-Type": "application/json" }
+  const head = await getLatestTreeHead(env);
+  if (!head) {
+    return new Response(JSON.stringify({ error: "No checkpoint has been published yet" }), {
+      status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" }
+    });
+  }
+  const currentTreeSize = await createMerkleStore(env).size();
+  return new Response(JSON.stringify({ ...head, currentTreeSize }, null, 2), {
+    headers: { ...corsHeaders, "Content-Type": "application/json", "Cache-Control": "public, max-age=60" }
   });
 }
 
