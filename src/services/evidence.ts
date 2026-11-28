@@ -12,6 +12,7 @@
 
 import { Env, VerificationResult, RDAPProof } from "../types";
 import { canonicalizeJSON } from "../utils/json";
+import { ensureSchema } from "../db/schema";
 
 // ============================================================
 // VERIFICATION EVIDENCE
@@ -117,6 +118,7 @@ export async function storeEvidence(
   caId: number,
   doc: DNSEvidence | RDAPEvidence
 ): Promise<string> {
+  await ensureSchema(env);
   const canonical = canonicalizeJSON(doc);
   const hash = await sha256Hex(canonical);
   await env.DB.prepare(`
@@ -135,6 +137,7 @@ export function withEvidence(details: string, hash: string | null): string {
 export const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]/;
 
 export async function getEvidence(env: Env, hash: string): Promise<string | null> {
+  await ensureSchema(env);
   const row = await env.DB.prepare("SELECT content FROM verification_evidence WHERE sha256 = ?")
     .bind(hash).first<{ content: string }>();
   return row?.content ?? null;

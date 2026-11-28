@@ -1,4 +1,3 @@
--- Certificate Authorities table
 CREATE TABLE IF NOT EXISTS certificate_authorities (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint_sha512 TEXT UNIQUE NOT NULL,
@@ -19,7 +18,6 @@ CREATE TABLE IF NOT EXISTS certificate_authorities (
     successful_verification_count INTEGER DEFAULT 0
 );
 
--- Verification log for audit trail
 CREATE TABLE IF NOT EXISTS verification_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ca_id INTEGER NOT NULL,
@@ -56,7 +54,6 @@ CREATE TABLE IF NOT EXISTS merkle_nodes (
   PRIMARY KEY (level, idx)
 );
 
--- Index for faster lookups
 CREATE INDEX IF NOT EXISTS idx_ca_status ON certificate_authorities(status);
 CREATE INDEX IF NOT EXISTS idx_ca_fingerprint ON certificate_authorities(fingerprint_sha512);
 CREATE INDEX IF NOT EXISTS idx_ca_last_check ON certificate_authorities(last_check_at);
@@ -66,36 +63,33 @@ CREATE INDEX IF NOT EXISTS idx_log_tree_position ON verification_log(tree_positi
 CREATE INDEX IF NOT EXISTS idx_log_leaf_hash ON verification_log(leaf_hash);
 CREATE INDEX IF NOT EXISTS idx_merkle_level ON merkle_nodes(level);
 
--- migrations/0001_unique_tree_position.sql
 CREATE UNIQUE INDEX IF NOT EXISTS idx_log_tree_position_unique ON verification_log(tree_position);
 
--- migrations/0002_trust_store_releases.sql
 CREATE TABLE IF NOT EXISTS trust_store_releases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   checkpoint_id INTEGER NOT NULL UNIQUE REFERENCES transparency_checkpoints(id),
-  manifest TEXT NOT NULL,           -- RFC 8785 canonical JSON (this is what is signed)
+  manifest TEXT NOT NULL,
   manifest_sha256 TEXT NOT NULL,
-  signature TEXT,                   -- ECDSA P-256 (IEEE P1363, base64) over manifest
+  signature TEXT,
   certificate_count INTEGER NOT NULL,
-  excluded TEXT,                    -- JSON: active CAs left out, and why
+  excluded TEXT,
   created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS trust_store_release_certificates (
   release_id INTEGER NOT NULL REFERENCES trust_store_releases(id),
   fingerprint_sha256 TEXT NOT NULL,
-  evidence TEXT NOT NULL,           -- canonical JSON evidence document, hashed in the manifest
+  evidence TEXT NOT NULL,
   PRIMARY KEY (release_id, fingerprint_sha256)
 );
 
--- migrations/0003_verification_evidence.sql
 CREATE TABLE IF NOT EXISTS verification_evidence (
-  sha256 TEXT PRIMARY KEY,          -- SHA-256 of content
+  sha256 TEXT PRIMARY KEY,
   ca_id INTEGER NOT NULL REFERENCES certificate_authorities(id),
-  kind TEXT NOT NULL,               -- 'dns' | 'whois'
+  kind TEXT NOT NULL,
   target TEXT NOT NULL,
   captured_at TEXT NOT NULL,
-  content TEXT NOT NULL             -- RFC 8785 canonical JSON evidence document
+  content TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_evidence_ca ON verification_evidence(ca_id, captured_at);
