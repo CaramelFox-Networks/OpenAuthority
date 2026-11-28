@@ -1,0 +1,93 @@
+name: Transparency monitor
+
+# Independently verifies the live log, its checkpoints and proofs, and every
+# Rekor / RFC 3161 anchor. A failing run means the log is not what it claims
+# to be, so it fails loudly (GitHub notifies the repository owner).
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Check every inclusion proof and re-verify every anchor"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "monitor/**"
+      - "docs/LOG_EPOCHS.md"
+      - ".github/workflows/monitor.yml"
+  pull_request:
+    paths:
+      - "monitor/**"
+      - "docs/LOG_EPOCHS.md"
+      - ".github/workflows/monitor.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: transparency-monitor
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r monitor/requirements.txt
+      - run: python -m unittest discover -s monitor -v
+
+  monitor:
+    needs: test
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r monitor/requirements.txt
+
+      # State from the previous run: the last verified tree head, the checkpoints
+      # seen, and anchors already verified. Lets this run detect rewrites.
+      - name: Restore monitor state
+        uses: actions/cache/restore@v4
+        with:
+          path: monitor-state.json
+          key: monitor-state-${{ github.run_id }}
+          restore-keys: monitor-state-
+
+      - name: Run monitor
+        run: |
+          set -o pipefail
+          python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
+            ${{ inputs.full && '--full' || '' }} | tee monitor-output.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f monitor-output.txt ]; then
+            { echo '```'; cat monitor-output.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Save monitor state
+        if: always() && hashFiles('monitor-state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: monitor-state.json
+          key: monitor-state-${{ github.run_id }}
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-report-${{ github.run_id }}
+          path: |
+            monitor-report.json
+            monitor-output.txt
+          if-no-files-found: ignore

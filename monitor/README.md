@@ -1,0 +1,70 @@
+# OpenAuthority transparency monitor
+
+`oa_monitor.py` checks that a running OpenAuthority log is what it claims to be. It only uses the public API,
+[Rekor](https://rekor.sigstore.dev) and Sigstore's TUF repository, and it shares no code with the service: everything
+is reimplemented from the specifications (RFC 6962 / RFC 9162, RFC 8785, Rekor `hashedrekord`, RFC 3161).
+
+**The monitor is only as independent as whoever runs it.** The scheduled workflow in this repository is a useful
+baseline, but it runs under the operator's own GitHub account. Domain owners, relying parties and anyone else who
+depends on the trust store should run their own copy and keep their own state file.
+
+## Running it
+
+```bash
+pip install -r monitor/requirements.txt          # cryptography; openssl must be on PATH for RFC 3161
+python3 monitor/oa_monitor.py --state monitor-state.json
+```
+
+| Option | |
+|---|---|
+| `--state FILE` | Remember what this run saw. Later runs then fail if the log was rewritten, shrank, or a checkpoint changed or disappeared. |
+| `--full` | Check every inclusion proof and re-verify every anchor. Without it, each run checks every entry and anchor added since the last run plus a random sample of older inclusion proofs. |
+| `--report FILE` | Write a JSON report. |
+| `--no-rekor` | Skip the Rekor, RFC 3161 and epoch checks (log checks only). |
+| `--api URL` | Monitor another instance (default `https://openauthority.dev/api`). |
+| `--epochs FILE` | Use a different `known-epochs.json`. |
+
+Exit status: `0` every check passed, `1` a check failed, `2` the data could not be fetched.
+
+A first run takes about two minutes, mostly fetching one Rekor entry per checkpoint; later runs only fetch what is new.
+
+## What a failure means
+
+| Section | Failure means |
+|---|---|
+| Log key | The service's signing key differs from the key pinned in `known-epochs.json`. |
+| Log entries / Tree head | An entry was altered, or the published tree head doesn't match the entries. |
+| Checkpoints | A signed checkpoint doesn't match the log, the chain is broken, or a signature is wrong. |
+| Stored / live consistency proofs, inclusion proofs | The service is serving proofs that don't verify or aren't the canonical RFC 6962 proofs. |
+| History since last run | **The log was rewritten**: a previously verified root no longer matches, or a checkpoint changed or vanished. |
+| Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or was anchored at a different time than it states. |
+| Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
+
+The one expected warning is that Rekor's search index omits a few entries (it is best-effort); those entries are
+fetched and verified by UUID regardless.
+
+## Epochs
+
+`known-epochs.json` pins the log key, lists every Rekor entry from retired history, and records the genesis
+checkpoint of the current log. It is explained in [`docs/LOG_EPOCHS.md`](../docs/LOG_EPOCHS.md). The tests check that
+the two files agree.
+
+## Limits
+
+- The monitor proves the log is consistent and anchored. It cannot prove that a logged DNS or RDAP check really
+  passed: a "Verified" entry is the operator's claim. Domain owners should watch for CAs that cover their names.
+- Each monitor sees only the view served to it. Comparing tree heads between independent monitors is what detects a
+  log showing different histories to different people.
+- Sigstore's TUF metadata signatures are not verified; the Rekor key is accepted if it appears in the
+  hash-pinned `trusted_root.json` and matches the key Rekor serves.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s monitor -v
+```
+
+The end-to-end tests build a synthetic OpenAuthority + Rekor + TUF deployment in memory, with real signatures, and
+check that the monitor passes it and catches edited entries, rewritten history, removed checkpoints, re-dated
+checkpoints, late anchors, forked Rekor entries, key swaps, a changed genesis and an untrusted Rekor key. RFC 3161
+verification is tested against a real DigiCert token from the live log.

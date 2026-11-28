@@ -1,0 +1,947 @@
+#!/usr/bin/env python3
+#
+# OpenAuthority
+# Copyright (C) 2026 CaramelFox Networks LLC
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""
+OpenAuthority transparency log monitor.
+
+An independent verifier for a running OpenAuthority instance. It is written
+from the specifications (RFC 6962 / RFC 9162 Merkle trees, RFC 8785 JCS,
+Rekor hashedrekord, RFC 3161) and deliberately shares no code with the
+service it checks. It only uses the public API, Rekor and Sigstore's TUF
+repository.
+
+What it checks
+--------------
+Log         every leaf hash recomputes from its entry; tree positions are
+            unique and contiguous; the tree head matches the recomputed root
+            and is signed by the pinned key.
+Checkpoints every root equals MTH of the log prefix; hashes, the chain and
+            signatures verify; stored consistency proofs verify (RFC 9162)
+            and equal RFC 6962 PROOF(m, D[n]).
+Proofs      sampled (or, with --full, all) inclusion proofs and live
+            consistency proofs verify and are canonical.
+Anchors     each checkpoint's Rekor entry commits to it, is signed with the
+            log key, carries a valid SignedEntryTimestamp and inclusion
+            proof under Rekor's TUF-pinned key, and was integrated close to
+            the checkpoint's own time; each RFC 3161 token verifies (OpenSSL)
+            and is close in time.
+Epochs      every Rekor entry under the log key belongs to a current
+            checkpoint or to a retired epoch listed in known-epochs.json;
+            the genesis checkpoint is the one recorded there.
+History     with --state, the log must extend what earlier runs saw: the old
+            root must still be the root of the same prefix, the live
+            consistency proof must verify, and no previously seen checkpoint
+            may change or disappear.
+
+Exit status: 0 if every check passed, 1 if any failed, 2 on usage or fetch
+errors.
+
+Usage
+-----
+    python3 monitor/oa_monitor.py [--state monitor-state.json] [--full]
+                                  [--report report.json]
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_EPOCHS = os.path.join(HERE, "known-epochs.json")
+DEFAULT_API = "https://openauthority.dev/api"
+REKOR = "https://rekor.sigstore.dev"
+TUF = "https://tuf-repo-cdn.sigstore.dev"
+MAX_ANCHOR_SKEW_SECONDS = 120
+STATE_VERSION = 1
+
+# ======================================================================
+# RFC 8785 JSON Canonicalization Scheme
+# ======================================================================
+
+
+def jcs(value: Any) -> str:
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("non-finite number")
+        if value.is_integer() and abs(value) < 2**53:
+            return str(int(value))
+        return repr(value)
+    if isinstance(value, str):
+        out = ['"']
+        for ch in value:
+            c = ord(ch)
+            if ch == '"':
+                out.append('\\"')
+            elif ch == "\\":
+                out.append("\\\\")
+            elif c < 0x20:
+                out.append({8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r"}.get(c, "\\u%04x" % c))
+            else:
+                out.append(ch)
+        out.append('"')
+        return "".join(out)
+    if isinstance(value, list):
+        return "[" + ",".join(jcs(v) for v in value) + "]"
+    if isinstance(value, dict):
+        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
+        return "{" + ",".join(jcs(k) + ":" + jcs(value[k]) for k in keys) + "}"
+    raise TypeError(f"cannot canonicalize {type(value).__name__}")
+
+
+# ======================================================================
+# RFC 6962 / RFC 9162 Merkle trees
+# ======================================================================
+
+
+def sha256(b: bytes) -> bytes:
+    return hashlib.sha256(b).digest()
+
+
+def leaf_hash(data: bytes) -> bytes:
+    return sha256(b"\x00" + data)
+
+
+def node_hash(left: bytes, right: bytes) -> bytes:
+    return sha256(b"\x01" + left + right)
+
+
+def _split(n: int) -> int:
+    k = 1
+    while k * 2 < n:
+        k *= 2
+    return k
+
+
+class Tree:
+    """RFC 6962 Merkle Tree Hash over a list of leaf hashes (memoised)."""
+
+    def __init__(self, leaves: list[bytes]):
+        self.leaves = leaves
+        self._memo: dict[tuple[int, int], bytes] = {}
+
+    def mth(self, start: int, n: int) -> bytes:
+        key = (start, n)
+        if key not in self._memo:
+            if n == 1:
+                self._memo[key] = self.leaves[start]
+            else:
+                k = _split(n)
+                self._memo[key] = node_hash(self.mth(start, k), self.mth(start + k, n - k))
+        return self._memo[key]
+
+    def root(self, n: int) -> bytes:
+        return self.mth(0, n)
+
+    def path(self, m: int, n: int, start: int = 0) -> list[bytes]:
+        """RFC 6962 §2.1.1 PATH(m, D[n])."""
+        if n == 1:
+            return []
+        k = _split(n)
+        if m < k:
+            return self.path(m, k, start) + [self.mth(start + k, n - k)]
+        return self.path(m - k, n - k, start + k) + [self.mth(start, k)]
+
+    def proof(self, m: int, n: int) -> list[bytes]:
+        """RFC 6962 §2.1.2 PROOF(m, D[n])."""
+        return self._subproof(m, n, 0, True)
+
+    def _subproof(self, m: int, n: int, start: int, b: bool) -> list[bytes]:
+        if m == n:
+            return [] if b else [self.mth(start, n)]
+        k = _split(n)
+        if m <= k:
+            return self._subproof(m, k, start, b) + [self.mth(start + k, n - k)]
+        return self._subproof(m - k, n - k, start + k, False) + [self.mth(start, k)]
+
+
+def verify_inclusion(index: int, size: int, leaf: bytes, path: list[bytes], root: bytes) -> bool:
+    """RFC 9162 §2.1.3.2."""
+    if index >= size:
+        return False
+    fn, sn, r = index, size - 1, leaf
+    for p in path:
+        if sn == 0:
+            return False
+        if fn & 1 or fn == sn:
+            r = node_hash(p, r)
+            if not fn & 1:
+                while not fn & 1 and fn != 0:
+                    fn >>= 1
+                    sn >>= 1
+        else:
+            r = node_hash(r, p)
+        fn >>= 1
+        sn >>= 1
+    return sn == 0 and r == root
+
+
+def verify_consistency(first: int, second: int, r1: bytes, r2: bytes, path: list[bytes]) -> bool:
+    """RFC 9162 §2.1.4.2."""
+    if first < 1 or first > second:
+        return False
+    if first == second:
+        return not path and r1 == r2
+    path = list(path)
+    if not path:
+        return False
+    if first & (first - 1) == 0:
+        path = [r1] + path
+    fn, sn = first - 1, second - 1
+    while fn & 1:
+        fn >>= 1
+        sn >>= 1
+    fr = sr = path[0]
+    for c in path[1:]:
+        if sn == 0:
+            return False
+        if fn & 1 or fn == sn:
+            fr = node_hash(c, fr)
+            sr = node_hash(c, sr)
+            while not fn & 1 and fn != 0:
+                fn >>= 1
+                sn >>= 1
+        else:
+            sr = node_hash(sr, c)
+        fn >>= 1
+        sn >>= 1
+    return sn == 0 and fr == r1 and sr == r2
+
+
+# ======================================================================
+# Crypto helpers
+# ======================================================================
+
+
+def b64d(s: str) -> bytes:
+    return base64.b64decode(s)
+
+
+def pem_to_der(pem: str) -> bytes:
+    return b64d("".join(l for l in pem.strip().splitlines() if not l.startswith("-----")))
+
+
+def load_spki(der: bytes):
+    return serialization.load_der_public_key(der)
+
+
+def ecdsa_der_ok(pub, sig: bytes, msg: bytes, prehashed: bool = False) -> bool:
+    try:
+        algo = ec.ECDSA(Prehashed(hashes.SHA256())) if prehashed else ec.ECDSA(hashes.SHA256())
+        pub.verify(sig, msg, algo)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
+def ecdsa_p1363_ok(pub, sig_b64: str, msg: bytes) -> bool:
+    try:
+        raw = b64d(sig_b64)
+    except Exception:
+        return False
+    if len(raw) != 64:
+        return False
+    der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+    return ecdsa_der_ok(pub, der, msg)
+
+
+def parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def as_obj(v: Any) -> Any:
+    return json.loads(v) if isinstance(v, str) else v
+
+
+# ======================================================================
+# Transport
+# ======================================================================
+
+
+class FetchError(Exception):
+    pass
+
+
+class HttpTransport:
+    """Small urllib wrapper with retries. Tests substitute a fake."""
+
+    def __init__(self, timeout: float = 60, retries: int = 3, delay: float = 0.0):
+        self.timeout, self.retries, self.delay = timeout, retries, delay
+
+    def _do(self, req: urllib.request.Request) -> bytes:
+        last: Exception | None = None
+        for attempt in range(self.retries):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                    data = r.read()
+                if self.delay:
+                    time.sleep(self.delay)
+                return data
+            except urllib.error.HTTPError as e:
+                if 400 <= e.code < 500 and e.code != 429:
+                    raise FetchError(f"{req.full_url}: HTTP {e.code}") from e
+                last = e
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last = e
+            time.sleep(2 ** attempt)
+        raise FetchError(f"{req.full_url}: {last}")
+
+    def get(self, url: str) -> bytes:
+        return self._do(urllib.request.Request(url, headers={"User-Agent": "openauthority-monitor/1"}))
+
+    def post_json(self, url: str, body: Any) -> bytes:
+        return self._do(urllib.request.Request(
+            url, data=json.dumps(body).encode(), method="POST",
+            headers={"User-Agent": "openauthority-monitor/1", "Content-Type": "application/json"}))
+
+
+# ======================================================================
+# Results
+# ======================================================================
+
+
+@dataclass
+class Check:
+    section: str
+    label: str
+    ok: bool
+    detail: str = ""
+    warn_only: bool = False
+
+
+@dataclass
+class Report:
+    checks: list[Check] = field(default_factory=list)
+    facts: dict[str, Any] = field(default_factory=dict)
+
+    def add(self, section: str, label: str, ok: bool, detail: str = "", warn_only: bool = False) -> bool:
+        self.checks.append(Check(section, label, bool(ok), detail, warn_only))
+        return bool(ok)
+
+    def failures(self) -> list[Check]:
+        return [c for c in self.checks if not c.ok and not c.warn_only]
+
+    def warnings(self) -> list[Check]:
+        return [c for c in self.checks if not c.ok and c.warn_only]
+
+    def text(self) -> str:
+        lines = []
+        for k, v in self.facts.items():
+            lines.append(f"{k}: {v}")
+        section = None
+        for c in self.checks:
+            if c.section != section:
+                section = c.section
+                lines.append(f"\n== {section} ==")
+            tag = "PASS" if c.ok else ("WARN" if c.warn_only else "FAIL")
+            lines.append(f"  [{tag}] {c.label}" + (f" — {c.detail}" if c.detail else ""))
+        n_fail, n_warn = len(self.failures()), len(self.warnings())
+        lines.append(f"\n{len(self.checks) - n_fail - n_warn}/{len(self.checks)} checks passed"
+                     + (f", {n_warn} warning(s)" if n_warn else "")
+                     + (f", {n_fail} FAILED" if n_fail else ""))
+        return "\n".join(lines)
+
+    def as_json(self) -> dict:
+        return {"facts": self.facts, "checks": [c.__dict__ for c in self.checks],
+                "failed": len(self.failures()), "warnings": len(self.warnings())}
+
+
+def _ids(xs: list, limit: int = 12) -> str:
+    return f"{len(xs)}: {xs[:limit]}{'…' if len(xs) > limit else ''}"
+
+
+# ======================================================================
+# Snapshot
+# ======================================================================
+
+
+@dataclass
+class Snapshot:
+    export: dict
+    tree_head: dict
+    public_key_b64: str
+    checkpoints: list[dict]
+    inclusion: dict[int, dict]
+    consistency: dict[tuple[int, int], dict]
+    taken_at: float = 0.0
+
+
+class OpenAuthorityAPI:
+    def __init__(self, base: str, http):
+        self.base, self.http = base.rstrip("/"), http
+
+    def json(self, path: str) -> Any:
+        return json.loads(self.http.get(self.base + path))
+
+    def checkpoints(self) -> list[dict]:
+        out, page = [], 1
+        while True:
+            body = self.json(f"/transparency/checkpoints?page={page}&limit=100")
+            out += body["checkpoints"]
+            if page >= body["pagination"]["totalPages"]:
+                break
+            page += 1
+        return sorted(out, key=lambda c: c["id"])
+
+    def snapshot(self, sample_ids: Callable[[list[dict]], list[int]],
+                 consistency_pairs: Callable[[int], list[tuple[int, int]]]) -> Snapshot:
+        taken_at = time.time()
+        # The log can grow while we read it; retry until the tree head is stable.
+        for _ in range(3):
+            before = self.json("/transparency/tree-head")
+            checkpoints = self.checkpoints()
+            export = self.json("/audit/export?format=json")
+            after = self.json("/transparency/tree-head")
+            if (before["treeSize"], before["rootHash"]) == (after["treeSize"], after["rootHash"]) \
+                    and export["merkle_tree"]["size"] == after["treeSize"]:
+                break
+        else:
+            raise FetchError("log kept changing while being read; try again")
+        key = self.json("/transparency/public-key")["publicKey"]
+        logs = [l for l in export["logs"] if l.get("leaf_hash")]
+        inclusion = {i: self.json(f"/transparency/proof/{i}") for i in sample_ids(logs)}
+        consistency = {}
+        for m, n in consistency_pairs(after["treeSize"]):
+            consistency[(m, n)] = self.json(f"/transparency/consistency?oldSize={m}&newSize={n}")
+        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at)
+
+
+class Sigstore:
+    def __init__(self, http, rekor: str = REKOR, tuf: str = TUF):
+        self.http, self.rekor, self.tuf = http, rekor.rstrip("/"), tuf.rstrip("/")
+
+    def trusted_root(self) -> dict:
+        ts = json.loads(self.http.get(f"{self.tuf}/timestamp.json"))
+        sv = ts["signed"]["meta"]["snapshot.json"]["version"]
+        snap = json.loads(self.http.get(f"{self.tuf}/{sv}.snapshot.json"))
+        tv = snap["signed"]["meta"]["targets.json"]["version"]
+        targets = json.loads(self.http.get(f"{self.tuf}/{tv}.targets.json"))
+        h = targets["signed"]["targets"]["trusted_root.json"]["hashes"]["sha256"]
+        raw = self.http.get(f"{self.tuf}/targets/{h}.trusted_root.json")
+        if hashlib.sha256(raw).hexdigest() != h:
+            raise FetchError("trusted_root.json does not match its TUF targets hash")
+        return json.loads(raw)
+
+    def served_key(self) -> bytes:
+        return pem_to_der(self.http.get(f"{self.rekor}/api/v1/log/publicKey").decode())
+
+    def entry(self, uuid: str) -> dict:
+        return json.loads(self.http.get(f"{self.rekor}/api/v1/log/entries/{uuid}"))
+
+    def entries_for_key(self, spki_b64: str) -> list[str]:
+        pem = "-----BEGIN PUBLIC KEY-----\n" + "\n".join(
+            spki_b64[i:i + 64] for i in range(0, len(spki_b64), 64)) + "\n-----END PUBLIC KEY-----\n"
+        body = {"publicKey": {"format": "x509", "content": base64.b64encode(pem.encode()).decode()}}
+        return json.loads(self.http.post_json(f"{self.rekor}/api/v1/index/retrieve", body))
+
+
+# ======================================================================
+# Checks
+# ======================================================================
+
+
+def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
+    S = "Log entries"
+    logs = snap.export["logs"]
+    with_leaf = [l for l in logs if l.get("leaf_hash")]
+    R.add(S, "Every entry has a leaf hash", len(with_leaf) == len(logs),
+          "" if len(with_leaf) == len(logs) else f"{len(logs) - len(with_leaf)} without")
+    positions = [l["tree_position"] for l in with_leaf]
+    dupes = sorted({p for p in positions if positions.count(p) > 1}) if len(set(positions)) != len(positions) else []
+    R.add(S, "tree_position values are unique", not dupes, _ids(dupes) if dupes else "")
+    R.add(S, "tree_position values are contiguous from 0", set(positions) == set(range(len(positions))))
+    by_pos = sorted(with_leaf, key=lambda l: l["tree_position"])
+    R.add(S, "Log order matches entry id order", all(a["id"] < b["id"] for a, b in zip(by_pos, by_pos[1:])))
+    R.add(S, "Timestamps never go backwards",
+          all(a["checked_at"] <= b["checked_at"] for a, b in zip(by_pos, by_pos[1:])))
+    bad = []
+    for l in by_pos:
+        obj = {k: l[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
+        obj["success"] = bool(l["success"])
+        if leaf_hash(jcs(obj).encode()).hex() != l["leaf_hash"]:
+            bad.append(l["id"])
+    R.add(S, "Leaf hash = SHA-256(0x00 || JCS(entry))", not bad, _ids(bad) if bad else f"{len(by_pos)} entries")
+
+    tree = Tree([bytes.fromhex(l["leaf_hash"]) for l in by_pos])
+    n = len(by_pos)
+    root = tree.root(n).hex() if n else ""
+    R.facts["tree_size"] = n
+    R.facts["root"] = root
+
+    S = "Tree head"
+    th = snap.tree_head
+    R.add(S, "Export root equals recomputed root",
+          snap.export["merkle_tree"] == {"root": root, "size": n})
+    R.add(S, "Signed tree head equals recomputed root", th["treeSize"] == n and th["rootHash"] == root)
+    msg = jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode()
+    R.add(S, "Tree head signature verifies with the pinned key",
+          bool(th.get("signature")) and ecdsa_p1363_ok(key_pub, th["signature"], msg))
+    if snap.checkpoints:
+        R.add(S, "Tree head chains to the latest checkpoint",
+              th["previousSTH"] == snap.checkpoints[-1]["checkpoint_hash"])
+    return tree, by_pos
+
+
+def checkpoint_data(c: dict) -> bytes:
+    return jcs({k: c[k] for k in ("tree_size", "root_hash", "timestamp", "previous_checkpoint_hash")}).encode()
+
+
+def check_checkpoints(snap: Snapshot, tree: Tree, key_pub, R: Report) -> None:
+    S = "Checkpoints"
+    cps, n = snap.checkpoints, len(tree.leaves)
+    R.add(S, "Checkpoints published", bool(cps), f"{len(cps)}")
+    fails: dict[str, list] = {}
+    prev = None
+    for c in cps:
+        def bad(label):
+            fails.setdefault(label, []).append(c["id"])
+        size = c["tree_size"]
+        if prev and size < prev["tree_size"]:
+            bad("tree size decreased")
+        if prev and c["timestamp"] < prev["timestamp"]:
+            bad("timestamp went backwards")
+        if not 1 <= size <= n:
+            bad("tree size outside the log")
+        elif tree.root(size).hex() != c["root_hash"]:
+            bad("root_hash != MTH of the log prefix")
+        if c["previous_checkpoint_hash"] != (prev["checkpoint_hash"] if prev else "GENESIS"):
+            bad("does not chain to the previous checkpoint")
+        if hashlib.sha256(checkpoint_data(c)).hexdigest() != c["checkpoint_hash"]:
+            bad("checkpoint_hash does not match contents")
+        sig_msg = jcs({"version": "1.0.0", "treeSize": size, "rootHash": c["root_hash"],
+                       "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"]}).encode()
+        if not c.get("signature"):
+            bad("unsigned")
+        elif not ecdsa_p1363_ok(key_pub, c["signature"], sig_msg):
+            bad("signature does not verify")
+        prev = c
+    for label, title in [
+        ("root_hash != MTH of the log prefix", "Every root equals MTH of the log prefix"),
+        ("tree size decreased", "Tree size never decreases"),
+        ("timestamp went backwards", "Timestamps never go backwards"),
+        ("tree size outside the log", "Every tree size is within the log"),
+        ("does not chain to the previous checkpoint", "Every checkpoint chains to the previous one"),
+        ("checkpoint_hash does not match contents", "Every checkpoint_hash matches its contents"),
+        ("unsigned", "Every checkpoint is signed"),
+        ("signature does not verify", "Every signature verifies with the pinned key"),
+    ]:
+        ids = fails.get(label, [])
+        R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+
+    S = "Stored consistency proofs"
+    missing, wrong, noncanon = [], [], []
+    for a, b in zip(cps, cps[1:]):
+        cp = as_obj(b.get("consistency_proof"))
+        if not cp:
+            missing.append(b["id"])
+            continue
+        inner = cp.get("proof", {})
+        path = inner.get("proof", []) if isinstance(inner, dict) else inner
+        if cp.get("from_tree_size") != a["tree_size"] or cp.get("to_tree_size") != b["tree_size"] \
+                or not verify_consistency(a["tree_size"], b["tree_size"], bytes.fromhex(a["root_hash"]),
+                                          bytes.fromhex(b["root_hash"]), [bytes.fromhex(h) for h in path]):
+            wrong.append(b["id"])
+        elif b["tree_size"] <= n and [h.hex() for h in tree.proof(a["tree_size"], b["tree_size"])] != path:
+            noncanon.append(b["id"])
+    R.add(S, "Every consecutive pair has a stored proof", not missing, _ids(missing) if missing else "")
+    R.add(S, "Every stored proof verifies (RFC 9162)", not wrong,
+          _ids(wrong) if wrong else f"{max(len(cps) - 1, 0) - len(missing)}")
+    R.add(S, "Every stored proof equals RFC 6962 PROOF(m, D[n])", not noncanon, _ids(noncanon) if noncanon else "")
+
+
+def check_proofs(snap: Snapshot, tree: Tree, by_pos: list[dict], R: Report) -> None:
+    S = "Inclusion proofs"
+    by_id = {l["id"]: l for l in by_pos}
+    n = len(tree.leaves)
+    bad: dict[str, list] = {}
+    for eid, body in snap.inclusion.items():
+        p, l = body["proof"], by_id.get(eid)
+        def fail(label):
+            bad.setdefault(label, []).append(eid)
+        if l is None or p["leafHash"] != l["leaf_hash"] or p["leafIndex"] != l["tree_position"]:
+            fail("does not describe the entry")
+            continue
+        size = p["treeSize"]
+        if not 1 <= size <= n or p["root"] != tree.root(size).hex():
+            fail("root is not MTH(treeSize)")
+            continue
+        sib = [bytes.fromhex(s["hash"]) for s in p["siblings"]]
+        h = bytes.fromhex(p["leafHash"])
+        for s in p["siblings"]:
+            h = node_hash(bytes.fromhex(s["hash"]), h) if s["position"] == "left" else node_hash(h, bytes.fromhex(s["hash"]))
+        if h.hex() != p["root"]:
+            fail("published siblings do not reach the root")
+        if not verify_inclusion(p["leafIndex"], size, bytes.fromhex(p["leafHash"]), sib, bytes.fromhex(p["root"])):
+            fail("is not a valid RFC 9162 audit path")
+        elif [x.hex() for x in tree.path(p["leafIndex"], size)] != [s["hash"] for s in p["siblings"]]:
+            fail("is not RFC 6962 PATH(m, D[n])")
+    R.add(S, "Proofs checked", bool(snap.inclusion), f"{len(snap.inclusion)} of {n} entries")
+    for label, title in [
+        ("does not describe the entry", "Each proof is for the right entry and position"),
+        ("root is not MTH(treeSize)", "Each proof's root is MTH(treeSize)"),
+        ("published siblings do not reach the root", "Published siblings reach the root"),
+        ("is not a valid RFC 9162 audit path", "Each proof is a valid RFC 9162 audit path"),
+        ("is not RFC 6962 PATH(m, D[n])", "Each proof equals RFC 6962 PATH(m, D[n])"),
+    ]:
+        ids = bad.get(label, [])
+        R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+
+    S = "Live consistency proofs"
+    wrong = []
+    for (m, nn), body in snap.consistency.items():
+        p = body["proof"]
+        path = p.get("proof", []) if isinstance(p, dict) else p
+        good = 1 <= m <= nn <= n and verify_consistency(m, nn, tree.root(m), tree.root(nn),
+                                                         [bytes.fromhex(h) for h in path])
+        if not good or (m < nn and [h.hex() for h in tree.proof(m, nn)] != path):
+            wrong.append(f"{m}->{nn}")
+    R.add(S, "Live proofs verify and equal PROOF(m, D[n])", not wrong,
+          _ids(wrong) if wrong else f"{len(snap.consistency)} pairs")
+
+
+def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs: dict, state: dict,
+                  full: bool, require_rfc3161: bool, R: Report) -> None:
+    S = "Sigstore trust"
+    tr = sig.trusted_root()
+    rekor_keys = {b64d(t["logId"]["keyId"]).hex(): load_spki(b64d(t["publicKey"]["rawBytes"]))
+                  for t in tr.get("tlogs", [])}
+    served = sig.served_key()
+    R.add(S, "Rekor's served key is in Sigstore's TUF trusted root",
+          hashlib.sha256(served).hexdigest() in rekor_keys)
+
+    cps = snap.checkpoints
+    verified = state.setdefault("verified_anchors", {})
+    S = "Rekor anchors"
+    fails: dict[str, list] = {}
+    skews: list[float] = []
+    checked = 0
+    for c in cps:
+        def bad(label, extra=None):
+            fails.setdefault(label, []).append(c["id"] if extra is None else f"{c['id']} ({extra})")
+        uuid = c.get("rekor_entry_uuid")
+        if not uuid:
+            bad("no Rekor entry recorded")
+            continue
+        if not full and verified.get(str(c["id"])) == [c["checkpoint_hash"], uuid]:
+            continue
+        checked += 1
+        try:
+            resp = sig.entry(uuid)
+        except FetchError:
+            bad("Rekor entry not retrievable")
+            continue
+        if list(resp) != [uuid]:
+            bad("Rekor returned a different entry")
+            continue
+        e = resp[uuid]
+        raw = b64d(e["body"])
+        body = json.loads(raw)
+        lh = leaf_hash(raw)
+        ok = True
+        if e["logIndex"] != c.get("rekor_log_index"):
+            bad("logIndex differs from the checkpoint's"); ok = False
+        if uuid[16:] != lh.hex():
+            bad("UUID is not the entry's leaf hash"); ok = False
+        spec = body.get("spec", {})
+        if body.get("kind") != "hashedrekord" or \
+                spec.get("data", {}).get("hash") != {"algorithm": "sha256", "value": c["checkpoint_hash"]}:
+            bad("entry does not commit to the checkpoint hash"); ok = False
+        try:
+            entry_key = pem_to_der(b64d(spec["signature"]["publicKey"]["content"]).decode())
+        except Exception:
+            entry_key = b""
+        if entry_key != key_der:
+            bad("entry is not under the pinned log key"); ok = False
+        elif not ecdsa_der_ok(key_pub, b64d(spec["signature"]["content"]), checkpoint_data(c)):
+            bad("entry signature does not verify over the checkpoint"); ok = False
+        rk = rekor_keys.get(e["logID"])
+        if rk is None:
+            bad("entry's Rekor log is not in the trusted root"); ok = False
+        else:
+            set_msg = jcs({"body": e["body"], "integratedTime": e["integratedTime"],
+                           "logID": e["logID"], "logIndex": e["logIndex"]}).encode()
+            if not ecdsa_der_ok(rk, b64d(e["verification"]["signedEntryTimestamp"]), set_msg):
+                bad("SignedEntryTimestamp does not verify"); ok = False
+            ip = e["verification"]["inclusionProof"]
+            if not verify_inclusion(ip["logIndex"], ip["treeSize"], lh, [bytes.fromhex(h) for h in ip["hashes"]],
+                                    bytes.fromhex(ip["rootHash"])):
+                bad("Rekor inclusion proof does not verify"); ok = False
+            head, _, sigs = ip["checkpoint"].partition("\n\n")
+            lines = head.split("\n")
+            note_ok = len(lines) >= 3 and lines[1] == str(ip["treeSize"]) and \
+                b64d(lines[2]) == bytes.fromhex(ip["rootHash"])
+            note_sig = any(
+                ecdsa_der_ok(rk, b64d(m.group(1))[4:], (head + "\n").encode())
+                for m in (re.match(r"^— \S+ (\S+)$", s) for s in sigs.strip().split("\n")) if m)
+            if not note_ok or not note_sig:
+                bad("Rekor tree head does not match or verify"); ok = False
+        skew = (datetime.fromtimestamp(e["integratedTime"], tz=timezone.utc) - parse_iso(c["timestamp"])).total_seconds()
+        skews.append(skew)
+        if not -5 <= skew <= MAX_ANCHOR_SKEW_SECONDS:
+            bad(f"integrated more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time", f"{skew:+.0f}s"); ok = False
+
+        rfc_ok = True
+        tokens = [a for a in as_obj(c.get("external_anchors")) or [] if a.get("type") == "rfc3161"]
+        if not tokens:
+            if require_rfc3161:
+                bad("no RFC 3161 token"); rfc_ok = False
+        else:
+            rfc_ok = _check_rfc3161(c, tokens[0]["proof"], bad)
+        if ok and rfc_ok:
+            verified[str(c["id"])] = [c["checkpoint_hash"], uuid]
+
+    R.add(S, "Anchors checked this run", True,
+          f"{checked} new or re-checked, {len(cps) - checked} already verified" if not full else f"{checked} (full)")
+    for label, title in [
+        ("no Rekor entry recorded", "Every checkpoint records a Rekor entry"),
+        ("Rekor entry not retrievable", "Every entry can be fetched from Rekor"),
+        ("Rekor returned a different entry", "Rekor returns the recorded entry"),
+        ("logIndex differs from the checkpoint's", "Rekor logIndex matches the checkpoint"),
+        ("UUID is not the entry's leaf hash", "Entry UUID is its RFC 6962 leaf hash"),
+        ("entry does not commit to the checkpoint hash", "Entry commits to the checkpoint hash"),
+        ("entry is not under the pinned log key", "Entry carries the pinned log key"),
+        ("entry signature does not verify over the checkpoint", "Entry signature verifies over the checkpoint"),
+        ("entry's Rekor log is not in the trusted root", "Entry's Rekor log is in the TUF trusted root"),
+        ("SignedEntryTimestamp does not verify", "Rekor SignedEntryTimestamp verifies"),
+        ("Rekor inclusion proof does not verify", "Rekor inclusion proof verifies"),
+        ("Rekor tree head does not match or verify", "Rekor tree head matches and verifies"),
+        (f"integrated more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time",
+         f"Rekor integrated each checkpoint within {MAX_ANCHOR_SKEW_SECONDS}s of its timestamp"),
+    ]:
+        ids = fails.pop(label, [])
+        R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+    S = "RFC 3161 timestamps"
+    for label, ids in sorted(fails.items()):
+        R.add(S, "RFC 3161 token check", False, f"{label}: {_ids(ids)}")
+    if not any(c.section == S for c in R.checks):
+        R.add(S, f"Every token verifies (OpenSSL) and is within {MAX_ANCHOR_SKEW_SECONDS}s of its checkpoint", True)
+    if skews:
+        s = sorted(skews)
+        R.facts["rekor_skew"] = f"median {s[len(s) // 2]:+.1f}s, max {s[-1]:+.1f}s"
+
+    # ---- Every Rekor entry under the log key is accounted for ----
+    S = "Epochs"
+    current = epochs["epochs"][-1]
+    genesis = current.get("genesis", {})
+    R.add(S, "First checkpoint is the recorded genesis",
+          bool(cps) and cps[0]["id"] == genesis.get("checkpoint_id")
+          and cps[0]["checkpoint_hash"] == genesis.get("checkpoint_hash"),
+          "" if cps and cps[0]["checkpoint_hash"] == genesis.get("checkpoint_hash") else
+          "the log's first checkpoint changed: an undeclared reset or rewrite")
+    retired = {e["uuid"][-64:] for ep in epochs["epochs"] if ep.get("status") == "retired"
+               for e in ep.get("rekor_entries", [])}
+    current_ids = {c["rekor_entry_uuid"][-64:] for c in cps if c.get("rekor_entry_uuid")}
+    try:
+        indexed = {u[-64:] for u in sig.entries_for_key(snap.public_key_b64)}
+    except FetchError as e:
+        R.add(S, "Rekor index search", False, str(e), warn_only=True)
+        return
+    candidates = sorted(indexed - current_ids - retired)
+    # A checkpoint created after our snapshot can already be in Rekor. Entries
+    # integrated after the snapshot started are reported as warnings and
+    # checked properly on the next run; anything older is unexplained.
+    unexplained, newer = [], []
+    full_uuid = {u[-64:]: u for u in sig.entries_for_key(snap.public_key_b64)} if candidates else {}
+    for leaf in candidates:
+        try:
+            e = next(iter(sig.entry(full_uuid[leaf]).values()))
+            (newer if e["integratedTime"] >= snap.taken_at - 5 else unexplained).append(full_uuid[leaf])
+        except (FetchError, KeyError, StopIteration):
+            unexplained.append(leaf)
+    R.add(S, "Every Rekor entry under the log key is a checkpoint or a declared retired entry",
+          not unexplained, f"{len(indexed)} indexed: {len(current_ids & indexed)} current, {len(retired & indexed)} retired"
+          if not unexplained else f"{len(unexplained)} unexplained (signed with the log key but in no checkpoint "
+                                   f"and no declared epoch): {unexplained[:5]}")
+    if newer:
+        R.add(S, "Entries newer than this snapshot", False,
+              f"{len(newer)} created after the snapshot; checked on the next run", warn_only=True)
+    not_indexed = sorted(current_ids - indexed)
+    R.add(S, "Every checkpoint's entry appears in Rekor's search index", not not_indexed,
+          f"{len(not_indexed)} missing (Rekor's index is best-effort; entries are verified by UUID above)",
+          warn_only=True)
+
+
+def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
+    if not shutil.which("openssl"):
+        bad("RFC 3161 token not checked (openssl not installed)")
+        return False
+    ca = next((p for p in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+                           "/etc/ssl/cert.pem") if os.path.exists(p)), None)
+    with tempfile.NamedTemporaryFile(suffix=".tsr", delete=False) as fh:
+        fh.write(b64d(token_b64))
+        path = fh.name
+    try:
+        args = ["openssl", "ts", "-verify", "-in", path, "-digest", c["checkpoint_hash"]]
+        if ca:
+            args += ["-CAfile", ca]
+        v = subprocess.run(args, capture_output=True, text=True)
+        if "Verification: OK" not in v.stdout:
+            bad("RFC 3161 token does not verify")
+            return False
+        t = subprocess.run(["openssl", "ts", "-reply", "-in", path, "-text"], capture_output=True, text=True)
+        m = re.search(r"Time stamp: (.+)", t.stdout)
+        if "Status: Granted" not in t.stdout or not m:
+            bad("RFC 3161 status is not granted")
+            return False
+        gen = datetime.strptime(m.group(1).strip().replace(" GMT", ""), "%b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
+        skew = (gen - parse_iso(c["timestamp"])).total_seconds()
+        if not -5 <= skew <= MAX_ANCHOR_SKEW_SECONDS:
+            bad(f"RFC 3161 time more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time", f"{skew:+.0f}s")
+            return False
+        return True
+    finally:
+        os.unlink(path)
+
+
+def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
+    """Compare against what earlier runs saw."""
+    S = "History since last run"
+    last = state.get("last_tree_head")
+    if not last:
+        R.add(S, "No previous run to compare with", True, "this run's view is saved as the baseline")
+        return
+    n = len(tree.leaves)
+    m, old_root = last["treeSize"], last["rootHash"]
+    R.facts["previous_tree_size"] = m
+    R.add(S, "Log did not shrink", n >= m, f"{m} -> {n}")
+    if n >= m and m >= 1:
+        R.add(S, "Previously seen root is still the root of that prefix", tree.root(m).hex() == old_root,
+              "" if tree.root(m).hex() == old_root else "history was rewritten")
+        if (m, n) in snap.consistency and m < n:
+            body = snap.consistency[(m, n)]
+            p = body["proof"]
+            path = p.get("proof", []) if isinstance(p, dict) else p
+            R.add(S, f"Live consistency proof {m} -> {n} verifies against the saved root",
+                  verify_consistency(m, n, bytes.fromhex(old_root), tree.root(n), [bytes.fromhex(h) for h in path]))
+    seen = state.get("seen_checkpoints", {})
+    current = {str(c["id"]): c["checkpoint_hash"] for c in snap.checkpoints}
+    changed = sorted(int(i) for i, h in seen.items() if i in current and current[i] != h)
+    removed = sorted(int(i) for i in seen if i not in current)
+    R.add(S, "No previously seen checkpoint changed", not changed, _ids(changed) if changed else "")
+    R.add(S, "No previously seen checkpoint disappeared", not removed, _ids(removed) if removed else "")
+
+
+# ======================================================================
+# Orchestration
+# ======================================================================
+
+
+def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dict, *, full: bool = False,
+        sample: int = 25, rekor: bool = True, require_rfc3161: bool = True, seed: Optional[int] = None) -> Report:
+    R = Report()
+    rng = random.Random(seed)
+    last_size = (state.get("last_tree_head") or {}).get("treeSize", 0)
+
+    def sample_ids(logs: list[dict]) -> list[int]:
+        """Every entry added since the last run, plus a random sample of older ones."""
+        if full:
+            return [l["id"] for l in logs]
+        new = [l["id"] for l in logs if l["tree_position"] >= last_size]
+        old = [l["id"] for l in logs if l["tree_position"] < last_size]
+        if not last_size:
+            new, old = [], [l["id"] for l in logs]
+        return sorted(set(new) | set(rng.sample(old, min(sample, len(old)))))
+
+    def pairs(n: int) -> list[tuple[int, int]]:
+        ps = {(m, n) for m in [2 ** i for i in range(0, 40) if 2 ** i < n]}
+        if last_size and last_size <= n:
+            ps.add((last_size, n))
+        while len(ps) < (40 if full else 12) and n > 2:
+            a, b = sorted(rng.sample(range(1, n + 1), 2))
+            ps.add((a, b))
+        return sorted(ps)
+
+    snap = api.snapshot(sample_ids, pairs)
+
+    S = "Log key"
+    pinned = epochs["log_public_key"]
+    R.add(S, "Published key equals the pinned key in known-epochs.json", snap.public_key_b64 == pinned,
+          "" if snap.public_key_b64 == pinned else "the log's signing key changed")
+    key_der = b64d(pinned)
+    key_pub = load_spki(key_der)
+
+    tree, by_pos = check_log(snap, key_pub, R)
+    check_checkpoints(snap, tree, key_pub, R)
+    check_proofs(snap, tree, by_pos, R)
+    check_history(snap, tree, state, R)
+    if rekor and sig is not None:
+        check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)
+
+    # Only advance the baseline if everything that must hold did hold.
+    if not R.failures():
+        state["version"] = STATE_VERSION
+        state["last_tree_head"] = {k: snap.tree_head[k] for k in ("treeSize", "rootHash", "timestamp", "signature")}
+        state["seen_checkpoints"] = {str(c["id"]): c["checkpoint_hash"] for c in snap.checkpoints}
+        state["last_run"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return R
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--api", default=DEFAULT_API, help="OpenAuthority API base URL")
+    ap.add_argument("--epochs", default=DEFAULT_EPOCHS, help="known-epochs.json")
+    ap.add_argument("--state", help="state file; enables history checks between runs")
+    ap.add_argument("--full", action="store_true", help="check every inclusion proof and re-verify every anchor")
+    ap.add_argument("--sample", type=int, default=25, help="random inclusion proofs per run (default 25)")
+    ap.add_argument("--no-rekor", action="store_true", help="skip Rekor / RFC 3161 / epoch checks")
+    ap.add_argument("--report", help="write a JSON report here")
+    args = ap.parse_args(argv)
+
+    epochs = json.load(open(args.epochs))
+    state = {}
+    if args.state and os.path.exists(args.state):
+        state = json.load(open(args.state))
+    http = HttpTransport()
+    try:
+        R = run(OpenAuthorityAPI(args.api, http), Sigstore(http), epochs, state,
+                full=args.full, sample=args.sample, rekor=not args.no_rekor)
+    except FetchError as e:
+        print(f"fetch error: {e}", file=sys.stderr)
+        return 2
+    print(R.text())
+    if args.report:
+        json.dump(R.as_json(), open(args.report, "w"), indent=2)
+    if args.state:
+        tmp = args.state + ".tmp"
+        json.dump(state, open(tmp, "w"), indent=2)
+        os.replace(tmp, args.state)
+    return 1 if R.failures() else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

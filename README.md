@@ -77,6 +77,17 @@ Do not rely on it for production-critical trust decisions without independent ev
 
 ---
 
+## Independent Monitoring
+
+The transparency log can be checked by anyone. [`monitor/`](monitor/README.md) contains a standalone verifier that
+re-derives every leaf, root, checkpoint and proof from the public API, verifies every Rekor and RFC 3161 anchor, and
+detects rewritten history between runs. It runs on a schedule in this repository, but its value comes from people
+other than the operator running it.
+
+The log was reset once, before the current history began; see [`docs/LOG_EPOCHS.md`](docs/LOG_EPOCHS.md).
+
+---
+
 ## Deployment
 
 OpenAuthority currently targets:
