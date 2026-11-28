@@ -4,7 +4,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 const require = createRequire(new URL("../package.json", import.meta.url));
-const { Miniflare } = require("miniflare");
+const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { ProxyAgent, fetch: ufetch } = require("undici");
 
 export const ALLOWED_OUTBOUND = new Set(["cloudflare-dns.com", "dns.google"]);
@@ -17,7 +17,7 @@ const ca = process.env.NODE_EXTRA_CA_CERTS ? readFileSync(process.env.NODE_EXTRA
 const agent = proxy ? new ProxyAgent({ uri: proxy, requestTls: ca ? { ca } : undefined }) : undefined;
 
 export async function startWorker({ bindings, persistTo, port = 0 }) {
-  const mf = new Miniflare({
+  const options = {
     modules: true,
     scriptPath: new URL("./.build/index.js", import.meta.url).pathname,
     compatibilityDate: "2026-05-14",
@@ -40,7 +40,9 @@ export async function startWorker({ bindings, persistTo, port = 0 }) {
       });
       return new Response(await r.arrayBuffer(), { status: r.status, headers: r.headers });
     }
-  });
+  };
+  // Miniflare 5 changed its options format and ships a converter for the v4 one.
+  const mf = new Miniflare(convertV4MiniflareOptions ? convertV4MiniflareOptions(options) : options);
   const url = await mf.ready;
   return { mf, url: url.toString().replace(/\/$/, "") };
 }
