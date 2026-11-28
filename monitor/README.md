@@ -66,9 +66,15 @@ the two files agree.
 
 ```bash
 python3 -m unittest discover -s monitor -v
+
+# with coverage, as CI runs it (every line and branch must be covered)
+pip install -r monitor/requirements-dev.txt
+python3 -m coverage run --branch --include=monitor/oa_monitor.py -m unittest discover -s monitor
+python3 -m coverage report -m --fail-under=100
 ```
 
 The end-to-end tests build a synthetic OpenAuthority + Rekor + TUF deployment in memory, with real signatures, and
 check that the monitor passes it and catches edited entries, rewritten history, removed checkpoints, re-dated
-checkpoints, late anchors, forked Rekor entries, key swaps, a changed genesis and an untrusted Rekor key. RFC 3161
-verification is tested against a real DigiCert token from the live log.
+checkpoints, late anchors, forked Rekor entries, key swaps, a changed genesis and an untrusted Rekor key.
+`test_oa_monitor_paths.py` makes every other check fail by the change it exists to catch, and covers the HTTP
+transport and the command line. RFC 3161 verification is tested against a real DigiCert token from the live log.

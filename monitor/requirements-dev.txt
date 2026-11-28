@@ -1,0 +1,3 @@
+# Test-only: coverage measurement for CI (the monitor itself needs only requirements.txt).
+-r requirements.txt
+coverage==7.17.5
