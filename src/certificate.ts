@@ -405,10 +405,3 @@ export async function parseCertificate(certData: string | Uint8Array<ArrayBuffer
     isCA: true
   };
 }
-
-/**
- * Convert certificate to PEM format for export
- */
-export function toPEM(cert: any): string {
-  return cert.pem_data;
-}

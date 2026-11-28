@@ -12,7 +12,7 @@
 
 import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
-import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL } from "../utils";
+import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL, errorMessage } from "../utils";
 import { parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
@@ -75,7 +75,7 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     parsed = await parseCertificate(certData);
   } catch (e: unknown) {
     return new Response(
-      JSON.stringify({ error: `Certificate parsing failed: ${e instanceof Error ? e.message : String(e)}` }),
+      JSON.stringify({ error: `Certificate parsing failed: ${errorMessage(e)}` }),
       { status: 400, headers: responseHeaders }
     );
   }

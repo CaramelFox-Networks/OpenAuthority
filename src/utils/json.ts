@@ -96,6 +96,12 @@ export function canonicalizeString(str: string): string {
       if (nextCode < 0xDC00 || nextCode > 0xDFFF) {
         throw new Error('Invalid Unicode: high surrogate not followed by low surrogate');
       }
+      // A valid pair (a character outside the BMP) is output as-is, both
+      // units together; RFC 8785 §3.2.2.2 only escapes control characters,
+      // '"' and '\\'.
+      result += str[i] + str[i + 1];
+      i++;
+      continue;
     } else if (code >= 0xDC00 && code <= 0xDFFF) {
       throw new Error('Invalid Unicode: lone low surrogate');
     }

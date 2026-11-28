@@ -79,15 +79,8 @@ export function p1363ToDer(signature: Uint8Array): Uint8Array {
   const rDer = new Uint8Array([0x02, rTrimmed.length, ...rTrimmed]);
   const sDer = new Uint8Array([0x02, sTrimmed.length, ...sTrimmed]);
 
-  const sequenceLength = rDer.length + sDer.length;
-
-  // Handle length encoding (short form for < 128 bytes)
-  if (sequenceLength < 128) {
-    return new Uint8Array([0x30, sequenceLength, ...rDer, ...sDer]);
-  } else {
-    // Long form length encoding (unlikely for P-256 but handle it)
-    return new Uint8Array([0x30, 0x81, sequenceLength, ...rDer, ...sDer]);
-  }
+  // r and s are at most 33 bytes each, so the length always fits the short form.
+  return new Uint8Array([0x30, rDer.length + sDer.length, ...rDer, ...sDer]);
 }
 
 /**

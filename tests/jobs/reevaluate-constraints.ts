@@ -385,3 +385,63 @@ describe("reinstating policy-revoked CAs", () => {
     expect(await verifyCertificateEligibility(env, ca())).toEqual({ eligible: true });
   }, 30000);
 });
+
+describe("stored data and concurrent runs", () => {
+  it("returns a CA to probation when its stored constraint lists can't be read", async () => {
+    const pem = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
+    const id = await insertCA(db, pem);
+    db.raw.prepare("UPDATE certificate_authorities SET name_constraints_dns = 'not json', name_constraints_ip = '[1]' WHERE id = ?").run(id);
+    const result = await reevaluateStoredConstraints(env);
+    expect(result.reprobated).toEqual([{ id, before: { dns: [], ip: [] }, after: { dns: ["example.com"], ip: [] } }]);
+    expect(JSON.parse(getCA(db, id).name_constraints_dns)).toEqual(["example.com"]);
+  });
+
+  /** A database where every status UPDATE reports `changes` (as if another run got there first when 0). */
+  function withUpdateResult(meta: { changes: number } | undefined) {
+    const real = env.DB;
+    return {
+      ...env,
+      DB: {
+        ...real,
+        prepare(sql: string) {
+          const stmt = real.prepare(sql);
+          if (!/^\s*UPDATE certificate_authorities/.test(sql)) return stmt;
+          const wrap = (s: any): any => ({ ...s, bind: (...p: unknown[]) => wrap(s.bind(...p)),
+            run: async () => { await s.run(); return { success: true, meta }; } });
+          return wrap(stmt);
+        }
+      }
+    };
+  }
+
+  it("does not log a change another run already made", async () => {
+    const revokeId = await insertCA(db, await nonCompliant());
+    const pem = await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], []);
+    const fixId = await insertCA(db, pem, { storedIP: [] });
+    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
+    expect(result.revoked.map(r => r.id)).toEqual([revokeId]);
+    expect(result.reprobated.map(r => r.id)).toEqual([fixId]);
+    expect(auditTypes(db, revokeId)).toEqual([]);
+    expect(auditTypes(db, fixId)).toEqual([]);
+  });
+
+  it("logs changes when the database doesn't report a row count", async () => {
+    const id = await insertCA(db, await nonCompliant());
+    const fixId = await insertCA(db, await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [], { serialNumber: "02" }), { storedIP: [] });
+    const backId = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "03" }), { status: "revoked" });
+    await policyRevoked(backId);
+    await reevaluateStoredConstraints(withUpdateResult(undefined));
+    expect(auditTypes(db, id)).toEqual(["certificate_revoked"]);
+    expect(auditTypes(db, fixId)).toEqual(["constraints_reevaluated"]);
+    expect(auditTypes(db, backId).at(-1)).toBe("certificate_reinstated");
+  });
+
+  it("does not log a reinstatement another run already made", async () => {
+    const pem = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
+    const id = await insertCA(db, pem, { status: "revoked" });
+    await policyRevoked(id);
+    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
+    expect(result.reinstated.map(r => r.id)).toEqual([id]);
+    expect(auditTypes(db, id)).toEqual(["certificate_added", "certificate_promoted", "certificate_revoked"]);
+  });
+});

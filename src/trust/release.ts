@@ -16,6 +16,7 @@ import { TransparencyCheckpoint } from "../merkle/types";
 import { createMerkleStore } from "../merkle/store";
 import { computeLeafHash, computeNodeHash } from "../merkle/tree";
 import { canonicalizeJSON } from "../utils/json";
+import { errorMessage } from "../utils/errors";
 import { pemToDer } from "../certificates/parsing";
 import {
   DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility
@@ -391,9 +392,8 @@ export async function getOrPublishLatestRelease(env: Env): Promise<Release | nul
     if (after.kind === "complete") return after.release;
     throw new Error(after.kind === "incomplete" ? `latest release is incomplete: ${after.reason}` : "no release after publishing");
   } catch (e) {
-    if (e instanceof ReleaseUnavailableError) throw e;
     console.error("Trust store release unavailable:", e);
-    throw new ReleaseUnavailableError(e instanceof Error ? e.message : String(e));
+    throw new ReleaseUnavailableError(errorMessage(e));
   }
 }
 
