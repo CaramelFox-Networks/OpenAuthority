@@ -88,11 +88,6 @@ describe("handleGetInclusionProof", () => {
 });
 
 import {
-  handleGetConsistencyProof
-} from "../../src/routes/transparency";
-
-
-import {
   handleVerifyRekor
 } from "../../src/routes/transparency";
 

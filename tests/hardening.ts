@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "./helpers/d1";
-import { insertCA, signingKeys } from "./helpers/log";
+import { insertCA } from "./helpers/log";
 import { makeCA } from "./helpers/certs";
 import { pagination, paginationFromURL } from "../src/utils/pagination";
 import { csvField } from "../src/routes/audit";
