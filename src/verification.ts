@@ -11,6 +11,7 @@
  */
 
 import { VerificationResult, ResolverResult, RDAPProof } from "./types";
+import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
 
 // Multi-resolver DNS validators
 const DNS_RESOLVERS = [
@@ -366,7 +367,10 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
         responseTime: result.responseTime
       });
 
-      for (const record of result.records) {
+      // Each resolver gets at most one vote per distinct record. Without this,
+      // a single resolver returning the same TXT record twice would satisfy
+      // MIN_RESOLVER_AGREEMENT on its own.
+      for (const record of new Set(result.records)) {
         allRecords.set(record, (allRecords.get(record) || 0) + 1);
       }
     } catch (e) {
@@ -473,20 +477,29 @@ async function computeHash(text: string): Promise<string> {
     .join('');
 }
 
-async function queryRDAPWithProof(ip: string): Promise<RDAPProof> {
+const RDAP_FETCH_TIMEOUT_MS = 10000;
+
+async function queryRDAPWithProof(range: IPRange): Promise<RDAPProof> {
+  // RFC 9082 §3.1.1: query by CIDR so the registry returns the most specific
+  // network that contains the ENTIRE constrained range, not just its first
+  // address.
+  const query = range.cidr;
   const rdapEndpoints = [
-    { name: "ARIN", url: `https://rdap.arin.net/registry/ip/${ip}` },
-    { name: "RIPE", url: `https://rdap.db.ripe.net/ip/${ip}` },
-    { name: "APNIC", url: `https://rdap.apnic.net/ip/${ip}` },
-    { name: "LACNIC", url: `https://rdap.lacnic.net/rdap/ip/${ip}` },
-    { name: "AFRINIC", url: `https://rdap.afrinic.net/rdap/ip/${ip}` }
+    { name: "ARIN", url: `https://rdap.arin.net/registry/ip/${query}` },
+    { name: "RIPE", url: `https://rdap.db.ripe.net/ip/${query}` },
+    { name: "APNIC", url: `https://rdap.apnic.net/ip/${query}` },
+    { name: "LACNIC", url: `https://rdap.lacnic.net/rdap/ip/${query}` },
+    { name: "AFRINIC", url: `https://rdap.afrinic.net/rdap/ip/${query}` }
   ];
 
   for (const endpoint of rdapEndpoints) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), RDAP_FETCH_TIMEOUT_MS);
     try {
       const queryTimestamp = new Date().toISOString();
       const response = await fetch(endpoint.url, {
-        headers: { "Accept": "application/rdap+json" }
+        headers: { "Accept": "application/rdap+json" },
+        signal: controller.signal
       });
 
       if (response.ok) {
@@ -495,7 +508,7 @@ async function queryRDAPWithProof(ip: string): Promise<RDAPProof> {
         const responseHash = await computeHash(responseText);
 
         return {
-          ip,
+          ip: range.cidr,
           rdapServer: endpoint.name,
           queryTimestamp,
           responseHash,
@@ -505,87 +518,112 @@ async function queryRDAPWithProof(ip: string): Promise<RDAPProof> {
       }
     } catch {
       continue;
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  throw new Error("Could not query RDAP for IP address from any RIR");
+  throw new Error("Could not query RDAP for IP range from any RIR");
 }
 
+/**
+ * Verify control of an IP range via its RDAP registration.
+ *
+ * Passes only if:
+ *   1. the RDAP response is an "ip network" object of the same IP version,
+ *   2. that network's [startAddress, endAddress] covers the WHOLE
+ *      constrained range (a /24 holder must not be able to vouch for a /8), and
+ *   3. the expected hash appears in that network object's OWN remarks.
+ *
+ * Server-wide `notices` and nested entities are deliberately not searched:
+ * notices are registry boilerplate, and entity remarks/vCards can belong to
+ * contacts shared across many networks.
+ */
 export async function verifyWHOIS(
-  ip: string, 
+  ipRange: string,
   expectedHash: string
 ): Promise<VerificationResult & { rdapProof?: RDAPProof }> {
+  let range: IPRange;
   try {
-    const proof = await queryRDAPWithProof(ip);
-    const rdapData = proof.fullResponse;
-    const hashLower = expectedHash.toLowerCase();
-
-    if (rdapData.remarks) {
-      for (const remark of rdapData.remarks) {
-        if (remark.description) {
-          for (const desc of remark.description) {
-            const descLower = desc.toLowerCase();
-            if (descLower.includes(hashLower) || 
-                descLower.includes(`openauthority-ca-sha512=${hashLower}`)) {
-              proof.matchLocation = 'remarks';
-              proof.matchedText = desc;
-              return {
-                success: true,
-                ip,
-                expectedHash,
-                foundHash: expectedHash,
-                rdapProof: proof
-              };
-            }
-          }
-        }
-      }
-    }
-
-    if (rdapData.notices) {
-      for (const notice of rdapData.notices) {
-        if (notice.description) {
-          for (const desc of notice.description) {
-            const descLower = desc.toLowerCase();
-            if (descLower.includes(hashLower)) {
-              proof.matchLocation = 'notices';
-              proof.matchedText = desc;
-              return {
-                success: true,
-                ip,
-                expectedHash,
-                foundHash: expectedHash,
-                rdapProof: proof
-              };
-            }
-          }
-        }
-      }
-    }
-
-    const searchText = JSON.stringify(rdapData).toLowerCase();
-    if (searchText.includes(hashLower)) {
-      proof.matchLocation = 'description';
-      return {
-        success: true,
-        ip,
-        expectedHash,
-        foundHash: expectedHash,
-        rdapProof: proof
-      };
-    }
-
-    return {
-      success: false,
-      ip,
-      expectedHash,
-      error: `CA hash not found in RDAP record. Searched: remarks, notices, full response. RDAP server: ${proof.rdapServer}`,
-      rdapProof: proof
-    };
+    // A bare address (legacy callers) is treated as a single-host range.
+    range = parseCIDR(ipRange.includes('/') ? ipRange : `${ipRange}/${ipRange.includes(':') ? 128 : 32}`);
   } catch (e) {
     return {
       success: false,
-      ip,
+      ip: ipRange,
+      expectedHash,
+      error: `Invalid IP range: ${e instanceof Error ? e.message : String(e)}`
+    };
+  }
+
+  try {
+    const proof = await queryRDAPWithProof(range);
+    const rdapData = proof.fullResponse;
+    const hashLower = expectedHash.toLowerCase();
+    const fail = (error: string) => ({
+      success: false,
+      ip: range.cidr,
+      expectedHash,
+      error,
+      rdapProof: proof
+    });
+
+    if (!rdapData || typeof rdapData !== 'object' || rdapData.objectClassName !== 'ip network') {
+      return fail(`RDAP response from ${proof.rdapServer} is not an "ip network" object`);
+    }
+
+    let network: { version: 4 | 6; start: bigint; end: bigint };
+    try {
+      const start = parseIP(String(rdapData.startAddress));
+      const end = parseIP(String(rdapData.endAddress));
+      if (start.version !== end.version || start.value > end.value) {
+        throw new Error('inconsistent startAddress/endAddress');
+      }
+      network = { version: start.version, start: start.value, end: end.value };
+    } catch (e) {
+      return fail(`RDAP network from ${proof.rdapServer} has no valid address range: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    proof.networkStartAddress = formatIP(network.version, network.start);
+    proof.networkEndAddress = formatIP(network.version, network.end);
+    proof.networkHandle = typeof rdapData.handle === 'string' ? rdapData.handle : undefined;
+
+    if (!rangeCovers(network, range)) {
+      return fail(
+        `RDAP network ${proof.networkHandle ?? ''} (${proof.networkStartAddress} - ${proof.networkEndAddress}) ` +
+        `does not cover the entire constrained range ${range.cidr}. ` +
+        `The hash must be published on a registration covering the whole range.`
+      );
+    }
+
+    if (Array.isArray(rdapData.remarks)) {
+      for (const remark of rdapData.remarks) {
+        if (!Array.isArray(remark?.description)) continue;
+        for (const desc of remark.description) {
+          if (typeof desc !== 'string') continue;
+          if (desc.toLowerCase().includes(hashLower)) {
+            proof.matchLocation = 'remarks';
+            proof.matchedText = desc;
+            return {
+              success: true,
+              ip: range.cidr,
+              expectedHash,
+              foundHash: expectedHash,
+              rdapProof: proof
+            };
+          }
+        }
+      }
+    }
+
+    return fail(
+      `CA hash not found in the remarks of RDAP network ${proof.networkHandle ?? range.cidr}. ` +
+      `RDAP server: ${proof.rdapServer}`
+    );
+  } catch (e) {
+    return {
+      success: false,
+      ip: range.cidr,
       expectedHash,
       error: `RDAP query failed: ${e instanceof Error ? e.message : String(e)}`
     };

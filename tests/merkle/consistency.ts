@@ -4,6 +4,11 @@ import {
   hashFullSubtree
 } from "../../src/merkle/consistency";
 import { computeLeafHash } from "../../src/merkle/tree";
+import { createHash } from "crypto";
+
+// Fixture leaf hashes must be valid 32-byte hex: computeNodeHash rejects
+// anything else.
+const hex = (s: string) => createHash("sha256").update(s).digest("hex");
 
 describe("Consistency proofs", () => {
   it("creates proof between tree versions", async () => {
@@ -58,7 +63,7 @@ describe("generateConsistencyProof", () => {
     "d",
     "e",
     "f"
-  ];
+  ].map(hex);
 
   it("rejects oldSize <= 0", async () => {
     await expect(
@@ -112,7 +117,7 @@ describe("hashFullSubtree", () => {
   it("recursively hashes larger trees", async () => {
     const result =
       await hashFullSubtree(
-        ["A", "B", "C", "D"],
+        ["A", "B", "C", "D"].map(hex),
         0,
         4
       );

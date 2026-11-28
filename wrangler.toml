@@ -23,3 +23,8 @@ crons = ["*/30 * * * *"]
 
 [vars]
 TIMESTAMP_SERVICE_URL = "http://timestamp.digicert.com"
+# Name constraint re-evaluation (src/jobs/reevaluate-constraints.ts) runs on
+# every cron tick and, by default, revokes or returns to probation any CA whose
+# stored state does not match its certificate. Set to "report" to only log
+# what it would change (e.g. for a first deploy).
+# CONSTRAINT_REEVALUATION_MODE = "report"

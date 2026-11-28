@@ -65,14 +65,20 @@ describe("generateInclusionProof", () => {
   });
 
   it("creates proof", async () => {
+    const leaves = await Promise.all(
+      ["A", "B", "C", "D"].map(computeLeafHash)
+    );
+
     const proof =
       await generateInclusionProof(
-        ["A","B","C","D"],
+        leaves,
         0
       );
 
-    expect(proof.leafHash).toBe("A");
+    expect(proof.leafHash).toBe(leaves[0]);
     expect(proof.root).toMatch(/^[a-f0-9]{64}$/);
+    expect(proof.siblings).toHaveLength(2);
+    expect(await verifyInclusionProof(proof)).toBe(true);
   });
 });
 

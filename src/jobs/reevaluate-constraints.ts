@@ -1,0 +1,221 @@
+/*
+ * OpenAuthority
+ * Copyright (C) 2026 CaramelFox Networks LLC
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import { Env } from "../types";
+import { parseCertificate } from "../certificate";
+import { createAuditLogEntry } from "../services";
+
+// ============================================================
+// NAME CONSTRAINT RE-EVALUATION
+// ============================================================
+//
+// The stored name_constraints_dns / name_constraints_ip columns are what the
+// validator verifies, but they are derived data: the certificate (pem_data)
+// is what relying parties actually enforce. This job re-derives constraints
+// from the PEM with the current parser and policy, and fails closed when the
+// stored state no longer matches.
+//
+// It exists because earlier versions of the parser:
+//   - never parsed iPAddress constraints (permittedIP was always []), so the
+//     IP ranges of DNS+IP CAs were never verified; and
+//   - accepted CAs that left a whole name type unconstrained (e.g. DNS-only
+//     CAs that did not exclude IP addresses).
+//
+// It runs on every cron tick, so it also catches future drift between the
+// stored columns and the certificate (e.g. direct database edits).
+//
+// Outcomes per non-revoked CA:
+//   - PEM fails to parse, fails policy, or its fingerprint does not match
+//     the stored fingerprint  -> REVOKED (audit: certificate_revoked)
+//   - stored constraints differ from the certificate's
+//                              -> columns corrected, CA returned to
+//                                 probation with its verification count
+//                                 reset and scheduled for immediate
+//                                 re-verification (audit:
+//                                 constraints_reevaluated)
+//   - otherwise                -> unchanged
+//
+// Set CONSTRAINT_REEVALUATION_MODE = "report" to log what would change
+// without modifying anything.
+
+export interface ConstraintReevaluationResult {
+  mode: 'enforce' | 'report';
+  checked: number;
+  unchanged: number;
+  revoked: Array<{ id: number; reason: string }>;
+  reprobated: Array<{
+    id: number;
+    before: { dns: string[]; ip: string[] };
+    after: { dns: string[]; ip: string[] };
+  }>;
+}
+
+/** Forces the validator to pick the CA up on its next run. */
+const IMMEDIATE_RECHECK = '1970-01-01T00:00:00.000Z';
+
+function sameSet(a: string[], b: string[]): boolean {
+  const sa = new Set(a);
+  const sb = new Set(b);
+  return sa.size === sb.size && [...sa].every(x => sb.has(x));
+}
+
+function parseStoredList(value: string | null | undefined): string[] | null {
+  try {
+    const parsed = JSON.parse(value ?? '');
+    return Array.isArray(parsed) && parsed.every(x => typeof x === 'string') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintReevaluationResult> {
+  const mode = env.CONSTRAINT_REEVALUATION_MODE === 'report' ? 'report' : 'enforce';
+  const result: ConstraintReevaluationResult = {
+    mode,
+    checked: 0,
+    unchanged: 0,
+    revoked: [],
+    reprobated: []
+  };
+
+  const cas = await env.DB.prepare(`
+    SELECT id, subject, status, pem_data, fingerprint_sha512,
+           name_constraints_dns, name_constraints_ip
+    FROM certificate_authorities
+    WHERE status IN ('active', 'probationary')
+    ORDER BY id ASC
+  `).all<{
+    id: number;
+    subject: string;
+    status: string;
+    pem_data: string;
+    fingerprint_sha512: string;
+    name_constraints_dns: string;
+    name_constraints_ip: string;
+  }>();
+
+  for (const ca of cas.results) {
+    result.checked++;
+    const now = new Date().toISOString();
+
+    // ---- 1. Re-parse the certificate under the current policy ----
+    let parsed;
+    let failure: string | null = null;
+    try {
+      parsed = await parseCertificate(ca.pem_data);
+      if (parsed.fingerprint_sha512 !== ca.fingerprint_sha512) {
+        failure = 'stored certificate does not match its stored SHA-512 fingerprint';
+      }
+    } catch (e) {
+      failure = e instanceof Error ? e.message : String(e);
+    }
+
+    if (failure !== null || !parsed) {
+      const reason = failure ?? 'certificate could not be parsed';
+      result.revoked.push({ id: ca.id, reason });
+
+      if (mode === 'report') {
+        console.warn(`[Reevaluate] (report) would revoke CA ${ca.id}: ${reason}`);
+        continue;
+      }
+
+      const update = await env.DB.prepare(`
+        UPDATE certificate_authorities
+        SET status = 'revoked', last_check_at = ?
+        WHERE id = ? AND status IN ('active', 'probationary')
+      `).bind(now, ca.id).run();
+
+      // Only log if this run actually changed the row (avoids duplicate
+      // entries if two cron invocations overlap).
+      if ((update.meta?.changes ?? 1) > 0) {
+        await createAuditLogEntry(
+          env,
+          ca.id,
+          'certificate_revoked',
+          ca.subject,
+          false,
+          `Certificate revoked on name constraint re-evaluation: ${reason}`
+        );
+      }
+      console.warn(`[Reevaluate] revoked CA ${ca.id}: ${reason}`);
+      continue;
+    }
+
+    // ---- 2. Compare stored constraints with the certificate's ----
+    const storedDNS = parseStoredList(ca.name_constraints_dns);
+    const storedIP = parseStoredList(ca.name_constraints_ip);
+    const actualDNS = parsed.nameConstraints.permittedDNS;
+    const actualIP = parsed.nameConstraints.permittedIP;
+
+    if (
+      storedDNS !== null && storedIP !== null &&
+      sameSet(storedDNS, actualDNS) && sameSet(storedIP, actualIP)
+    ) {
+      result.unchanged++;
+      continue;
+    }
+
+    const before = { dns: storedDNS ?? [], ip: storedIP ?? [] };
+    const after = { dns: actualDNS, ip: actualIP };
+    result.reprobated.push({ id: ca.id, before, after });
+
+    if (mode === 'report') {
+      console.warn(
+        `[Reevaluate] (report) would correct constraints of CA ${ca.id} and return it to probation: ` +
+        `${JSON.stringify(before)} -> ${JSON.stringify(after)}`
+      );
+      continue;
+    }
+
+    // The CA is permitted names that were never verified. Remove it from
+    // export (probation), make it re-earn the full verification count for
+    // the complete constraint set, and have the validator check it now.
+    const update = await env.DB.prepare(`
+      UPDATE certificate_authorities
+      SET name_constraints_dns = ?,
+          name_constraints_ip = ?,
+          status = 'probationary',
+          successful_verification_count = 0,
+          consecutive_failures = 0,
+          last_check_at = ?
+      WHERE id = ? AND status IN ('active', 'probationary')
+    `).bind(
+      JSON.stringify(actualDNS),
+      JSON.stringify(actualIP),
+      IMMEDIATE_RECHECK,
+      ca.id
+    ).run();
+
+    if ((update.meta?.changes ?? 1) > 0) {
+      await createAuditLogEntry(
+        env,
+        ca.id,
+        'constraints_reevaluated',
+        ca.subject,
+        true,
+        `Stored name constraints did not match the certificate and were corrected. ` +
+        `Previous: ${JSON.stringify(before)}. Certificate: ${JSON.stringify(after)}. ` +
+        `Previous status: ${ca.status}. Returned to probation pending verification of all constraints.`
+      );
+    }
+    console.warn(`[Reevaluate] CA ${ca.id} constraints corrected; returned to probation`);
+  }
+
+  if (result.revoked.length || result.reprobated.length) {
+    console.log(
+      `[Reevaluate] mode=${mode} checked=${result.checked} ` +
+      `revoked=${result.revoked.length} reprobated=${result.reprobated.length}`
+    );
+  }
+
+  return result;
+}

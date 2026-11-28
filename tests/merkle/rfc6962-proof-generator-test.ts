@@ -26,11 +26,14 @@ async function referenceRFC6962Proof(
   leaves: string[],
   m: number,
   n: number,
-  start = 0
+  start = 0,
+  b = true
 ): Promise<string[]> {
 
+  // RFC 6962 §2.1.2: SUBPROOF(m, D[m], true) = {}
+  //                  SUBPROOF(m, D[m], false) = {MTH(D[m])}
   if (m === n) {
-    return [];
+    return b ? [] : [await hashFullSubtree(leaves, start, n)];
   }
 
   const k =
@@ -46,7 +49,8 @@ async function referenceRFC6962Proof(
         leaves,
         m,
         k,
-        start
+        start,
+        b
       );
 
     proof.push(
@@ -68,10 +72,12 @@ async function referenceRFC6962Proof(
       leaves,
       m - k,
       n - k,
-      start + k
+      start + k,
+      false
     );
 
-  proof.unshift(
+  // SUBPROOF(m - k, D[k:n], false) : MTH(D[0:k])
+  proof.push(
     await hashFullSubtree(
       leaves,
       start,

@@ -21,6 +21,8 @@ export interface Env {
   SIGNING_PUBLIC_KEY_PEM?: string; 
   TIMESTAMP_SERVICE_URL?: string;
   REKOR_URL?: string;
+  /** "report" = log name-constraint re-evaluation results without changing data. Default: enforce. */
+  CONSTRAINT_REEVALUATION_MODE?: string;
 }
 
 export interface NameConstraints {
@@ -97,6 +99,9 @@ export interface RDAPProof {
   responseHash: string;
   matchLocation: 'remarks' | 'description' | 'notices' | 'not_found';
   matchedText?: string;
+  networkHandle?: string;
+  networkStartAddress?: string;
+  networkEndAddress?: string;
   fullResponse?: any;
 }
 
@@ -107,6 +112,7 @@ export type AuditEventType =
   | 'certificate_promoted'
   | 'certificate_revoked'
   | 'certificate_expired'
+  | 'constraints_reevaluated'
   | 'external_anchor'; 
 
 export interface CertificateDetails extends CertificateAuthority {

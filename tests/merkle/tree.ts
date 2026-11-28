@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { createHash } from "crypto";
 import {
   computeLeafHash,
   computeNodeHash,
@@ -24,10 +25,11 @@ describe("Merkle tree", () => {
     const left = await computeLeafHash('x');
     const right = await computeLeafHash('y');
 
-    const h1 = await computeNodeHash('left', 'right');
-    const h2 = await computeNodeHash('left', 'right');
+    const h1 = await computeNodeHash(left, right);
+    const h2 = await computeNodeHash(left, right);
 
     expect(h1).toBe(h2);
+    expect(await computeNodeHash(right, left)).not.toBe(h1);
   });
 
   it("builds single-leaf tree", async () => {
@@ -81,9 +83,18 @@ describe("computeNodeHash", () => {
     const left = await computeLeafHash('A');
     const right = await computeLeafHash('B');
 
-    const hash = await computeNodeHash('left', 'right');
+    const hash = await computeNodeHash(left, right);
 
-    expect(hash).toHaveLength(64);
+    // RFC 6962: SHA-256(0x01 || left || right)
+    const expected = createHash('sha256')
+      .update(Buffer.concat([
+        Buffer.from([0x01]),
+        Buffer.from(left, 'hex'),
+        Buffer.from(right, 'hex')
+      ]))
+      .digest('hex');
+
+    expect(hash).toBe(expected);
     expect(hash).not.toBe(await computeLeafHash('AB'));
   });
 });
@@ -103,28 +114,30 @@ describe("buildMerkleTree", () => {
 
     const result = await buildMerkleTree([leaf]);
 
-    expect(result.root).toBe("A");
+    expect(result.root).toBe(leaf);
     expect(result.layers.length).toBe(1);
   });
 
   it("handles odd number of leaves", async () => {
-    const result = await buildMerkleTree([
-      'A',
-      'B',
-      'C'
-    ]);
+    const [a, b, c] = await Promise.all(['A', 'B', 'C'].map(computeLeafHash));
+    const result = await buildMerkleTree([a, b, c]);
 
     expect(result.layers.length).toBeGreaterThan(1);
+    // RFC 6962: MTH(D[3]) = H(H(a, b), c)
+    expect(result.root).toBe(
+      await computeNodeHash(await computeNodeHash(a, b), c)
+    );
   });
 
   it("handles even number of leaves", async () => {
-    const result = await buildMerkleTree([
-      'A',
-      'B',
-      'C',
-      'D'
-    ]);
+    const [a, b, c, d] = await Promise.all(['A', 'B', 'C', 'D'].map(computeLeafHash));
+    const result = await buildMerkleTree([a, b, c, d]);
 
-    expect(result.root).toBeDefined();
+    expect(result.root).toBe(
+      await computeNodeHash(
+        await computeNodeHash(a, b),
+        await computeNodeHash(c, d)
+      )
+    );
   });
 });

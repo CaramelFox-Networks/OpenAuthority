@@ -48,7 +48,8 @@ export async function generateConsistencyProof(
     leafHashes,
     oldSize,
     newSize,
-    0
+    0,
+    true
   );
 
   return {
@@ -60,11 +61,20 @@ export async function generateConsistencyProof(
   };
 }
 
+/**
+ * RFC 6962 §2.1.2 SUBPROOF(m, D[start:start+n], b).
+ *
+ * `b` is true only while the subtree being examined is exactly the
+ * original old tree's root path (i.e. we have only ever descended left).
+ * In that case the verifier already knows MTH(D[0:m]) — it is the old
+ * root — so it must NOT be included in the proof.
+ */
 async function buildConsistencyProofRecursive(
   leaves: string[],
   m: number,
   n: number,
-  start: number
+  start: number,
+  b: boolean
 ): Promise<string[]> {
 
   if (m <= 0 || m > n) {
@@ -75,6 +85,10 @@ async function buildConsistencyProofRecursive(
   // RFC6962 base case
   //
   if (m === n) {
+    if (b) {
+      return [];
+    }
+
     const subtreeHash = await hashFullSubtree(
       leaves,
       start,
@@ -95,7 +109,8 @@ async function buildConsistencyProofRecursive(
       leaves,
       m,
       k,
-      start
+      start,
+      b
     );
 
     const rightHash = await hashFullSubtree(
@@ -117,7 +132,8 @@ async function buildConsistencyProofRecursive(
     leaves,
     m - k,
     n - k,
-    start + k
+    start + k,
+    false
   );
 
   const leftHash = await hashFullSubtree(

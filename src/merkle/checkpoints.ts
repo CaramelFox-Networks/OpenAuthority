@@ -12,7 +12,7 @@
 
 import { Env, ExternalAnchor } from "../types";
 import { SignedTreeHead, TransparencyCheckpoint } from "./types";
-import { MERKLE_TREE_VERSION, CHECKPOINT_INTERVAL_ENTRIES, CHECKPOINT_INTERVAL_HOURS } from "../config/";
+import { MERKLE_TREE_VERSION, CHECKPOINT_INTERVAL_ENTRIES, CHECKPOINT_INTERVAL_HOURS, CONSISTENCY_PROOF_VERSION } from "../config/";
 import { createIncrementalMerkleTree } from "./incremental";
 import { canonicalizeJSON, sha256 } from "../utils";
 import { generateConsistencyProof } from "./consistency";
@@ -86,10 +86,10 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   const root = await tree.getRoot();
 
   const prevCheckpoint = await env.DB.prepare(`
-    SELECT checkpoint_hash, tree_size
+    SELECT checkpoint_hash, tree_size, root_hash
     FROM transparency_checkpoints
     ORDER BY id DESC LIMIT 1
-  `).first<{ checkpoint_hash: string; tree_size: number; }>();
+  `).first<{ checkpoint_hash: string; tree_size: number; root_hash: string; }>();
 
   const previousCheckpointHash = prevCheckpoint?.checkpoint_hash || 'GENESIS';
 
@@ -121,11 +121,22 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
       treeSize
     );
 
-    consistencyProof = JSON.stringify({
-      from_tree_size: prevCheckpoint.tree_size,
-      to_tree_size: treeSize,
-      proof
-    });
+    // Only publish a proof if the log still reproduces both tree heads.
+    // Otherwise leave it null: backfillConsistencyProofs will report the
+    // mismatch on every run rather than us storing a misleading proof.
+    if (proof.oldRoot === prevCheckpoint.root_hash && proof.newRoot === root) {
+      consistencyProof = JSON.stringify({
+        proof_version: CONSISTENCY_PROOF_VERSION,
+        from_tree_size: prevCheckpoint.tree_size,
+        to_tree_size: treeSize,
+        proof
+      });
+    } else {
+      console.error(
+        `Consistency check failed creating checkpoint at size ${treeSize}: ` +
+        `log does not reproduce previous root at size ${prevCheckpoint.tree_size} or current root`
+      );
+    }
   }
 
   const externalAnchors: ExternalAnchor[] = [];
