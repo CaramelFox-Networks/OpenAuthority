@@ -746,11 +746,14 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
                 bad("Rekor inclusion proof does not verify"); ok = False
             head, _, sigs = ip["checkpoint"].partition("\n\n")
             lines = head.split("\n")
-            note_ok = len(lines) >= 3 and lines[1] == str(ip["treeSize"]) and \
-                b64d(lines[2]) == bytes.fromhex(ip["rootHash"])
-            note_sig = any(
-                ecdsa_der_ok(rk, b64d(m.group(1))[4:], (head + "\n").encode())
-                for m in (re.match(r"^— \S+ (\S+)$", s) for s in sigs.strip().split("\n")) if m)
+            try:
+                note_ok = len(lines) >= 3 and lines[1] == str(ip["treeSize"]) and \
+                    b64d(lines[2]) == bytes.fromhex(ip["rootHash"])
+                note_sig = any(
+                    ecdsa_der_ok(rk, b64d(m.group(1))[4:], (head + "\n").encode())
+                    for m in (re.match(r"^— \S+ (\S+)$", s) for s in sigs.strip().split("\n")) if m)
+            except ValueError:   # malformed base64 or hex from Rekor
+                note_ok = note_sig = False
             if not note_ok or not note_sig:
                 bad("Rekor tree head does not match or verify"); ok = False
         skew = (datetime.fromtimestamp(e["integratedTime"], tz=timezone.utc) - parse_iso(c["timestamp"])).total_seconds()
@@ -889,9 +892,9 @@ def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
             off += 1
             break
         if n & 0xC0 == 0xC0:
+            # A pointer always ends the name (it may follow some labels)
             ptr = ((n & 0x3F) << 8) | data[off + 1]
-            if end is None:
-                end = off + 2
+            end = off + 2
             name, _ = _dns_name(data, ptr, depth + 1)
             labels.append(name)
             off = None
@@ -933,7 +936,7 @@ def parse_dns_txt(data: bytes) -> dict:
 
 def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
     S = "Verification evidence"
-    fp512 = {c["id"]: c.get("fingerprint_sha512") for c in snap.certificates}
+    fp512 = {c["id"]: c["fingerprint_sha512"] for c in snap.certificates if c.get("fingerprint_sha512")}
     if snap.release:
         for c in snap.release["release"]["manifest"]["certificates"]:
             fp512.setdefault(c["ca_id"], c["fingerprint_sha512"])
@@ -1172,12 +1175,13 @@ def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
     if n >= m and m >= 1:
         R.add(S, "Previously seen root is still the root of that prefix", tree.root(m).hex() == old_root,
               "" if tree.root(m).hex() == old_root else "history was rewritten")
-        if (m, n) in snap.consistency and m < n:
-            body = snap.consistency[(m, n)]
-            p = body["proof"]
+        # The live proof is fetched up to the published tree head, which can lag the log.
+        head = snap.tree_head["treeSize"]
+        if (m, head) in snap.consistency and m < head <= n:
+            p = snap.consistency[(m, head)]["proof"]
             path = p.get("proof", []) if isinstance(p, dict) else p
-            R.add(S, f"Live consistency proof {m} -> {n} verifies against the saved root",
-                  verify_consistency(m, n, bytes.fromhex(old_root), tree.root(n), [bytes.fromhex(h) for h in path]))
+            R.add(S, f"Live consistency proof {m} -> {head} verifies against the saved root",
+                  verify_consistency(m, head, bytes.fromhex(old_root), tree.root(head), [bytes.fromhex(h) for h in path]))
     seen = state.get("seen_checkpoints", {})
     current = {str(c["id"]): c["checkpoint_hash"] for c in snap.checkpoints}
     changed = sorted(int(i) for i, h in seen.items() if i in current and current[i] != h)
@@ -1258,10 +1262,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--report", help="write a JSON report here")
     args = ap.parse_args(argv)
 
-    epochs = json.load(open(args.epochs))
+    with open(args.epochs) as f:
+        epochs = json.load(f)
     state = {}
     if args.state and os.path.exists(args.state):
-        state = json.load(open(args.state))
+        with open(args.state) as f:
+            state = json.load(f)
     http = HttpTransport()
     try:
         R = run(OpenAuthorityAPI(args.api, http), Sigstore(http), epochs, state,
@@ -1271,10 +1277,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     print(R.text())
     if args.report:
-        json.dump(R.as_json(), open(args.report, "w"), indent=2)
+        with open(args.report, "w") as f:
+            json.dump(R.as_json(), f, indent=2)
     if args.state:
         tmp = args.state + ".tmp"
-        json.dump(state, open(tmp, "w"), indent=2)
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=2)
         os.replace(tmp, args.state)
     return 1 if R.failures() else 0
 

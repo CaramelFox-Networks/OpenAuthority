@@ -186,7 +186,7 @@ async function runSelfCheck(
     }
   }
 
-  const externalVerifications: Array<{ type: string; valid: boolean; error?: string; uuid?: string }> = [];
+  const externalVerifications: Array<{ type: string; valid: boolean; error?: string; uuid: string }> = [];
   const checkpointsWithRekor = await env.DB.prepare(`
     SELECT rekor_entry_uuid, checkpoint_hash FROM transparency_checkpoints
     WHERE rekor_entry_uuid IS NOT NULL
@@ -225,7 +225,7 @@ async function runSelfCheck(
         total: rekor.length,
         results: rekor.map(v => ({
           uuid: v.uuid, valid: v.valid, error: v.error || null,
-          searchUrl: v.uuid ? `https://search.sigstore.dev/?uuid=${v.uuid}` : null
+          searchUrl: `https://search.sigstore.dev/?uuid=${v.uuid}`
         }))
       }
     },

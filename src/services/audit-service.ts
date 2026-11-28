@@ -13,7 +13,7 @@
 import { Env, AuditEventType } from "../types";
 import { MAX_AUDIT_LOG_ENTRY_SIZE } from "../config"
 import { computeLeafHash, createMerkleStore, appendLeavesStatements } from "../merkle";
-import { canonicalizeJSON, generateNonce } from "../utils";
+import { canonicalizeJSON, generateNonce, errorMessage } from "../utils";
 import { sendDiscordNotification } from "../notifications"
 
 // ============================================================
@@ -71,23 +71,31 @@ export function buildEntry(fields: {
   let details = fields.details;
   let canonical = canonicalizeJSON(make(details));
   if (encoder.encode(canonical).length > MAX_AUDIT_LOG_ENTRY_SIZE) {
-    const overhead = encoder.encode(canonicalizeJSON(make(""))).length;
-    // Escaping can grow a string up to 6x (\u00XX); trim until it fits.
-    let budget = MAX_AUDIT_LOG_ENTRY_SIZE - overhead - 3;
-    do {
-      details = truncateUtf8(fields.details, Math.max(budget, 0)) + "...";
-      canonical = canonicalizeJSON(make(details));
-      budget -= Math.max(16, encoder.encode(canonical).length - MAX_AUDIT_LOG_ENTRY_SIZE);
-    } while (encoder.encode(canonical).length > MAX_AUDIT_LOG_ENTRY_SIZE && budget > 0);
-    if (encoder.encode(canonical).length > MAX_AUDIT_LOG_ENTRY_SIZE) {
+    // Keep the longest prefix that fits. Escaping can grow text up to 6x
+    // (\u00XX), so search on the prefix length rather than estimating it.
+    const fits = (b: number) => {
+      const d = truncateUtf8(fields.details, b) + "...";
+      const c = canonicalizeJSON(make(d));
+      return encoder.encode(c).length <= MAX_AUDIT_LOG_ENTRY_SIZE ? { d, c } : null;
+    };
+    let best = fits(0);
+    if (!best) {
       throw new Error("Audit log entry cannot be made to fit the leaf size limit");
     }
+    let lo = 0, hi = MAX_AUDIT_LOG_ENTRY_SIZE;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const r = fits(mid);
+      if (r) { best = r; lo = mid; } else { hi = mid - 1; }
+    }
+    details = best.d;
+    canonical = best.c;
   }
   return { obj: make(details), canonical, details };
 }
 
 function isPositionConflict(e: unknown): boolean {
-  const msg = e instanceof Error ? e.message : String(e);
+  const msg = errorMessage(e);
   return /UNIQUE constraint failed|PRIMARY KEY|constraint failed/i.test(msg);
 }
 

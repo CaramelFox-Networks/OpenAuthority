@@ -67,9 +67,9 @@ export async function verifyTrustStoreSnapshot(
   snapshot: Pick<Release, "manifest" | "signature" | "evidence">,
   publicKeyBase64?: string
 ): Promise<{ valid: boolean; errors: string[]; certificateCount: number }> {
-  if (!snapshot?.manifest || !Array.isArray(snapshot.evidence)) {
-    return { valid: false, errors: ["Not a trust store snapshot (missing manifest or evidence)"], certificateCount: 0 };
+  if (!snapshot?.manifest || !Array.isArray(snapshot.manifest.certificates) || !Array.isArray(snapshot.evidence)) {
+    return { valid: false, errors: ["Not a trust store snapshot (missing manifest, certificates or evidence)"], certificateCount: 0 };
   }
   const r = await verifyRelease(snapshot, publicKeyBase64);
-  return { ...r, certificateCount: snapshot.manifest.certificates?.length ?? 0 };
+  return { ...r, certificateCount: snapshot.manifest.certificates.length };
 }

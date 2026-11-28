@@ -1,0 +1,169 @@
+import "reflect-metadata";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createTestD1 } from "../helpers/d1";
+import { insertCA, eligibleHistory, signingKeys, TestCA } from "../helpers/log";
+import { createCheckpoint } from "../../src/merkle/checkpoints";
+import {
+  buildRelease, buildPemBundle, publishLatestRelease, getLatestRelease, getOrPublishLatestRelease,
+  verifyRelease, ReleaseUnavailableError
+} from "../../src/trust/release";
+
+let db: ReturnType<typeof createTestD1>;
+let env: any;
+let ca: TestCA;
+
+beforeEach(async () => {
+  db = createTestD1();
+  env = { DB: db, ...(await signingKeys()) };
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network disabled in tests"); }));
+  for (const m of ["log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => {});
+  ca = await insertCA(db, { dns: "good.example" });
+  await eligibleHistory(env, ca);
+  await createCheckpoint(env);
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const latestCheckpoint = () => db.raw.prepare("SELECT * FROM transparency_checkpoints ORDER BY id DESC").get() as any;
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+
+describe("building releases", () => {
+  it("sorts the PEM bundle by fingerprint", () => {
+    const bundle = buildPemBundle([
+      { subject: "CN=B", fingerprint_sha256: "bb", pem: "PEM-B" },
+      { subject: "CN=A", fingerprint_sha256: "aa", pem: "PEM-A" }
+    ]);
+    expect(bundle).toBe("# Subject: CN=A\n# Fingerprint: aa\nPEM-A\n\n# Subject: CN=B\n# Fingerprint: bb\nPEM-B");
+  });
+
+  it("is unsigned, with a warning, when no key is configured", async () => {
+    const r = await buildRelease({ DB: db } as any, latestCheckpoint());
+    expect(r.signature).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/release is unsigned/));
+  });
+
+  it("records an unsigned checkpoint as such", async () => {
+    const r = await buildRelease(env, { ...latestCheckpoint(), signature: null });
+    expect(r.manifest.checkpoint.signature).toBeNull();
+  });
+
+  it("excludes a CA whose log rows don't match the signed tree's leaves", async () => {
+    // The 'added' entry's leaf, without touching any node the root is built from
+    db.raw.prepare("UPDATE merkle_nodes SET hash = ? WHERE level = 0 AND idx = 0").run("ab".repeat(32));
+    const r = await buildRelease(env, latestCheckpoint());
+    expect(r.manifest.certificates).toHaveLength(0);
+    expect(r.excluded).toEqual([expect.objectContaining({ ca_id: ca.id, reason: "Log rows do not match the leaves of the signed tree" })]);
+  });
+});
+
+describe("publishing releases", () => {
+  it("does nothing before the first checkpoint", async () => {
+    expect(await publishLatestRelease({ DB: createTestD1() } as any)).toBeNull();
+  });
+
+  it("refuses a release that doesn't read back whole", async () => {
+    await publishLatestRelease(env);   // creates the tables
+    db.raw.exec("DELETE FROM trust_store_release_certificates; DELETE FROM trust_store_releases;");
+    db.raw.exec(`CREATE TRIGGER drop_evidence AFTER INSERT ON trust_store_release_certificates
+      BEGIN DELETE FROM trust_store_release_certificates WHERE rowid = NEW.rowid; END;`);
+    await expect(publishLatestRelease(env)).rejects.toThrow(/did not read back complete/);
+  });
+
+  it("reads a release with no exclusions list as excluding nothing", async () => {
+    await publishLatestRelease(env);
+    db.raw.exec("UPDATE trust_store_releases SET excluded = NULL");
+    expect((await getLatestRelease(env))!.excluded).toEqual([]);
+  });
+
+  it("rethrows unexpected read errors", async () => {
+    await publishLatestRelease(env);
+    db.raw.exec("ALTER TABLE trust_store_releases RENAME COLUMN manifest TO manifest_old");
+    await expect(getLatestRelease(env)).rejects.toThrow(/no such column/);
+  });
+});
+
+describe("getOrPublishLatestRelease", () => {
+  it("returns null before the first checkpoint", async () => {
+    expect(await getOrPublishLatestRelease({ DB: createTestD1() } as any)).toBeNull();
+  });
+
+  it("serves a complete release even if the checkpoint table is now empty", async () => {
+    const first = (await getOrPublishLatestRelease(env))!;
+    db.raw.exec("PRAGMA foreign_keys = OFF; DELETE FROM transparency_checkpoints;");
+    expect((await getOrPublishLatestRelease(env))!.id).toBe(first.id);
+  });
+
+  it("accepts losing a publish race to another request", async () => {
+    await publishLatestRelease(env);   // creates the tables
+    const r = (await getLatestRelease(env))!;
+    db.raw.exec("DELETE FROM trust_store_release_certificates; DELETE FROM trust_store_releases;");
+    // Our insert fails as if a concurrent request had published first; then theirs is there.
+    db.raw.exec(`CREATE TRIGGER race BEFORE INSERT ON trust_store_releases
+      BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: trust_store_releases.checkpoint_id'); END;`);
+    await expect(getOrPublishLatestRelease(env)).rejects.toThrow(ReleaseUnavailableError);
+    await expect(getOrPublishLatestRelease(env)).rejects.toThrow(/no release after publishing/);
+
+    db.raw.exec("DROP TRIGGER race");
+    db.raw.prepare(`INSERT INTO trust_store_releases (id, checkpoint_id, manifest, manifest_sha256, signature, certificate_count, excluded, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, '[]', 'x')`).run(r.id, r.manifest.checkpoint.id, JSON.stringify(r.manifest), r.manifestSha256, r.signature, 1);
+    db.raw.exec(`CREATE TRIGGER race BEFORE INSERT ON trust_store_releases
+      BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: trust_store_releases.checkpoint_id'); END;`);
+    // Their release is incomplete (no evidence yet) and ours can't replace it
+    db.raw.exec(`CREATE TRIGGER keep BEFORE DELETE ON trust_store_releases BEGIN SELECT RAISE(IGNORE); END;`);
+    await expect(getOrPublishLatestRelease(env)).rejects.toThrow(/latest release is incomplete/);
+  });
+
+  it("wraps other failures as 'unavailable' when there is nothing to fall back to", async () => {
+    await publishLatestRelease(env);
+    db.raw.exec("DELETE FROM trust_store_release_certificates; DELETE FROM trust_store_releases;");
+    db.raw.exec(`CREATE TRIGGER fail BEFORE INSERT ON trust_store_releases BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+    await expect(getOrPublishLatestRelease(env)).rejects.toThrow(/disk full/);
+  });
+});
+
+describe("offline verification", () => {
+  let release: any;
+  beforeEach(async () => { release = clone(await publishLatestRelease(env)); });
+
+  const errorsAfter = async (mutate: (r: any) => void, key: string | undefined = env.SIGNING_PUBLIC_KEY) => {
+    const t = clone(release);
+    mutate(t);
+    return (await verifyRelease(t, key)).errors.join("; ");
+  };
+
+  it("passes untouched, with or without a key", async () => {
+    expect(await verifyRelease(release, env.SIGNING_PUBLIC_KEY)).toEqual({ valid: true, errors: [] });
+    expect((await verifyRelease(release)).valid).toBe(true);
+  });
+
+  it("requires signatures when a key is given", async () => {
+    expect(await errorsAfter(r => { r.signature = null; })).toMatch(/Manifest signature/);
+    expect(await errorsAfter(r => { r.manifest.checkpoint.signature = null; })).toMatch(/Checkpoint signature/);
+    expect(await errorsAfter(() => {}, "not a key")).toMatch(/Manifest signature/);
+  });
+
+  it("checks the manifest's own consistency", async () => {
+    expect(await errorsAfter(r => { r.manifest.generatedAt = "2000-01-01T00:00:00.000Z"; }, undefined)).toMatch(/Release time is not the checkpoint time/);
+    expect(await errorsAfter(r => { r.manifest.certificateCount = 5; }, undefined)).toMatch(/certificateCount does not match/);
+    expect(await errorsAfter(r => { r.manifest.checkpoint.timestamp = "x"; }, undefined)).toMatch(/Checkpoint hash does not match/);
+  });
+
+  it("requires one evidence document per certificate", async () => {
+    expect(await errorsAfter(r => { r.evidence[0].fingerprint_sha256 = "00"; }, undefined)).toMatch(/no evidence document/);
+  });
+
+  it("checks each entry's CA, proof position and path", async () => {
+    expect(await errorsAfter(r => { r.evidence[0].entries[0].ca_id = 99; }, undefined)).toMatch(/is for another CA/);
+    expect(await errorsAfter(r => { r.evidence[0].entries[0].inclusion_proof.tree_size = 1; }, undefined)).toMatch(/not proven/);
+    expect(await errorsAfter(r => {
+      const e = r.evidence[0].entries[0];
+      e.inclusion_proof.leaf_index = e.inclusion_proof.tree_size;
+      e.tree_position = e.inclusion_proof.tree_size;
+    }, undefined)).toMatch(/not proven/);
+    expect(await errorsAfter(r => { r.evidence[0].entries[0].inclusion_proof.path.push("ab".repeat(32)); }, undefined)).toMatch(/not proven/);
+  });
+
+  it("re-checks that the evidence supports inclusion", async () => {
+    expect(await errorsAfter(r => { r.manifest.certificates[0].not_after = "2000-01-01T00:00:00.000Z"; }, undefined))
+      .toMatch(/evidence does not support inclusion/);
+  });
+});

@@ -28,21 +28,10 @@ export async function sendDiscordNotification(
     return;
   }
 
-  const notifiableEvents: AuditEventType[] = [
-    'certificate_added',
-    'certificate_promoted', 
-    'certificate_revoked',
-    'dns',
-    'whois'
-  ];
-
-  if (!notifiableEvents.includes(eventType)) {
-    return;
-  }
-
   const cn = extractCN(subject);
 
-  const eventConfig: Record<string, { title: string; color: number; emoji: string }> = {
+  // Only these events are posted.
+  const eventConfig: Partial<Record<AuditEventType, { title: string; color: number; emoji: string }>> = {
     'certificate_added': { title: 'Certificate Created', color: 0x57F287, emoji: '🆕' },
     'certificate_promoted': { title: 'CA Promoted to Active', color: 0x5865F2, emoji: '⬆️' },
     'certificate_revoked': { title: 'Certificate Revoked', color: 0xED4245, emoji: '🚫' },
@@ -50,7 +39,10 @@ export async function sendDiscordNotification(
     'whois': { title: 'WHOIS Validation', color: success ? 0x57F287 : 0xFEE75C, emoji: success ? '✅' : '⚠️' }
   };
 
-  const config = eventConfig[eventType] || { title: eventType, color: 0x99AAB5, emoji: '📋' };
+  const config = eventConfig[eventType];
+  if (!config) {
+    return;
+  }
 
   const embed = {
     title: `${config.emoji} ${config.title}`,

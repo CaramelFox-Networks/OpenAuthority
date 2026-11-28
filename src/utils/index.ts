@@ -13,6 +13,7 @@
 export * from './archive';
 export * from './crypto';
 export * from './dns';
+export * from './errors';
 export * from './domain';
 export * from './json';
 export * from './rate-limit';

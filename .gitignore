@@ -94,3 +94,5 @@ __pycache__/
 # End-to-end harness output
 e2e/.build/
 e2e/.state/
+.coverage
+htmlcov/

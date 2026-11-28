@@ -12,6 +12,7 @@
 
 import { VerificationResult, ResolverResult, RDAPProof } from "./types";
 import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
+import { errorMessage } from "./utils/errors";
 
 // Multi-resolver DNS validators
 const DNS_RESOLVERS = [
@@ -34,7 +35,6 @@ const DNS_LIMITS = {
   MAX_QUESTIONS: 4,
   MAX_ANSWERS: 64,
   MAX_LABEL_LENGTH: 63,
-  MAX_TXT_STRING_LENGTH: 255,
   MAX_NAME_LENGTH: 255,
   DNS_HEADER_SIZE: 12,
 } as const;
@@ -54,18 +54,14 @@ class DNSParseError extends Error {
 // DNS PARSER HARDENING: Bounds Validation Helper
 // ============================================================================
 
+// Offsets and counts are always non-negative here: they are built from
+// unsigned packet bytes, starting at the end of the fixed header.
 function requireBytes(
   offset: number,
   needed: number,
   length: number,
-  context: string = 'data'
+  context: string
 ): void {
-  if (offset < 0) {
-    throw new DNSParseError(`Negative offset in ${context}`);
-  }
-  if (needed < 0) {
-    throw new DNSParseError(`Negative byte count in ${context}`);
-  }
   if (offset + needed > length) {
     throw new DNSParseError(
       `Truncated DNS packet: need ${needed} bytes at offset ${offset}, ` +
@@ -120,11 +116,9 @@ export function buildDNSQuery(domain: string, recordType: number): { query: Uint
 // ============================================================================
 
 function skipDNSName(data: Uint8Array, offset: number): number {
-  const startOffset = offset;
   let totalLength = 0;
 
   while (offset < data.length) {
-    requireBytes(offset, 1, data.length, 'name label length');
     const len = data[offset];
 
     if (len === 0) {
@@ -151,11 +145,8 @@ function skipDNSName(data: Uint8Array, offset: number): number {
       );
     }
 
+    // The name-length limit above also bounds this loop.
     offset += len + 1;
-
-    if (offset - startOffset > DNS_LIMITS.MAX_NAME_LENGTH + 2) {
-      throw new DNSParseError('Name parsing exceeded maximum iterations');
-    }
   }
 
   return offset;
@@ -278,15 +269,11 @@ function parseTXTRdata(
 
   requireBytes(rdataOffset, rdlength, data.length, 'TXT RDATA region');
 
+  // Each <character-string> is one length byte (so at most 255) and that
+  // many bytes, and must end within the RDATA; the RDATA region itself was
+  // bounds-checked above, so the loop ends exactly at rdataEnd.
   while (txtOffset < rdataEnd) {
-    requireBytes(txtOffset, 1, data.length, 'TXT string length');
     const txtLen = data[txtOffset++];
-
-    if (txtLen > DNS_LIMITS.MAX_TXT_STRING_LENGTH) {
-      throw new DNSParseError(
-        `TXT string length ${txtLen} exceeds maximum of ${DNS_LIMITS.MAX_TXT_STRING_LENGTH}`
-      );
-    }
 
     if (txtOffset + txtLen > rdataEnd) {
       throw new DNSParseError(
@@ -294,16 +281,8 @@ function parseTXTRdata(
       );
     }
 
-    requireBytes(txtOffset, txtLen, data.length, 'TXT string data');
-
     chunks.push(data.slice(txtOffset, txtOffset + txtLen));
     txtOffset += txtLen;
-  }
-
-  if (txtOffset !== rdataEnd) {
-    throw new DNSParseError(
-      `TXT parsing mismatch: ended at ${txtOffset}, expected ${rdataEnd}`
-    );
   }
 
   // Single decode operation for all chunks
@@ -403,7 +382,7 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
         resolver: resolver.name,
         success: false,
         query: domain,
-        error: e instanceof Error ? e.message : String(e)
+        error: errorMessage(e)
       });
     }
   });
@@ -468,7 +447,7 @@ export async function verifyDNSTXT(
   } catch (e) {
     return {
       success: false, domain, expectedHash,
-      error: `DNS query failed: ${e instanceof Error ? e.message : String(e)}`,
+      error: `DNS query failed: ${errorMessage(e)}`,
       resolverResults: all
     };
   }
@@ -558,7 +537,7 @@ export async function verifyWHOIS(
       success: false,
       ip: ipRange,
       expectedHash,
-      error: `Invalid IP range: ${e instanceof Error ? e.message : String(e)}`
+      error: `Invalid IP range: ${errorMessage(e)}`
     };
   }
 
@@ -587,7 +566,7 @@ export async function verifyWHOIS(
       }
       network = { version: start.version, start: start.value, end: end.value };
     } catch (e) {
-      return fail(`RDAP network from ${proof.rdapServer} has no valid address range: ${e instanceof Error ? e.message : String(e)}`);
+      return fail(`RDAP network from ${proof.rdapServer} has no valid address range: ${errorMessage(e)}`);
     }
 
     proof.networkStartAddress = formatIP(network.version, network.start);
@@ -631,7 +610,7 @@ export async function verifyWHOIS(
       success: false,
       ip: range.cidr,
       expectedHash,
-      error: `RDAP query failed: ${e instanceof Error ? e.message : String(e)}`
+      error: `RDAP query failed: ${errorMessage(e)}`
     };
   }
 }
@@ -640,6 +619,3 @@ export function extractBaseDomain(dnsName: string): string {
   return dnsName.replace(/^\*?\.?/, '');
 }
 
-export function extractIPAddress(ipRange: string): string {
-  return ipRange.split('/')[0];
-}

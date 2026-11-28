@@ -19,7 +19,7 @@ export function generateMobileConfig(certificates: Array<{ pem_data: string; sub
   const certPayloads = certificates.map((cert, index) => {
     const derData = pemToDer(cert.pem_data);
     const base64Data = btoa(String.fromCharCode(...derData));
-    const formattedBase64 = base64Data.match(/.{1,52}/g)?.join('\n') || base64Data;
+    const formattedBase64 = base64Data.replace(/(.{52})(?=.)/g, '$1\n');
     const certUUID = generateUUID();
     const certName = extractCN(cert.subject);
 

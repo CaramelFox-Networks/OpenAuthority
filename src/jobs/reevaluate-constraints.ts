@@ -13,6 +13,7 @@
 import { Env } from "../types";
 import { parseCertificate } from "../certificate";
 import { createAuditLogEntry } from "../services";
+import { errorMessage } from "../utils/errors";
 
 // ============================================================
 // NAME CONSTRAINT RE-EVALUATION
@@ -129,7 +130,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
         failure = 'stored certificate does not match its stored SHA-512 fingerprint';
       }
     } catch (e) {
-      failure = e instanceof Error ? e.message : String(e);
+      failure = errorMessage(e);
     }
 
     if (failure !== null || !parsed) {

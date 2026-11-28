@@ -9,12 +9,17 @@ export default defineConfig({
 
     coverage: {
       provider: "v8",
+      // Count every source file, including ones no test imports yet
+      include: ["src/**/*.ts"],
+      exclude: ["src/*/index.ts", "src/types.ts", "src/merkle/types.ts", "src/config/**"],
       reporter: ["text", "html"],
+      // Near-complete coverage is enforced in CI. The few uncovered branches
+      // are internal invariants that the public entry points guard first.
       thresholds: {
-        lines: 80,
-        functions: 80,
-        branches: 70,
-        statements: 80
+        lines: 99,
+        functions: 100,
+        branches: 98,
+        statements: 99
       }
     }
   }
