@@ -7,6 +7,10 @@ const require = createRequire(new URL("../package.json", import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { ProxyAgent, fetch: ufetch } = require("undici");
 
+// The compatibility date production deploys with
+const compatibilityDate = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8")
+  .match(/^compatibility_date\s*=\s*"([^"]+)"/m)[1];
+
 export const ALLOWED_OUTBOUND = new Set(["cloudflare-dns.com", "dns.google"]);
 export const outboundLog = [];
 
@@ -20,11 +24,9 @@ export async function startWorker({ bindings, persistTo, port = 0 }) {
   const options = {
     modules: true,
     scriptPath: new URL("./.build/index.js", import.meta.url).pathname,
-    compatibilityDate: "2026-05-14",
+    compatibilityDate,
     d1Databases: { DB: "openauthority-db" },
-    kvNamespaces: { RATE_LIMIT_KV: "rate" },
     d1Persist: persistTo,
-    kvPersist: persistTo,
     host: "127.0.0.1",
     port,
     bindings,

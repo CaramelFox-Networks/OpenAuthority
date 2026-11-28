@@ -10,11 +10,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { D1Database, KVNamespace } from "@cloudflare/workers-types/experimental";
+import { D1Database } from "@cloudflare/workers-types/experimental";
 
 export interface Env {
   DB: D1Database;
-  RATE_LIMIT_KV?: KVNamespace;
   DISCORD_WEBHOOK_URL?: string;
   SIGNING_PRIVATE_KEY?: string;
   SIGNING_PUBLIC_KEY?: string;

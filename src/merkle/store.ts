@@ -203,39 +203,64 @@ export async function appendLeafStatements(
   leafHash: string,
   now: string
 ): Promise<D1PreparedStatement[]> {
-  // Levels completed by this leaf: L such that (leafIndex + 1) is a multiple of 2^L.
-  const completed: Array<{ level: number; idx: number; leftSibling: [number, number] }> = [];
-  for (let level = 1; (leafIndex + 1) % 2 ** level === 0; level++) {
-    const idx = (leafIndex + 1) / 2 ** level - 1;
-    completed.push({ level, idx, leftSibling: [level - 1, idx * 2] });
-  }
+  return appendLeavesStatements(env, leafIndex, [leafHash], now);
+}
 
-  const siblings = new Map<string, string>();
-  for (let i = 0; i < completed.length; i += NODE_KEYS_PER_QUERY) {
-    const chunk = completed.slice(i, i + NODE_KEYS_PER_QUERY);
+/**
+ * Statements that append consecutive leaves starting at `startIndex`, plus
+ * every subtree they complete, for one atomic batch. Subtrees completed
+ * inside the batch are computed here; older left siblings are read from the
+ * store.
+ */
+export async function appendLeavesStatements(
+  env: Env,
+  startIndex: number,
+  leafHashes: string[],
+  now: string
+): Promise<D1PreparedStatement[]> {
+  // Levels completed by leaf i: L such that (i + 1) is a multiple of 2^L.
+  const completed: Array<{ level: number; idx: number; leftSibling: [number, number] }> = [];
+  for (let i = startIndex; i < startIndex + leafHashes.length; i++) {
+    for (let level = 1; (i + 1) % 2 ** level === 0; level++) {
+      const idx = (i + 1) / 2 ** level - 1;
+      completed.push({ level, idx, leftSibling: [level - 1, idx * 2] });
+    }
+  }
+  // A left sibling covers leaves from idx * 2^level; it is in the store
+  // unless it starts inside this batch.
+  const stored = completed.filter(c => c.idx * 2 ** c.level < startIndex);
+
+  const nodes = new Map<string, string>();
+  for (let i = 0; i < stored.length; i += NODE_KEYS_PER_QUERY) {
+    const chunk = stored.slice(i, i + NODE_KEYS_PER_QUERY);
     const where = chunk.map(() => "(level = ? AND idx = ?)").join(" OR ");
     const rows = await env.DB.prepare(`SELECT level, idx, hash FROM merkle_nodes WHERE ${where}`)
       .bind(...chunk.flatMap(c => c.leftSibling))
       .all<{ level: number; idx: number; hash: string }>();
-    for (const r of rows.results) siblings.set(`${r.level}:${r.idx}`, r.hash);
+    for (const r of rows.results) nodes.set(`${r.level}:${r.idx}`, r.hash);
   }
 
-  const statements: D1PreparedStatement[] = [
-    env.DB.prepare("INSERT INTO merkle_nodes (level, idx, hash, updated_at) VALUES (0, ?, ?, ?)")
-      .bind(leafIndex, leafHash, now)
-  ];
+  const statements: D1PreparedStatement[] = [];
+  for (const [k, leafHash] of leafHashes.entries()) {
+    const leafIndex = startIndex + k;
+    nodes.set(`0:${leafIndex}`, leafHash);
+    statements.push(env.DB.prepare("INSERT INTO merkle_nodes (level, idx, hash, updated_at) VALUES (0, ?, ?, ?)")
+      .bind(leafIndex, leafHash, now));
 
-  let current = leafHash;
-  for (const c of completed) {
-    const left = siblings.get(`${c.leftSibling[0]}:${c.leftSibling[1]}`);
-    if (!left) {
-      throw new Error(`Merkle store is missing subtree ${c.leftSibling[0]}:${c.leftSibling[1]}`);
+    let current = leafHash;
+    for (let level = 1; (leafIndex + 1) % 2 ** level === 0; level++) {
+      const idx = (leafIndex + 1) / 2 ** level - 1;
+      const left = nodes.get(`${level - 1}:${idx * 2}`);
+      if (!left) {
+        throw new Error(`Merkle store is missing subtree ${level - 1}:${idx * 2}`);
+      }
+      current = await computeNodeHash(left, current);
+      nodes.set(`${level}:${idx}`, current);
+      statements.push(
+        env.DB.prepare("INSERT OR REPLACE INTO merkle_nodes (level, idx, hash, updated_at) VALUES (?, ?, ?, ?)")
+          .bind(level, idx, current, now)
+      );
     }
-    current = await computeNodeHash(left, current);
-    statements.push(
-      env.DB.prepare("INSERT OR REPLACE INTO merkle_nodes (level, idx, hash, updated_at) VALUES (?, ?, ?, ?)")
-        .bind(c.level, c.idx, current, now)
-    );
   }
   return statements;
 }

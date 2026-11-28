@@ -15,7 +15,10 @@ import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PRO
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL } from "../utils";
 import { parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
-import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
+import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
+import { ensureSchema } from "../db/schema";
+
+class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility } from '../trust';
 
@@ -159,59 +162,82 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     }
   }
 
-  const now = new Date().toISOString();
+  // The CA row, its evidence and its first log entries are written in one
+  // atomic batch, so a CA can never exist without the log history that
+  // records how it was added. The CA id is chosen up front because the log
+  // entries commit to it; it is never one that has appeared in the log or
+  // evidence before, even for a deleted CA.
+  const dnsDocs = dnsResults.map(r => dnsEvidence(r, parsed.fingerprint_sha512));
+  const ipDocs = ipResults.map(r => rdapEvidence(r.result, r.range, parsed.fingerprint_sha512));
+  await ensureSchema(env);
 
-  const statements = [
-    env.DB.prepare(`
-      INSERT INTO certificate_authorities (
-        fingerprint_sha512, fingerprint_sha256, subject, issuer, serial_number,
-        not_before, not_after, pem_data, name_constraints_dns, name_constraints_ip,
-        verified_at, last_check_at, created_at, status, consecutive_failures, successful_verification_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'probationary', 0, 0)
-    `).bind(
-      parsed.fingerprint_sha512,
-      parsed.fingerprint_sha256,
-      parsed.subject,
-      parsed.issuer,
-      parsed.serialNumber,
-      parsed.notBefore.toISOString(),
-      parsed.notAfter.toISOString(),
-      parsed.pemData,
-      JSON.stringify(parsed.nameConstraints.permittedDNS),
-      JSON.stringify(parsed.nameConstraints.permittedIP),
-      now,
-      now,
-      now
-    )
-  ];
+  try {
+    await appendAuditEntries(env, async () => {
+      const dup = await env.DB.prepare("SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?")
+        .bind(parsed.fingerprint_sha512).first();
+      if (dup) throw new AlreadyInTrustStore();
 
-  await env.DB.batch(statements);
+      const row = await env.DB.prepare(`SELECT MAX(m) AS m FROM (
+        SELECT MAX(id) AS m FROM certificate_authorities
+        UNION ALL SELECT MAX(ca_id) FROM verification_log
+        UNION ALL SELECT MAX(ca_id) FROM verification_evidence)`).first<{ m: number | null }>();
+      const caId = (row?.m ?? 0) + 1;
+      const now = new Date().toISOString();
 
-  const ca = await env.DB.prepare(
-    "SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?"
-  ).bind(parsed.fingerprint_sha512).first<{ id: number }>();
+      const dnsEv = await Promise.all(dnsDocs.map(d => evidenceStatement(env, caId, d)));
+      const ipEv = await Promise.all(ipDocs.map(d => evidenceStatement(env, caId, d)));
 
-  if (ca) {
-    await createAuditLogEntry(
-      env, 
-      ca.id, 
-      'certificate_added', 
-      parsed.subject, 
-      true, 
-      `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256}`
-    );
-
-    for (const [i, v] of dnsVerifications.entries()) {
-      const evidence = await recordEvidence(env, ca.id, dnsEvidence(dnsResults[i], parsed.fingerprint_sha512));
-      await createAuditLogEntry(env, ca.id, 'dns', v.domain, v.success,
-        withEvidence(v.error || 'Initial verification passed', evidence));
+      return {
+        statements: [
+          env.DB.prepare(`
+            INSERT INTO certificate_authorities (
+              id, fingerprint_sha512, fingerprint_sha256, subject, issuer, serial_number,
+              not_before, not_after, pem_data, name_constraints_dns, name_constraints_ip,
+              verified_at, last_check_at, created_at, status, consecutive_failures, successful_verification_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'probationary', 0, 0)
+          `).bind(
+            caId,
+            parsed.fingerprint_sha512,
+            parsed.fingerprint_sha256,
+            parsed.subject,
+            parsed.issuer,
+            parsed.serialNumber,
+            parsed.notBefore.toISOString(),
+            parsed.notAfter.toISOString(),
+            parsed.pemData,
+            JSON.stringify(parsed.nameConstraints.permittedDNS),
+            JSON.stringify(parsed.nameConstraints.permittedIP),
+            now,
+            now,
+            now
+          ),
+          ...dnsEv.map(e => e.statement),
+          ...ipEv.map(e => e.statement)
+        ],
+        entries: [
+          {
+            caId, checkType: 'certificate_added', target: parsed.subject, success: true,
+            details: `Certificate added to trust store. Subject: ${parsed.subject}, Fingerprint: ${parsed.fingerprint_sha256}`
+          },
+          ...dnsVerifications.map((v, i) => ({
+            caId, checkType: 'dns' as const, target: v.domain, success: v.success,
+            details: withEvidence(v.error || 'Initial verification passed', dnsEv[i].hash)
+          })),
+          ...ipVerifications.map((v, i) => ({
+            caId, checkType: 'whois' as const, target: v.ip, success: v.success,
+            details: withEvidence(v.error || 'Initial verification passed', ipEv[i].hash)
+          }))
+        ]
+      };
+    });
+  } catch (e) {
+    if (e instanceof AlreadyInTrustStore) {
+      return new Response(
+        JSON.stringify({ error: "Certificate already exists in the trust store" }),
+        { status: 409, headers: responseHeaders }
+      );
     }
-
-    for (const [i, v] of ipVerifications.entries()) {
-      const evidence = await recordEvidence(env, ca.id, rdapEvidence(ipResults[i].result, ipResults[i].range, parsed.fingerprint_sha512));
-      await createAuditLogEntry(env, ca.id, 'whois', v.ip, v.success,
-        withEvidence(v.error || 'Initial verification passed', evidence));
-    }
+    throw e;
   }
 
   return new Response(

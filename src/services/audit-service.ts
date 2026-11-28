@@ -12,7 +12,7 @@
 
 import { Env, AuditEventType } from "../types";
 import { MAX_AUDIT_LOG_ENTRY_SIZE } from "../config"
-import { computeLeafHash, createMerkleStore, appendLeafStatements } from "../merkle";
+import { computeLeafHash, createMerkleStore, appendLeavesStatements } from "../merkle";
 import { canonicalizeJSON, generateNonce } from "../utils";
 import { sendDiscordNotification } from "../notifications"
 
@@ -91,32 +91,50 @@ function isPositionConflict(e: unknown): boolean {
   return /UNIQUE constraint failed|PRIMARY KEY|constraint failed/i.test(msg);
 }
 
-export async function createAuditLogEntry(
-  env: Env,
-  caId: number,
-  checkType: AuditEventType,
-  target: string,
-  success: boolean,
-  details: string
-): Promise<AppendedEntry> {
+export interface AuditEntryFields {
+  caId: number;
+  checkType: AuditEventType;
+  target: string;
+  success: boolean;
+  details: string;
+}
+
+/**
+ * What one append attempt writes besides the log entries: statements run
+ * first in the same batch (e.g. the row the entries are about), and the
+ * entries themselves. Called again on every retry, so it can re-read state.
+ */
+export type AppendPlan = () => Promise<{ statements: D1PreparedStatement[]; entries: AuditEntryFields[] }>;
+
+/**
+ * Append entries at consecutive tree positions, together with the plan's own
+ * statements, in one D1 batch: either all of it is written or none of it.
+ */
+export async function appendAuditEntries(env: Env, plan: AppendPlan): Promise<AppendedEntry[]> {
   const store = createMerkleStore(env);
   let lastError: unknown;
 
   for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt++) {
-    const treePosition = await store.size();
+    const { statements: own, entries: fields } = await plan();
+    const start = await store.size();
     const checkedAt = new Date().toISOString();
-    const nonce = generateNonce();
-    const entry = buildEntry({ caId, checkType, target, success, details, checkedAt, nonce, treePosition });
-    const leafHash = await computeLeafHash(entry.canonical);
+
+    const built = await Promise.all(fields.map(async (f, i) => {
+      const nonce = generateNonce();
+      const entry = buildEntry({ ...f, checkedAt, nonce, treePosition: start + i });
+      return { f, nonce, entry, leafHash: await computeLeafHash(entry.canonical), treePosition: start + i };
+    }));
 
     const statements = [
-      env.DB.prepare(`
+      ...own,
+      ...built.map(b => env.DB.prepare(`
         INSERT INTO verification_log (
           ca_id, check_type, target, success, details, checked_at,
           nonce, leaf_hash, tree_position
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(caId, checkType, target, success ? 1 : 0, entry.details, checkedAt, nonce, leafHash, treePosition),
-      ...await appendLeafStatements(env, treePosition, leafHash, checkedAt)
+      `).bind(b.f.caId, b.f.checkType, b.f.target, b.f.success ? 1 : 0, b.entry.details, checkedAt,
+              b.nonce, b.leafHash, b.treePosition)),
+      ...await appendLeavesStatements(env, start, built.map(b => b.leafHash), checkedAt)
     ];
 
     try {
@@ -131,11 +149,28 @@ export async function createAuditLogEntry(
       throw e;
     }
 
-    await sendDiscordNotification(env, checkType, target, success, entry.details);
-    return { treePosition, leafHash, checkedAt };
+    for (const b of built) {
+      await sendDiscordNotification(env, b.f.checkType, b.f.target, b.f.success, b.entry.details);
+    }
+    return built.map(b => ({ treePosition: b.treePosition, leafHash: b.leafHash, checkedAt }));
   }
 
   throw new Error(`Audit log append failed after ${MAX_APPEND_ATTEMPTS} attempts: ${lastError}`);
+}
+
+export async function createAuditLogEntry(
+  env: Env,
+  caId: number,
+  checkType: AuditEventType,
+  target: string,
+  success: boolean,
+  details: string
+): Promise<AppendedEntry> {
+  const [appended] = await appendAuditEntries(env, async () => ({
+    statements: [],
+    entries: [{ caId, checkType, target, success, details }]
+  }));
+  return appended;
 }
 
 export function buildVerificationSummary(
