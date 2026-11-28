@@ -148,7 +148,9 @@ export async function recordEvidence(env: Env, caId: number, doc: DNSEvidence | 
   try {
     return await storeEvidence(env, caId, doc);
   } catch (e) {
-    console.error("Failed to store verification evidence:", e);
+    console.error(/no such table/i.test(String(e))
+      ? "verification_evidence is missing: apply migrations/0003_verification_evidence.sql"
+      : "Failed to store verification evidence:", e);
     return null;
   }
 }

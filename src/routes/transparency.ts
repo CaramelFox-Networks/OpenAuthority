@@ -198,7 +198,8 @@ async function runSelfCheck(
   }
 
   const overallValid = localValid && checkpointValid;
-  const summary = buildVerificationSummary(localValid, checkpointValid, entriesVerified, entries.results.length, externalVerifications);
+  const summary = buildVerificationSummary(localValid, checkpointValid, entriesVerified, entries.results.length,
+    externalVerifications, checkpointError);
   const rekor = externalVerifications.filter(v => v.type === 'rekor');
 
   return new Response(JSON.stringify({

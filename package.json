@@ -10,6 +10,7 @@
     "preview": "wrangler dev",
     "test": "vitest run",
     "typecheck": "tsc -p .",
+    "e2e:build": "wrangler deploy --dry-run --outdir e2e/.build",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"
   },

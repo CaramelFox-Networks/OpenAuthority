@@ -478,6 +478,13 @@ class EndToEnd(unittest.TestCase):
         f = failed(rep)
         self.assertTrue(any(needle in x for x in f), f"expected a failure containing {needle!r}, got {f}")
 
+    def test_tiny_logs_do_not_hang(self):
+        # Regression: picking 40 distinct consistency pairs looped forever on a 4-leaf tree.
+        for n in (1, 2, 4):
+            dep = Deployment(n_entries=n, checkpoint_every=1)
+            rep, _ = run(dep, full=True)
+            self.assertEqual(failed(rep), [], rep.text())
+
     def test_log_ahead_of_latest_checkpoint(self):
         dep = Deployment(n_entries=40, checkpoint_every=7)  # 40 entries, last checkpoint at 35
         self.assertEqual(dep.checkpoints[-1]["tree_size"], 35)

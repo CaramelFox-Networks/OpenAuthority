@@ -291,12 +291,38 @@ export async function publishLatestRelease(env: Env): Promise<Release | null> {
   return release;
 }
 
+/**
+ * The latest release. If none exists yet but a checkpoint does (e.g. right
+ * after the deploy that introduced releases), build and publish it now
+ * rather than leaving the trust store unavailable until the next cron run.
+ * Concurrent callers are safe: checkpoint_id is UNIQUE.
+ */
+export async function getOrPublishLatestRelease(env: Env): Promise<Release | null> {
+  const existing = await getLatestRelease(env);
+  if (existing) return existing;
+  try {
+    await publishLatestRelease(env);
+  } catch (e) {
+    if (!/UNIQUE constraint failed/i.test(String(e))) throw e; // someone else published it first
+  }
+  return getLatestRelease(env);
+}
+
 /** The latest published release, or null if none exists yet. */
 export async function getLatestRelease(env: Env): Promise<Release | null> {
-  const row = await env.DB.prepare(`
-    SELECT id, manifest, manifest_sha256, signature, excluded
-    FROM trust_store_releases ORDER BY checkpoint_id DESC LIMIT 1
-  `).first<{ id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null }>();
+  let row: { id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null } | null;
+  try {
+    row = await env.DB.prepare(`
+      SELECT id, manifest, manifest_sha256, signature, excluded
+      FROM trust_store_releases ORDER BY checkpoint_id DESC LIMIT 1
+    `).first();
+  } catch (e) {
+    if (/no such table/i.test(String(e))) {
+      console.error("trust_store_releases is missing: apply migrations/0002_trust_store_releases.sql");
+      return null;
+    }
+    throw e;
+  }
   if (!row) return null;
   const docs = await env.DB.prepare(`
     SELECT evidence FROM trust_store_release_certificates WHERE release_id = ? ORDER BY fingerprint_sha256 ASC

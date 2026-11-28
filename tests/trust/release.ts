@@ -110,7 +110,7 @@ describe("trust store releases", () => {
 
 describe("snapshot", () => {
   it("is the latest release, and verifies", async () => {
-    expect(await generateTrustStoreSnapshot(env)).toBeNull();
+    expect(await generateTrustStoreSnapshot({ ...env, DB: createTestD1() })).toBeNull();
     await publishLatestRelease(env);
     const snap = (await generateTrustStoreSnapshot(env))!;
     expect(snap.treeHead.checkpointId).toBe(snap.manifest.checkpoint.id);
@@ -120,8 +120,19 @@ describe("snapshot", () => {
 });
 
 describe("export routes serve the release", () => {
-  it("503s before the first release", async () => {
-    expect((await handleExport(env, "json", {})).status).toBe(503);
+  it("503s before the first checkpoint, and publishes lazily after one", async () => {
+    const empty = { ...env, DB: createTestD1() };
+    expect((await handleExport(empty, "json", {})).status).toBe(503);
+    // A checkpoint exists (beforeEach) but no release yet: the first request publishes it.
+    const res = await handleExport(env, "json", {});
+    expect(res.status).toBe(200);
+    expect((await res.json()).release.id).toBe(1);
+    expect(await publishLatestRelease(env)).toBeNull(); // cron then has nothing to do
+  });
+
+  it("503s (not 500) if the releases table hasn't been migrated", async () => {
+    db.raw.exec("DROP TABLE trust_store_release_certificates; DROP TABLE trust_store_releases;");
+    expect(await getLatestRelease(env)).toBeNull();
   });
 
   it("serves every format from the same release", async () => {

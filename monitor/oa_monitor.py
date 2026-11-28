@@ -1098,7 +1098,7 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
             bad.setdefault(label, []).append(fp[:16])
         doc = docs.get(fp)
         if not doc:
-            fail("has no evidence document"); continue
+            fail("evidence document is missing"); continue
         if hashlib.sha256(jcs(doc).encode()).hexdigest() != c["evidence_sha256"]:
             fail("evidence does not match its hash")
         der = _pem_der(doc["pem"])
@@ -1119,7 +1119,7 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
                     not verify_inclusion(pos, size, bytes.fromhex(e["leaf_hash"]),
                                          [bytes.fromhex(h) for h in p["path"]], root):
                 fail("evidence entry is not proven in the checkpoint")
-    for label in ["has no evidence document", "evidence does not match its hash", "PEM does not match its fingerprints",
+    for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
                   "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
                   "evidence entry is not proven in the checkpoint"]:
         ids = bad.get(label, [])
@@ -1211,7 +1211,11 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
         ps = {(m, n) for m in [2 ** i for i in range(0, 40) if 2 ** i < n]}
         if last_size and last_size <= n:
             ps.add((last_size, n))
-        while len(ps) < (40 if full else 12) and n > 2:
+        # Random extra pairs; bounded, since a small tree has few distinct pairs.
+        want = min(40 if full else 12, len(ps) + n * (n - 1) // 2)
+        for _ in range(500):
+            if len(ps) >= want or n < 2:
+                break
             a, b = sorted(rng.sample(range(1, n + 1), 2))
             ps.add((a, b))
         return sorted(ps)

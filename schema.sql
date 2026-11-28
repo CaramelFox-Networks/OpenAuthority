@@ -73,7 +73,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_log_tree_position_unique ON verification_l
 CREATE TABLE IF NOT EXISTS trust_store_releases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   checkpoint_id INTEGER NOT NULL UNIQUE REFERENCES transparency_checkpoints(id),
-  manifest TEXT NOT NULL,           -- RFC 8785 canonical JSON; this is what is signed
+  manifest TEXT NOT NULL,           -- RFC 8785 canonical JSON (this is what is signed)
   manifest_sha256 TEXT NOT NULL,
   signature TEXT,                   -- ECDSA P-256 (IEEE P1363, base64) over manifest
   certificate_count INTEGER NOT NULL,
@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS trust_store_releases (
 CREATE TABLE IF NOT EXISTS trust_store_release_certificates (
   release_id INTEGER NOT NULL REFERENCES trust_store_releases(id),
   fingerprint_sha256 TEXT NOT NULL,
-  evidence TEXT NOT NULL,           -- canonical JSON evidence document; hashed in the manifest
+  evidence TEXT NOT NULL,           -- canonical JSON evidence document, hashed in the manifest
   PRIMARY KEY (release_id, fingerprint_sha256)
 );
 

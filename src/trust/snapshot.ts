@@ -13,7 +13,7 @@
 import { Env } from "../types";
 import { TransparencyCheckpoint } from "../merkle/types";
 import { checkpointAsTreeHead, PublishedTreeHead } from "../merkle/checkpoints";
-import { getLatestRelease, verifyRelease, Release, EvidenceDocument, ReleaseManifest } from "./release";
+import { getOrPublishLatestRelease, verifyRelease, Release, EvidenceDocument, ReleaseManifest } from "./release";
 
 // ============================================================
 // TRUST STORE SNAPSHOT
@@ -42,7 +42,7 @@ export interface TrustStoreSnapshot {
 }
 
 export async function generateTrustStoreSnapshot(env: Env): Promise<TrustStoreSnapshot | null> {
-  const release = await getLatestRelease(env);
+  const release = await getOrPublishLatestRelease(env);
   if (!release) return null;
   const cp = await env.DB.prepare("SELECT * FROM transparency_checkpoints WHERE id = ?")
     .bind(release.manifest.checkpoint.id).first<TransparencyCheckpoint>();

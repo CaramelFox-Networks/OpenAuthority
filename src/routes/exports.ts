@@ -14,7 +14,7 @@ import { Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION } from '../types';
 import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
 import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
-import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getLatestRelease, buildPemBundle, Release } from '../trust';
+import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release } from '../trust';
 
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -62,7 +62,7 @@ export async function handleExport(env: Env, format: string, corsHeaders: Record
     );
   }
 
-  const release = await getLatestRelease(env);
+  const release = await getOrPublishLatestRelease(env);
   if (!release) return noRelease(corsHeaders);
 
   const m = release.manifest;

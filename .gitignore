@@ -90,3 +90,7 @@ monitor-state.json.tmp
 monitor-report.json
 monitor-output.txt
 __pycache__/
+
+# End-to-end harness output
+e2e/.build/
+e2e/.state/

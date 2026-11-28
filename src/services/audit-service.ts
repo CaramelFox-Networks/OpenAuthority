@@ -143,7 +143,8 @@ export function buildVerificationSummary(
   checkpointValid: boolean,
   entriesVerified: number,
   totalEntries: number,
-  externalVerifications: Array<{ type: string; valid: boolean; error?: string }>
+  externalVerifications: Array<{ type: string; valid: boolean; error?: string }>,
+  checkpointError?: string
 ): string {
   const rekorResults = externalVerifications.filter(v => v.type === 'rekor');
   const rekorValid = rekorResults.filter(v => v.valid).length;
@@ -153,7 +154,7 @@ export function buildVerificationSummary(
     return "FAILED: Local audit log integrity check failed. Entries may have been tampered with.";
   }
   if (!checkpointValid) {
-    return "FAILED: Merkle tree root does not match latest checkpoint.";
+    return `FAILED: ${checkpointError || "Merkle tree root does not match latest checkpoint."}`;
   }
   if (rekorTotal > 0 && rekorValid === 0) {
     return `WARNING: ${entriesVerified} local entries verified, but Rekor anchors could not be validated.`;
