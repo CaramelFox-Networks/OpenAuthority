@@ -21,6 +21,7 @@ python3 monitor/oa_monitor.py --state monitor-state.json
 | `--full` | Check every inclusion proof and re-verify every anchor. Without it, each run checks every entry and anchor added since the last run plus a random sample of older inclusion proofs. |
 | `--report FILE` | Write a JSON report. |
 | `--no-rekor` | Skip the Rekor, RFC 3161 and epoch checks (log checks only). |
+| `--no-dns` | Skip the monitor's own DNS lookups (whether zones with unsigned evidence are signed today). |
 | `--api URL` | Monitor another instance (default `https://openauthority.dev/api`). |
 | `--epochs FILE` | Use a different `known-epochs.json`. |
 
@@ -40,7 +41,7 @@ A first run takes about two minutes, mostly fetching one Rekor entry per checkpo
 | Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or was anchored at a different time than it states. |
 | Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
 | Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), or an eligible CA left out (warning). |
-| Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two resolvers returning the record. |
+| Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two resolvers returning the record; or its DNSSEC signatures don't validate to the root trust anchor. A *warning* that unsigned evidence is for a zone signed today means the zone was signed later, or signatures were left out. |
 
 The one expected warning is that Rekor's search index omits a few entries (it is best-effort); those entries are
 fetched and verified by UUID regardless.
@@ -54,13 +55,23 @@ the two files agree.
 ## Limits
 
 - The monitor proves the log is consistent and anchored, and that each check's stored evidence supports it. For
-  zones without DNSSEC, the evidence is still the operator's account of what the resolvers said
+  DNSSEC-signed zones it validates each check's answer through the recorded DNSKEY/DS chain to the IANA root trust
+  anchor (pinned in `oa_monitor.py` as `ROOT_TRUST_ANCHORS`), so the check is proven. For zones without DNSSEC, the
+  evidence is still the operator's account of what the resolvers said
   ([`docs/VERIFICATION_EVIDENCE.md`](../docs/VERIFICATION_EVIDENCE.md)). Domain owners should watch for CAs that
   cover their names.
 - Each monitor sees only the view served to it. Comparing tree heads between independent monitors is what detects a
   log showing different histories to different people.
 - Sigstore's TUF metadata signatures are not verified; the Rekor key is accepted if it appears in the
   hash-pinned `trusted_root.json` and matches the key Rekor serves.
+
+## DNSSEC validation
+
+Implemented from RFC 4034/4035, RFC 6840 and RFC 8624 with only `cryptography`: RSA/SHA-1, RSA/SHA-256, RSA/SHA-512,
+ECDSA P-256/P-384, Ed25519 and Ed448; DS digests SHA-1, SHA-256 and SHA-384. Signatures are checked at the time the
+evidence was captured. Keys with the REVOKE flag or without the ZONE flag never sign data; a DS must be signed by an
+ancestor zone. Wildcard answers are validated by their RRSIG label count, without an NSEC proof that no closer name
+exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCHORS`.
 
 ## Tests
 
@@ -77,4 +88,5 @@ The end-to-end tests build a synthetic OpenAuthority + Rekor + TUF deployment in
 check that the monitor passes it and catches edited entries, rewritten history, removed checkpoints, re-dated
 checkpoints, late anchors, forked Rekor entries, key swaps, a changed genesis and an untrusted Rekor key.
 `test_oa_monitor_paths.py` makes every other check fail by the change it exists to catch, and covers the HTTP
-transport and the command line. RFC 3161 verification is tested against a real DigiCert token from the live log.
+transport and the command line. `test_oa_monitor_dnssec.py` builds signed zones with dnspython (an independent
+implementation, test-only) for every algorithm and failure, and validates real captured answers for the live zones. RFC 3161 verification is tested against a real DigiCert token from the live log.

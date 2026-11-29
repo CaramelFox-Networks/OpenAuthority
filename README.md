@@ -15,7 +15,8 @@ This project is intentionally experimental and research-oriented.
 ## Features
 
 - Constrained certificate authority trust model (mandatory, critical X.509 Name Constraints)
-- Continuous DNS TXT ownership verification across multiple resolvers, with DNSSEC data recorded when available
+- Continuous DNS TXT ownership verification across multiple resolvers; for DNSSEC-signed zones the answer and its
+  chain to the root are recorded, and the monitor validates them
 - RDAP verification of permitted IP ranges
 - Append-only RFC 6962 transparency log with inclusion and consistency proofs
 - Signed checkpoints anchored in Sigstore Rekor and RFC 3161

@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { VerificationResult, ResolverResult, RDAPProof } from "./types";
+import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry } from "./types";
 import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
 import { errorMessage } from "./utils/errors";
 
@@ -88,7 +88,8 @@ export function buildDNSQuery(domain: string, recordType: number): { query: Uint
   parts.push(0x00, 0x00); // NSCOUNT
   parts.push(0x00, 0x01); // ARCOUNT: the EDNS0 OPT record below
 
-  const labels = domain.split('.');
+  // The root is the empty name; a trailing dot is allowed.
+  const labels = domain.replace(/\.$/, '').split('.').filter(l => l.length > 0);
   for (const label of labels) {
     parts.push(label.length);
     for (const char of label) {
@@ -302,10 +303,11 @@ function parseTXTRdata(
 // ============================================================================
 
 async function querySingleResolver(
-  resolverUrl: string, 
-  domain: string
+  resolverUrl: string,
+  domain: string,
+  recordType: number = 16
 ): Promise<{ records: string[]; responseTime: number; response: string; url: string; authenticated: boolean; signatures: number }> {
-  const { query, id } = buildDNSQuery(domain, 16);
+  const { query, id } = buildDNSQuery(domain, recordType);
 
   const queryBase64 = btoa(String.fromCharCode(...query))
     .replace(/\+/g, '-')
@@ -430,13 +432,15 @@ export async function verifyDNSTXT(
       };
     }
     if (label.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all };
+      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
+               ...await chainIfSigned(txtRecordDomain, label.resolverResults) };
     }
 
     const apex = await queryDNSTXTMultiResolver(domain);
     all.push(...apex.resolverResults);
     if (apex.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all };
+      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
+               ...await chainIfSigned(domain, apex.resolverResults) };
     }
 
     return {
@@ -451,6 +455,53 @@ export async function verifyDNSTXT(
       resolverResults: all
     };
   }
+}
+
+// ============================================================================
+// DNSSEC CHAIN CAPTURE
+// ============================================================================
+//
+// When a matching TXT answer carries RRSIGs, record the DNSKEY and DS answers
+// for every name from the queried one up to the root, as they were at check
+// time. They are signed data, so any resolver will do and none is trusted:
+// a monitor validates the whole chain offline against the root trust anchor
+// (monitor/oa_monitor.py). Names that are not zone cuts simply return no
+// DNSKEY / DS.
+
+const DNS_TYPE_DS = 43;
+const DNS_TYPE_DNSKEY = 48;
+
+/** "_openauthority.example.com" -> ["_openauthority.example.com", "example.com", "com", "."] */
+export function dnssecChainNames(qname: string): string[] {
+  const labels = qname.replace(/\.$/, '').split('.').filter(l => l.length > 0);
+  return [...labels.map((_, i) => labels.slice(i).join('.')), '.'];
+}
+
+async function queryChainEntry(name: string, type: "DNSKEY" | "DS"): Promise<DnssecChainEntry> {
+  let lastError = "";
+  for (const resolver of DNS_RESOLVERS.slice(0, 2)) {
+    try {
+      const r = await querySingleResolver(resolver.url, name, type === "DNSKEY" ? DNS_TYPE_DNSKEY : DNS_TYPE_DS);
+      return { name, type, resolver: resolver.name, response: r.response };
+    } catch (e) {
+      lastError = `${resolver.name}: ${errorMessage(e)}`;
+    }
+  }
+  return { name, type, error: lastError };
+}
+
+export async function captureDnssecChain(qname: string): Promise<DnssecChainEntry[]> {
+  const queries: Array<Promise<DnssecChainEntry>> = [];
+  for (const name of dnssecChainNames(qname)) {
+    queries.push(queryChainEntry(name, "DNSKEY"));
+    if (name !== '.') queries.push(queryChainEntry(name, "DS"));
+  }
+  return Promise.all(queries);
+}
+
+async function chainIfSigned(qname: string, results: ResolverResult[]): Promise<{ dnssecChain?: DnssecChainEntry[] }> {
+  if (!results.some(r => r.success && Number(r.signatures) > 0)) return {};
+  return { dnssecChain: await captureDnssecChain(qname) };
 }
 
 async function computeHash(text: string): Promise<string> {

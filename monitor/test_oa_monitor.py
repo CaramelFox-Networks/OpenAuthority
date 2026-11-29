@@ -454,6 +454,7 @@ class Deployment:
 def run(dep, state=None, **kw):
     state = {} if state is None else state
     http = dep.transport()
+    kw.setdefault("live_dns", False)
     rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), state,
                 require_rfc3161=False, seed=1, **kw)
     return rep, state

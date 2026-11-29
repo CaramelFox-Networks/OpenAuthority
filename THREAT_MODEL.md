@@ -130,7 +130,8 @@ Mitigations currently include:
 - multi-resolver verification (two resolvers must return the record; one resolver gets one vote),
 - hardened DNS response parsing,
 - and stored evidence: every resolver's raw response is kept and committed to by the log entry, queried with the
-  DNSSEC OK bit so signed zones carry RRSIGs (`docs/VERIFICATION_EVIDENCE.md`).
+  DNSSEC OK bit; for signed zones the DNSKEY/DS chain to the root is recorded too, and the monitor validates the answer
+  against the IANA root trust anchor (`docs/VERIFICATION_EVIDENCE.md`).
 
 OpenAuthority does not currently defend against:
 - nation-state DNS interception,
@@ -169,7 +170,7 @@ being caught by a monitor:
 | Put a CA in the trust store that the log doesn't support | Yes: the monitor recomputes every release from the log. |
 | Sign a tree head that isn't a published checkpoint | Yes, if it surfaces: only checkpoints are signed, and all are in Rekor. |
 | Swap the signing key | Yes: the key is pinned in `monitor/known-epochs.json`. |
-| Log a fabricated successful DNS check | For DNSSEC-signed zones, checkable from the stored RRSIGs; otherwise only by the domain owner. |
+| Log a fabricated successful DNS check | For DNSSEC-signed zones, yes: the monitor validates the stored answer to the root trust anchor. For unsigned zones, only by the domain owner; the monitor warns if a zone with unsigned evidence is signed today. |
 | Show different views to different monitors | Only if monitors compare notes (see above). |
 
 ---

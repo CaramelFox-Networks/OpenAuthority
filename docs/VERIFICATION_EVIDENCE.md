@@ -22,6 +22,16 @@ before November 2026 carry no evidence.)
     { "resolver": "Cloudflare", "query": "_openauthority.example.com", "url": "https://…?dns=…",
       "ok": true, "response": "<raw DNS message, base64>", "authenticated": false, "signatures": 0 },
     { "resolver": "Quad9", "query": "_openauthority.example.com", "ok": false, "error": "HTTP 503" }
+  ],
+  // only when the matching answer was DNSSEC-signed
+  "dnssec_chain": [
+    { "name": "_openauthority.example.com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": "_openauthority.example.com", "type": "DS", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": "example.com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": "example.com", "type": "DS", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": "com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": "com", "type": "DS", "resolver": "Cloudflare", "response": "<base64>" },
+    { "name": ".", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" }
   ]
 }
 ```
@@ -30,6 +40,11 @@ Every resolver's raw DNS-over-HTTPS response is kept, for the `_openauthority` l
 apex. Queries carry EDNS0 with the DNSSEC OK bit and set AD, so signed zones return RRSIGs and validating resolvers
 report validation. A check succeeds when at least two resolvers return the expected record for the same name.
 
+When the matching answer carries RRSIGs, the check also records the DNSKEY and DS answers for every name from the
+queried one up to the root, as they were at that moment (`dnssec_chain`; names that are not zone cuts just return
+nothing). These are signed data, so it doesn't matter which resolver returned them. An entry that could not be fetched
+has an `error` instead of a `response`.
+
 ## RDAP evidence
 
 The registry's full RDAP response for the constrained range, which server answered, and the network it described
@@ -37,8 +52,16 @@ The registry's full RDAP response for the constrained range, which server answer
 
 ## What it proves
 
-DoH responses are not signed by the resolvers, so for an unsigned zone the evidence is still the operator's account
-of what the resolvers said, but a specific, checkable one: the [monitor](../monitor/README.md) parses the raw messages
-itself and confirms the right name was asked and at least two resolvers returned the right record for the right
-certificate. For DNSSEC-signed zones, the RRSIGs in the responses let anyone check the answer independently of the
-operator (full chain validation needs the zone's DNSKEY/DS chain, which is not stored).
+**DNSSEC-signed zones: proof.** The [monitor](../monitor/README.md) validates the signed TXT answer through the
+recorded chain to the IANA root trust anchor (KSK-2017 and KSK-2024), as of `captured_at`. A passing check proves the
+zone's owner published the record at that time; neither the operator nor any resolver could have produced it. Evidence
+whose signatures don't validate fails the monitor. (Evidence recorded before the chain was added has RRSIGs but no
+chain, and is reported as such.)
+
+**Unsigned zones: an account.** DoH responses are not signed by the resolvers, so the evidence is still the operator's
+account of what the resolvers said, but a specific, checkable one: the monitor parses the raw messages itself and
+confirms the right name was asked and at least two resolvers returned the right record for the right certificate. The
+monitor also looks up, itself, whether each such zone is signed today, and warns if it is: either the zone was signed
+later, or signatures were left out of the evidence.
+
+Domain owners who want their checks to be provable rather than reported should sign their zone with DNSSEC.

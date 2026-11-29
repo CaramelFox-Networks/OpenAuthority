@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### DNSSEC
+- When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
+  the evidence (`dnssec_chain`).
+- The monitor validates that evidence to the IANA root trust anchor as of the check time (RFC 4034/4035, 6840, 8624;
+  RSA, ECDSA, EdDSA), failing on signatures that don't validate, and warns when unsigned evidence is for a zone that is
+  signed today (`--no-dns` to skip its own lookups).
+- Fix: the monitor's own DNS queries now set the EDNS0 DNSSEC OK flag correctly.
+
 ## 2.0.0 — 2026-11-29
 
 A major release. The transparency log, the trust store and verification were reworked so that every trust
