@@ -20,7 +20,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest import mock
+import unittest.mock as mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_monitor as M  # noqa: E402
