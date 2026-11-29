@@ -14,15 +14,12 @@ This project is intentionally experimental and research-oriented.
 
 ## Features
 
-- Constrained certificate authority trust model
-- Continuous DNS TXT ownership verification
-- Multi-resolver verification support
-- Append-only transparency log with Merkle proofs
-- External timestamp anchoring support (RFC3161/Rekor)
-- Reproducible trust store exports
-- Signed export manifests
+- Constrained certificate authority trust model (mandatory, critical X.509 Name Constraints)
+- Continuous DNS TXT ownership verification across multiple resolvers, with DNSSEC data recorded when available
+- RDAP verification of permitted IP ranges
+- Append-only RFC 6962 transparency log with inclusion and consistency proofs
 - Signed checkpoints anchored in Sigstore Rekor and RFC 3161
-- Trust store releases bound to the log, with per-CA evidence
+- Trust store releases derived from the log: signed, reproducible, with per-CA evidence and inclusion proofs
 - Raw DNS / RDAP evidence for every check
 - An independent monitor
 - Cloudflare Workers + D1 deployment model
@@ -54,12 +51,25 @@ This project exists to explore constrained trust distribution and transparency m
 
 ## Architecture Overview
 
-Certificate authorities are verified using DNS TXT proofs and periodically re-validated. Successful verification events are recorded in an append-only audit log protected by:
-- signed checkpoints anchored in Rekor and RFC 3161,
-- Merkle tree inclusion proofs,
-- and optional external timestamp anchoring.
+Certificate authorities are verified using DNS TXT proofs (and RDAP for IP ranges) and periodically re-validated.
+Every verification and status change is recorded in an append-only RFC 6962 audit log protected by:
+- signed, chained checkpoints anchored in Rekor and RFC 3161,
+- Merkle tree inclusion and consistency proofs.
 
-Trust store exports are deterministic and independently verifiable.
+Which CAs are trusted is derived from that log, so trust store exports are deterministic and independently
+verifiable.
+
+To be accepted, a CA must:
+- mark its Name Constraints extension critical;
+- permit at least one dNSName (or exclude all DNS names with a zero-length dNSName and permit IP ranges);
+- publish `openauthority-ca-sha512=<SHA-512 fingerprint>` as a TXT record at `_openauthority.<domain>` (or at
+  `<domain>`) for each permitted domain;
+- for each permitted IP range, carry the same fingerprint in the remarks of an RDAP registration covering the range;
+- keep any rfc822Name (email) constraints within its permitted DNS names.
+
+A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
+active CAs are checked every 24 hours. A CA drops out of exports if its last successful check is more than 48 hours
+old, and is revoked after 3 consecutive failed checks.
 
 ---
 
@@ -110,11 +120,16 @@ Install dependencies:
 npm install
 ```
 
-Create a local Wrangler configuration:
+Edit `wrangler.toml` for your account: the D1 `database_id`, the route, and `TIMESTAMP_SERVICE_URL`. Set the
+signing keys as secrets (`SIGNING_PRIVATE_KEY`, PKCS#8 base64; `SIGNING_PUBLIC_KEY`, SPKI base64):
 
 ```bash
-cp wrangler-example.toml wrangler.toml
+wrangler secret put SIGNING_PRIVATE_KEY
+wrangler secret put SIGNING_PUBLIC_KEY
 ```
+
+Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
+`CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change.
 
 Create the database schema (new installs):
 
@@ -130,7 +145,7 @@ npm run db:migrate -- --remote        # wrangler d1 migrations apply openauthori
 ```
 
 `migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position (see
-`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 and 0003 itself if
+`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 to 0004 itself if
 they are missing, so exports keep working if a migration hasn't been applied. Migration files contain no SQL comments.
 
 Run locally:
@@ -142,7 +157,7 @@ wrangler dev
 Check, test and deploy:
 
 ```bash
-npm run typecheck && npm test
+npm run typecheck && npm run test:coverage
 python3 -m unittest discover -s monitor
 wrangler deploy
 ```
