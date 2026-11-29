@@ -65,6 +65,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -881,6 +882,11 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
 
 EVIDENCE_REF = re.compile(r"\[evidence sha256:([0-9a-f]{64})\]")
 
+# A DNS check counts only if two of these independent public resolvers, told apart by the host the
+# evidence says was queried, returned the record. The operator's own resolver may appear in the
+# evidence as a witness but never counts (src/verification.ts applies the same rule).
+INDEPENDENT_DOH_HOSTS = frozenset({"cloudflare-dns.com", "dns.google", "dns.quad9.net"})
+
 
 def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
     """Read a (possibly compressed) DNS name; returns (name, offset after it)."""
@@ -1327,11 +1333,14 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
                     q = r.get("query", "").lower()
                     signed += msg["rrsigs"] > 0
                     authenticated += msg["ad"]
+                    host = urllib.parse.urlsplit(r.get("url") or "").hostname
+                    if host not in INDEPENDENT_DOH_HOSTS or r.get("witness"):
+                        continue   # the operator's own resolver (a witness) never counts
                     if msg["is_response"] and msg["questions"] == [q] and any(
                             re.sub(r"\s+", "", t).lower() == want.lower() for t in msg["txt"]):
-                        agree.setdefault(q, set()).add(r["resolver"])
+                        agree.setdefault(q, set()).add(host)
                 if not any(len(v) >= 2 for v in agree.values()):
-                    fail("raw responses do not show 2 resolvers returning the record")
+                    fail("raw responses do not show 2 independent resolvers returning the record")
                 status, detail = validate_dns_evidence(doc)
                 dnssec[status] = dnssec.get(status, 0) + 1
                 if status == "unsigned":
@@ -1352,7 +1361,7 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
     for label in ["evidence is not retrievable", "evidence does not match the hash in its entry",
                   "evidence result differs from the entry", "evidence is for a different check",
                   "evidence expects another certificate's record", "evidence expects another certificate's hash",
-                  "raw responses do not show 2 resolvers returning the record",
+                  "raw responses do not show 2 independent resolvers returning the record",
                   "evidence's DNSSEC signatures do not validate to the root",
                   "RDAP response does not contain the hash in its remarks"]:
         ids = bad.get(label, [])

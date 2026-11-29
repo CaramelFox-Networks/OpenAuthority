@@ -497,7 +497,7 @@ class Evidence(unittest.TestCase):
             d["responses"][0]["response"] = base64.b64encode(b"\x00\x01").decode()
         self.rewrite(dep, garble)
         # Two resolvers remain, one garbled: no longer two agreeing
-        self.assertIn("raw responses do not show 2 resolvers", self.problems(dep))
+        self.assertIn("raw responses do not show 2 independent resolvers", self.problems(dep))
 
     def rdap_deployment(self, doc_fn=lambda d: d, success=True):
         dep = self.deployment()

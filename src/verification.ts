@@ -14,13 +14,20 @@ import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry } from 
 import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
 import { errorMessage } from "./utils/errors";
 
-// Multi-resolver DNS validators
-const DNS_RESOLVERS = [
+// Multi-resolver DNS validators.
+//
+// Only independent public resolvers count toward MIN_RESOLVER_AGREEMENT. The
+// operator's own resolver is a witness: it is queried and its answer kept in
+// the evidence, but it never decides a check, so the operator can't tip one.
+// The monitor enforces the same rule (monitor/oa_monitor.py,
+// INDEPENDENT_DOH_HOSTS).
+interface DnsResolver { name: string; url: string; witness?: boolean }
+export const DNS_RESOLVERS: readonly DnsResolver[] = [
   { name: "Cloudflare", url: "https://cloudflare-dns.com/dns-query" },
   { name: "Google", url: "https://dns.google/dns-query" },
   // Port 443: requests to :5053 timed out from Workers on every check.
   { name: "Quad9", url: "https://dns.quad9.net/dns-query" },
-  { name: "CaramelFox", url: "https://root.dns.caramelfox.net/dns-query" },
+  { name: "CaramelFox", url: "https://root.dns.caramelfox.net/dns-query", witness: true },
 ];
 
 const MIN_RESOLVER_AGREEMENT = 2;
@@ -371,21 +378,25 @@ async function queryDNSTXTMultiResolver(domain: string): Promise<{
         url: result.url,
         response: result.response,
         authenticated: result.authenticated,
-        signatures: result.signatures
+        signatures: result.signatures,
+        ...(resolver.witness ? { witness: true } : {})
       });
 
-      // Each resolver gets at most one vote per distinct record. Without this,
-      // a single resolver returning the same TXT record twice would satisfy
-      // MIN_RESOLVER_AGREEMENT on its own.
-      for (const record of new Set(result.records)) {
-        allRecords.set(record, (allRecords.get(record) || 0) + 1);
+      // Witnesses don't vote. Each other resolver gets at most one vote per
+      // distinct record; without this, a single resolver returning the same
+      // TXT record twice would satisfy MIN_RESOLVER_AGREEMENT on its own.
+      if (!resolver.witness) {
+        for (const record of new Set(result.records)) {
+          allRecords.set(record, (allRecords.get(record) || 0) + 1);
+        }
       }
     } catch (e) {
       resolverResults.push({
         resolver: resolver.name,
         success: false,
         query: domain,
-        error: errorMessage(e)
+        error: errorMessage(e),
+        ...(resolver.witness ? { witness: true } : {})
       });
     }
   });
@@ -407,7 +418,8 @@ function recordMatches(record: string, expectedHash: string): boolean {
 
 /**
  * Look for `openauthority-ca-sha512=<hash>` at `_openauthority.<domain>`, then
- * at the apex. A record counts only if MIN_RESOLVER_AGREEMENT resolvers return it.
+ * at the apex. A record counts only if MIN_RESOLVER_AGREEMENT independent
+ * resolvers return it (witnesses are recorded but don't count).
  * Every resolver's raw response is returned in resolverResults, so callers can
  * keep it as evidence.
  */
@@ -423,12 +435,12 @@ export async function verifyDNSTXT(
     const label = await queryDNSTXTMultiResolver(txtRecordDomain);
     all.push(...label.resolverResults);
 
-    const successfulResolvers = label.resolverResults.filter(r => r.success).length;
+    const successfulResolvers = label.resolverResults.filter(r => r.success && !r.witness).length;
     console.log(`[Verify] Found ${label.records.length} agreed TXT records from ${successfulResolvers} resolvers`);
     if (successfulResolvers < MIN_RESOLVER_AGREEMENT) {
       return {
         success: false, domain, expectedHash,
-        error: `Insufficient resolver responses: ${successfulResolvers}/${MIN_RESOLVER_AGREEMENT} required`,
+        error: `Insufficient independent resolver responses: ${successfulResolvers}/${MIN_RESOLVER_AGREEMENT} required`,
         resolverResults: all
       };
     }
@@ -446,7 +458,7 @@ export async function verifyDNSTXT(
 
     return {
       success: false, domain, expectedHash,
-      error: `No matching TXT record found across ${successfulResolvers} resolvers. Expected: ${TXT_RECORD_PREFIX}${expectedHash}`,
+      error: `No matching TXT record found across ${successfulResolvers} independent resolvers. Expected: ${TXT_RECORD_PREFIX}${expectedHash}`,
       resolverResults: all
     };
   } catch (e) {

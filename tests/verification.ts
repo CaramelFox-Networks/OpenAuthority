@@ -175,6 +175,33 @@ describe("verifyDNSTXT resolver agreement", () => {
     expect(result.success).toBe(true);
   });
 
+  it("never counts the operator's own resolver (a witness) toward agreement", async () => {
+    stubResolvers({
+      "cloudflare-dns.com": [TXT],
+      "dns.google": [],
+      "quad9": [],
+      "caramelfox": [TXT]           // agrees with Cloudflare, but doesn't vote
+    });
+    const r = await verifyDNSTXT("example.com", HASH);
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/across 3 independent resolvers/);
+    expect(r.resolverResults!.filter(x => x.witness).map(x => x.resolver)).toEqual(["CaramelFox", "CaramelFox"]);
+  });
+
+  it("needs two independent resolvers answering, whatever the witness says", async () => {
+    stubResolvers({ "cloudflare-dns.com": [TXT], "dns.google": "error", "quad9": "error", "caramelfox": [TXT] });
+    const r = await verifyDNSTXT("example.com", HASH);
+    expect(r.error).toBe("Insufficient independent resolver responses: 1/2 required");
+    expect(r.resolverResults!.find(x => x.resolver === "CaramelFox")).toMatchObject({ success: true, witness: true });
+  });
+
+  it("marks a failed witness response as a witness too", async () => {
+    stubResolvers({ "cloudflare-dns.com": [TXT], "dns.google": [TXT], "quad9": [TXT], "caramelfox": "error" });
+    const r = await verifyDNSTXT("example.com", HASH);
+    expect(r.success).toBe(true);
+    expect(r.resolverResults!.find(x => x.resolver === "CaramelFox")).toMatchObject({ success: false, witness: true });
+  });
+
   it("fails when only one resolver has the record", async () => {
     stubResolvers({
       "cloudflare-dns.com": [TXT],

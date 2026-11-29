@@ -38,7 +38,13 @@ before November 2026 carry no evidence.)
 
 Every resolver's raw DNS-over-HTTPS response is kept, for the `_openauthority` label and, if that had no match, the
 apex. Queries carry EDNS0 with the DNSSEC OK bit and set AD, so signed zones return RRSIGs and validating resolvers
-report validation. A check succeeds when at least two resolvers return the expected record for the same name.
+report validation. A check succeeds when at least two **independent** public resolvers (Cloudflare, Google, Quad9)
+return the expected record for the same name.
+
+The operator's own resolver (CaramelFox) is queried too, but only as a **witness**: its answer is kept in the evidence
+(`"witness": true`) and never counts toward the two, so the operator can't decide a check. The monitor applies the same
+rule independently, telling resolvers apart by the host each response's `url` names, so an independent resolver can't
+be counted twice and the operator's resolver can't be counted at all.
 
 When the matching answer carries RRSIGs, the check also records the DNSKEY and DS answers for every name from the
 queried one up to the root, as they were at that moment (`dnssec_chain`; names that are not zone cuts just return
@@ -60,7 +66,7 @@ chain, and is reported as such.)
 
 **Unsigned zones: an account.** DoH responses are not signed by the resolvers, so the evidence is still the operator's
 account of what the resolvers said, but a specific, checkable one: the monitor parses the raw messages itself and
-confirms the right name was asked and at least two resolvers returned the right record for the right certificate. The
+confirms the right name was asked and at least two independent resolvers returned the right record for the right certificate. The
 monitor also looks up, itself, whether each such zone is signed today, and warns if it is: either the zone was signed
 later, or signatures were left out of the evidence.
 
