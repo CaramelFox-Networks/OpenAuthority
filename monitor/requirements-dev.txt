@@ -1,3 +1,5 @@
-# Test-only: coverage measurement for CI (the monitor itself needs only requirements.txt).
+# Test-only: coverage measurement for CI, and dnspython as an independent DNSSEC
+# implementation to build signed test zones (the monitor itself needs only requirements.txt).
 -r requirements.txt
 coverage==7.17.5
+dnspython==2.9.2

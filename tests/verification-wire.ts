@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { verifyDNSTXT, verifyWHOIS, extractBaseDomain } from "../src/verification";
+import { verifyDNSTXT, verifyWHOIS, extractBaseDomain, buildDNSQuery, dnssecChainNames, captureDnssecChain } from "../src/verification";
+import { dnsEvidence } from "../src/services/evidence";
 
 // The DNS wire-format parser and the DoH / RDAP transport, through the public
 // verifiers, with every resolver answering the same crafted bytes.
@@ -151,6 +152,74 @@ describe("record matching", () => {
     const r = await resolve(q => packet(q, { answers: [0xc0, 0x0c, ...u16(16), ...u16(1), 0, 0, 0, 60, ...u16(spf.length + 1), spf.length, ...spf] }));
     expect(r.success).toBe(false);
     expect(r.resolverResults![0].records).toEqual(["v=spf1 -all"]);
+  });
+});
+
+describe("DNSSEC chain capture", () => {
+  const rrsig = [0xc0, 0x0c, ...u16(46), ...u16(1), 0, 0, 0, 60, ...u16(4), 1, 2, 3, 4];
+  const txtAnswer = (q: Uint8Array) => {
+    const t = new TextEncoder().encode(TXT);
+    return [0xc0, 0x0c, ...u16(16), ...u16(1), 0, 0, 0, 60, ...u16(t.length + 1), t.length, ...t];
+  };
+  const qtype = (q: Uint8Array) => { const qs = question(q); return (qs[qs.length - 4] << 8) | qs[qs.length - 3]; };
+  const qname = (q: Uint8Array) => {
+    const out: string[] = [];
+    for (let i = 12; q[i] !== 0; i += q[i] + 1) out.push(new TextDecoder().decode(q.slice(i + 1, i + 1 + q[i])));
+    return out.join(".") || ".";
+  };
+
+  it("lists every name from the query up to the root", () => {
+    expect(dnssecChainNames("_openauthority.example.com")).toEqual(["_openauthority.example.com", "example.com", "com", "."]);
+    expect(dnssecChainNames("example.com.")).toEqual(["example.com", "com", "."]);
+  });
+
+  it("encodes the root as the empty name", () => {
+    const { query } = buildDNSQuery(".", 48);
+    expect([...query.slice(12, 15)]).toEqual([0, 0, 48]);
+  });
+
+  it("records DNSKEY and DS answers up to the root when the matching answer is signed", async () => {
+    const seen: string[] = [];
+    const r = await resolve(q => {
+      if (qtype(q) !== 16) seen.push(`${qname(q)}/${qtype(q)}`);
+      return packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] });
+    });
+    expect(r.success).toBe(true);
+    expect(r.dnssecChain!.map(e => `${e.name}/${e.type}`)).toEqual([
+      "_openauthority.example.com/DNSKEY", "_openauthority.example.com/DS",
+      "example.com/DNSKEY", "example.com/DS", "com/DNSKEY", "com/DS", "./DNSKEY"
+    ]);
+    expect(r.dnssecChain!.every(e => e.resolver === "Cloudflare" && e.response)).toBe(true);
+    expect(new Set(seen).size).toBe(7);
+    // ...and it is kept in the evidence document
+    expect(dnsEvidence(r, HASH).dnssec_chain).toHaveLength(7);
+  });
+
+  it("records no chain for unsigned answers", async () => {
+    const r = await resolve(q => packet(q));
+    expect(r.success).toBe(true);
+    expect(r.dnssecChain).toBeUndefined();
+    expect(dnsEvidence(r, HASH).dnssec_chain).toBeUndefined();
+  });
+
+  it("captures the chain for the apex when the record is found there", async () => {
+    const r = await resolve(q => qname(q).startsWith("_openauthority")
+      ? packet(q, { an: 0, answers: [] })
+      : packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] }));
+    expect(r.success).toBe(true);
+    expect(r.dnssecChain![0].name).toBe("example.com");
+  });
+
+  it("falls back to a second resolver, and records an entry it could not fetch", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const q = decodeQuery(String(url));
+      if (String(url).includes("cloudflare")) return new Response("down", { status: 503 });
+      if (qname(q) === "com") return new Response("down", { status: 500 });
+      return new Response(packet(q) as BlobPart);
+    }));
+    const chain = await captureDnssecChain("example.com");
+    expect(chain.find(e => e.name === "example.com" && e.type === "DNSKEY")!.resolver).toBe("Google");
+    expect(chain.find(e => e.name === "com" && e.type === "DS")).toEqual({ name: "com", type: "DS", error: "Google: HTTP 500" });
   });
 });
 

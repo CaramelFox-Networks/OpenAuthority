@@ -82,6 +82,18 @@ export interface VerificationResult {
   foundHash?: string;
   error?: string;
   resolverResults?: ResolverResult[];
+  /** DNSKEY / DS answers from the zone up to the root, for offline DNSSEC validation */
+  dnssecChain?: DnssecChainEntry[];
+}
+
+/** One DNSKEY or DS answer of a DNSSEC chain, as a resolver returned it. */
+export interface DnssecChainEntry {
+  name: string;
+  type: "DNSKEY" | "DS";
+  resolver?: string;
+  /** Raw DNS response (wire format, base64) */
+  response?: string;
+  error?: string;
 }
 
 // Multi-resolver DNS validation 

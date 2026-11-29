@@ -935,7 +935,352 @@ def parse_dns_txt(data: bytes) -> dict:
             "txt": txt, "rrsigs": sigs}
 
 
-def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
+# ======================================================================
+# DNSSEC validation (RFC 4033-4035, RFC 6840, RFC 8624)
+# ======================================================================
+#
+# A DNS check's evidence holds each resolver's raw TXT answer and, when the
+# answer was signed, the DNSKEY and DS answers for every name up to the root
+# as they were at check time. Here the signed TXT answer is validated from the
+# IANA root trust anchor down, as of the time the check ran, with no trust in
+# any resolver or in the operator. Implemented from the RFCs; it shares no
+# code with the service.
+
+# IANA root zone KSKs, as DS records (key tag, algorithm, digest type, digest).
+# KSK-2017 and KSK-2024; https://data.iana.org/root-anchors/root-anchors.xml
+ROOT_TRUST_ANCHORS = (
+    (20326, 8, 2, "e06d44b80b8f1d39a95c0b0d7c65d08458e880409bbc683457104237c7f8ec8d"),
+    (38696, 8, 2, "683d2d0acb8c9b712a1948b27f741219298d0a450d612c483af444a4c0fb2b16"),
+)
+
+T_TXT, T_OPT, T_DS, T_RRSIG, T_DNSKEY = 16, 41, 43, 46, 48
+DNSKEY_ZONE, DNSKEY_REVOKE = 0x0100, 0x0080
+
+
+class DnssecError(Exception):
+    pass
+
+
+@dataclass
+class RR:
+    name: str        # lower case, no trailing dot; "" is the root
+    rtype: int
+    rclass: int
+    ttl: int
+    rdata: bytes
+    msg: bytes       # the whole message, for names inside RDATA
+    rdata_off: int
+
+
+def dns_rrs(data: bytes) -> list[RR]:
+    """Every resource record in a DNS response (answer, authority, additional), except OPT."""
+    if len(data) < 12:
+        raise ValueError("short")
+    qd, counts = (data[4] << 8) | data[5], [(data[i] << 8) | data[i + 1] for i in (6, 8, 10)]
+    off = 12
+    for _ in range(qd):
+        _, off = _dns_name(data, off)
+        off += 4
+    out = []
+    for _ in range(sum(counts)):
+        name, off = _dns_name(data, off)
+        if off + 10 > len(data):
+            raise ValueError("truncated record")
+        rtype, rclass = (data[off] << 8) | data[off + 1], (data[off + 2] << 8) | data[off + 3]
+        ttl = int.from_bytes(data[off + 4:off + 8], "big")
+        rdlen = (data[off + 8] << 8) | data[off + 9]
+        if off + 10 + rdlen > len(data):
+            raise ValueError("truncated RDATA")
+        if rtype != T_OPT:
+            out.append(RR(name.lower().rstrip("."), rtype, rclass, ttl, data[off + 10:off + 10 + rdlen], data, off + 10))
+        off += 10 + rdlen
+    return out
+
+
+def name_wire(name: str) -> bytes:
+    """Canonical (RFC 4034 §6.2) wire form: lower case, uncompressed."""
+    out = b""
+    for label in [l for l in name.lower().split(".") if l]:
+        out += bytes([len(label)]) + label.encode("ascii")
+    return out + b"\x00"
+
+
+def _labels(name: str) -> list[str]:
+    return [l for l in name.split(".") if l]
+
+
+def _in_zone(name: str, zone: str) -> bool:
+    return zone == "" or name == zone or name.endswith("." + zone)
+
+
+@dataclass
+class RRSIG:
+    covered: int
+    algorithm: int
+    labels: int
+    original_ttl: int
+    expiration: int
+    inception: int
+    key_tag: int
+    signer: str
+    signature: bytes
+    signed_prefix: bytes    # RDATA up to the signature, signer name in canonical form
+
+
+def parse_rrsig(rr: RR) -> RRSIG:
+    d = rr.rdata
+    if len(d) < 19:
+        raise ValueError("short RRSIG")
+    signer, end = _dns_name(rr.msg, rr.rdata_off + 18)
+    signer = signer.lower().rstrip(".")
+    sig = rr.msg[end:rr.rdata_off + len(d)]
+    return RRSIG((d[0] << 8) | d[1], d[2], d[3], int.from_bytes(d[4:8], "big"), int.from_bytes(d[8:12], "big"),
+                 int.from_bytes(d[12:16], "big"), (d[16] << 8) | d[17], signer, sig, d[:18] + name_wire(signer))
+
+
+def key_tag(dnskey_rdata: bytes) -> int:
+    """RFC 4034 Appendix B."""
+    acc = sum(b << 8 if i % 2 == 0 else b for i, b in enumerate(dnskey_rdata))
+    return (acc + (acc >> 16)) & 0xFFFF
+
+
+def ds_digest(owner: str, dnskey_rdata: bytes, digest_type: int) -> Optional[str]:
+    data = name_wire(owner) + dnskey_rdata
+    fn = {1: hashlib.sha1, 2: hashlib.sha256, 4: hashlib.sha384}.get(digest_type)
+    return fn(data).hexdigest() if fn else None
+
+
+def _serial_le(a: int, b: int) -> bool:
+    """a <= b in RFC 1982 serial arithmetic (32 bit), as RRSIG times are."""
+    return (b - a) % 2**32 < 2**31
+
+
+def verify_dnssec_signature(algorithm: int, key: bytes, sig: bytes, data: bytes) -> bool:
+    """RFC 8624 algorithms: RSA (5, 7, 8, 10), ECDSA (13, 14), EdDSA (15, 16)."""
+    from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, padding, rsa
+    try:
+        if algorithm in (5, 7, 8, 10):
+            if key[0] == 0:
+                elen, rest = int.from_bytes(key[1:3], "big"), key[3:]
+            else:
+                elen, rest = key[0], key[1:]
+            e, n = int.from_bytes(rest[:elen], "big"), int.from_bytes(rest[elen:], "big")
+            h = {5: hashes.SHA1(), 7: hashes.SHA1(), 8: hashes.SHA256(), 10: hashes.SHA512()}[algorithm]
+            rsa.RSAPublicNumbers(e, n).public_key().verify(sig, data, padding.PKCS1v15(), h)
+            return True
+        if algorithm in (13, 14):
+            curve, h, size = (ec.SECP256R1(), hashes.SHA256(), 32) if algorithm == 13 else \
+                (ec.SECP384R1(), hashes.SHA384(), 48)
+            if len(sig) != 2 * size or len(key) != 2 * size:
+                return False
+            pub = ec.EllipticCurvePublicKey.from_encoded_point(curve, b"\x04" + key)
+            pub.verify(encode_dss_signature(int.from_bytes(sig[:size], "big"), int.from_bytes(sig[size:], "big")),
+                       data, ec.ECDSA(h))
+            return True
+        if algorithm == 15:
+            ed25519.Ed25519PublicKey.from_public_bytes(key).verify(sig, data)
+            return True
+        if algorithm == 16:
+            ed448.Ed448PublicKey.from_public_bytes(key).verify(sig, data)
+            return True
+    except (InvalidSignature, ValueError, IndexError):
+        return False
+    return False
+
+
+def rrset_signed_data(sig: RRSIG, owner: str, rtype: int, rclass: int, rdatas: list[bytes]) -> bytes:
+    """RFC 4034 §3.1.8.1 / §6: what an RRSIG signs (RDATA of these types contains no names)."""
+    labels = _labels(owner)
+    if sig.labels < len(labels):      # wildcard expansion (RFC 4035 §5.3.2)
+        owner = ".".join(["*"] + labels[len(labels) - sig.labels:])
+    head = name_wire(owner) + rtype.to_bytes(2, "big") + rclass.to_bytes(2, "big") + sig.original_ttl.to_bytes(4, "big")
+    return sig.signed_prefix + b"".join(head + len(rd).to_bytes(2, "big") + rd for rd in sorted(set(rdatas)))
+
+
+class DnssecValidator:
+    """Validates RRsets from a set of DNS responses against the root trust anchor, as of time `at`."""
+
+    def __init__(self, messages: list[bytes], at: int, anchors=None):
+        self.at, self.anchors = at, ROOT_TRUST_ANCHORS if anchors is None else anchors
+        self.pool: dict[tuple[str, int], dict] = {}
+        for m in messages:
+            for rr in dns_rrs(m):
+                if rr.rtype == T_RRSIG:
+                    sig = parse_rrsig(rr)
+                    self._set(rr.name, sig.covered, rr.rclass)["sigs"].append(sig)
+                else:
+                    self._set(rr.name, rr.rtype, rr.rclass)["rdatas"].add(rr.rdata)
+        self._keys: dict[str, list[bytes]] = {}
+
+    def _set(self, name: str, rtype: int, rclass: int) -> dict:
+        return self.pool.setdefault((name, rtype), {"class": rclass, "rdatas": set(), "sigs": []})
+
+    def rrset(self, name: str, rtype: int) -> dict:
+        return self.pool.get((name, rtype), {"class": 1, "rdatas": set(), "sigs": []})
+
+    def _verify(self, name: str, rtype: int, keys: list[bytes], signer_zone: Optional[str]) -> str:
+        """Check the RRset with one of `keys`; returns the signer, or raises with the reason."""
+        rs = self.rrset(name, rtype)
+        if not rs["rdatas"]:
+            raise DnssecError(f"no {rtype} records for {name or '.'}")
+        reasons = []
+        for sig in rs["sigs"]:
+            if signer_zone is not None and sig.signer != signer_zone:
+                continue
+            if not _in_zone(name, sig.signer) or sig.labels > len(_labels(name)):
+                reasons.append("signer does not cover the name"); continue
+            if not (_serial_le(sig.inception, self.at) and _serial_le(self.at, sig.expiration)):
+                reasons.append("signature not valid at the check time"); continue
+            data = rrset_signed_data(sig, name, rtype, rs["class"], list(rs["rdatas"]))
+            for k in keys or self.zone_keys(sig.signer):
+                if k[3] == sig.algorithm and key_tag(k) == sig.key_tag and \
+                        verify_dnssec_signature(sig.algorithm, k[4:], sig.signature, data):
+                    return sig.signer
+            reasons.append(f"no key of {sig.signer or '.'} verifies the signature (alg {sig.algorithm})")
+        raise DnssecError(f"{name or '.'} type {rtype}: " + ("; ".join(sorted(set(reasons))) or "unsigned"))
+
+    def validate(self, name: str, rtype: int) -> str:
+        """Validate an RRset; returns the signing zone."""
+        return self._verify(name, rtype, [], None)
+
+    def zone_keys(self, zone: str, depth: int = 0) -> list[bytes]:
+        """The zone's validated DNSKEYs that may sign its data."""
+        if zone in self._keys:
+            return self._keys[zone]
+        if depth > 30:
+            raise DnssecError("chain too deep")
+        dnskeys = [k for k in self.rrset(zone, T_DNSKEY)["rdatas"] if len(k) > 4 and k[2] == 3]
+        if not dnskeys:
+            raise DnssecError(f"no DNSKEY for {zone or '.'} in the chain")
+        if zone == "":
+            trusted = [k for k in dnskeys if any(
+                key_tag(k) == t and k[3] == a and ds_digest("", k, d) == h for t, a, d, h in self.anchors)]
+        else:
+            ds = self.rrset(zone, T_DS)
+            if not ds["rdatas"]:
+                raise DnssecError(f"no DS for {zone} in the chain")
+            parent = self._verify_ds(zone, depth)
+            trusted = []
+            for d in ds["rdatas"]:
+                tag, alg, dtype, digest = (d[0] << 8) | d[1], d[2], d[3], d[4:].hex()
+                trusted += [k for k in dnskeys if key_tag(k) == tag and k[3] == alg and ds_digest(zone, k, dtype) == digest]
+            if not trusted:
+                raise DnssecError(f"no DNSKEY of {zone} matches its DS in {parent or '.'}")
+        if not trusted:
+            raise DnssecError("no root DNSKEY matches the trust anchor")
+        self._verify(zone, T_DNSKEY, trusted, zone)
+        keys = [k for k in dnskeys if ((k[0] << 8) | k[1]) & DNSKEY_ZONE and not ((k[0] << 8) | k[1]) & DNSKEY_REVOKE]
+        self._keys[zone] = keys
+        return keys
+
+    def _verify_ds(self, zone: str, depth: int) -> str:
+        """A DS RRset is signed by an ancestor zone (the parent side of the cut)."""
+        rs = self.rrset(zone, T_DS)
+        for parent in sorted({s.signer for s in rs["sigs"] if s.signer != zone and _in_zone(zone, s.signer)},
+                             key=lambda z: -len(z)):
+            keys = self.zone_keys(parent, depth + 1)
+            return self._verify(zone, T_DS, keys, parent)
+        raise DnssecError(f"DS for {zone} is not signed by a parent zone")
+
+
+DOH_RESOLVERS = ("https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query")
+
+
+def dns_query_wire(name: str, rtype: int) -> bytes:
+    """A query with RD and AD set and an EDNS0 OPT record asking for DNSSEC data (DO)."""
+    return (b"\x00\x00\x01\x20\x00\x01\x00\x00\x00\x00\x00\x01" + name_wire(name) +
+            rtype.to_bytes(2, "big") + b"\x00\x01" +
+            # OPT: root name, type 41, UDP size 4096, ext-RCODE 0, version 0, flags DO, no options
+            b"\x00" + b"\x00\x29" + b"\x10\x00" + b"\x00\x00\x80\x00" + b"\x00\x00")
+
+
+class LiveDns:
+    """DNS over HTTPS for the monitor's own lookups. Answers are only used once DNSSEC-validated."""
+
+    def __init__(self, http, resolvers=DOH_RESOLVERS):
+        self.http, self.resolvers = http, resolvers
+
+    def query(self, name: str, rtype: int) -> bytes:
+        q = base64.urlsafe_b64encode(dns_query_wire(name, rtype)).decode().rstrip("=")
+        last: Exception = FetchError("no resolvers")
+        for url in self.resolvers:
+            try:
+                return self.http.get(f"{url}?dns={q}")
+            except FetchError as e:
+                last = e
+        raise last
+
+    def chain(self, name: str) -> list[bytes]:
+        labels = _labels(name)
+        out = []
+        for n in [".".join(labels[i:]) for i in range(len(labels))] + [""]:
+            out.append(self.query(n, T_DNSKEY))
+            if n:
+                out.append(self.query(n, T_DS))
+        return out
+
+
+def zone_signed_now(dns: LiveDns, domain: str, now: int) -> Optional[str]:
+    """The DNSSEC-signed zone holding `domain` today (below its TLD), or None if there is none."""
+    v = DnssecValidator(dns.chain(domain), now)
+    labels = _labels(domain.lower())
+    for i in range(len(labels) - 1):
+        zone = ".".join(labels[i:])
+        try:
+            v.zone_keys(zone)
+            return zone
+        except DnssecError:
+            continue
+    return None
+
+
+def validate_dns_evidence(doc: dict) -> tuple[str, str]:
+    """('proven' | 'unsigned' | 'no-chain' | 'invalid', detail) for a successful DNS check's evidence."""
+    want = re.sub(r"\s+", "", doc.get("expected_record", "")).lower()
+    signed: list[tuple[str, bytes]] = []
+    for r in doc.get("responses", []):
+        if not r.get("ok") or not r.get("response"):
+            continue
+        try:
+            raw = b64d(r["response"])
+            rrs = dns_rrs(raw)
+        except (ValueError, IndexError):
+            continue
+        q = r.get("query", "").lower().rstrip(".")
+        has_record = any(rr.rtype == T_TXT and rr.name == q and _txt_text(rr.rdata) == want for rr in rrs)
+        if has_record and any(rr.rtype == T_RRSIG and rr.name == q for rr in rrs):
+            signed.append((q, raw))
+    if not signed:
+        return "unsigned", ""
+    chain = [e for e in doc.get("dnssec_chain") or [] if e.get("response")]
+    if not doc.get("dnssec_chain"):
+        return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded"
+    try:
+        at = int(parse_iso(doc["captured_at"]).timestamp())
+        chain_msgs = [b64d(e["response"]) for e in chain]
+    except (KeyError, ValueError):
+        return "invalid", "evidence time or chain is unreadable"
+    reasons = []
+    for q, raw in signed:
+        try:
+            v = DnssecValidator([raw] + chain_msgs, at)
+            # Only the TXT record itself counts, not other TXT records in the RRset
+            zone = v.validate(q, T_TXT)
+            return "proven", f"{q} signed by {zone or '.'}"
+        except (DnssecError, ValueError, IndexError) as e:
+            reasons.append(str(e))
+    return "invalid", reasons[0]
+
+
+def _txt_text(rdata: bytes) -> str:
+    parts, i = [], 0
+    while i < len(rdata):
+        parts.append(rdata[i + 1:i + 1 + rdata[i]])
+        i += 1 + rdata[i]
+    return re.sub(r"\s+", "", b"".join(parts).decode("utf-8", "replace")).lower()
+
+
+def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[LiveDns] = None) -> None:
     S = "Verification evidence"
     fp512 = {c["id"]: c["fingerprint_sha512"] for c in snap.certificates if c.get("fingerprint_sha512")}
     if snap.release:
@@ -949,6 +1294,9 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
         return
     bad: dict[str, list] = {}
     signed = authenticated = 0
+    dnssec: dict[str, int] = {}
+    dnssec_errors: list[str] = []
+    unsigned_domains: dict[str, list] = {}
     for l, ref in with_ref:
         def fail(label):
             bad.setdefault(label, []).append(l["id"])
@@ -984,6 +1332,13 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
                         agree.setdefault(q, set()).add(r["resolver"])
                 if not any(len(v) >= 2 for v in agree.values()):
                     fail("raw responses do not show 2 resolvers returning the record")
+                status, detail = validate_dns_evidence(doc)
+                dnssec[status] = dnssec.get(status, 0) + 1
+                if status == "unsigned":
+                    unsigned_domains.setdefault(doc["domain"], []).append(l["id"])
+                if status == "invalid":
+                    fail("evidence's DNSSEC signatures do not validate to the root")
+                    dnssec_errors.append(f"{l['id']}: {detail}")
         else:
             if doc.get("type") != "openauthority-rdap-evidence" or doc.get("range") != l["target"]:
                 fail("evidence is for a different check"); continue
@@ -998,10 +1353,33 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
                   "evidence result differs from the entry", "evidence is for a different check",
                   "evidence expects another certificate's record", "evidence expects another certificate's hash",
                   "raw responses do not show 2 resolvers returning the record",
+                  "evidence's DNSSEC signatures do not validate to the root",
                   "RDAP response does not contain the hash in its remarks"]:
         ids = bad.get(label, [])
-        R.add(S, f"No check whose {label}", not ids, _ids(ids) if ids else "")
+        detail = _ids(ids) if ids else ""
+        if ids and label.startswith("evidence's DNSSEC"):
+            detail += f" — {dnssec_errors[0]}"
+        R.add(S, f"No check whose {label}", not ids, detail)
     R.facts["dnssec_in_evidence"] = f"{authenticated} AD-flagged, {signed} with RRSIGs"
+    if dns is not None and unsigned_domains:
+        # Evidence without signatures for a zone that is signed today: either the zone was signed
+        # later, or the signatures were left out of the evidence. Only a warning, since DNS history
+        # can't be re-checked.
+        now = int(time.time())
+        stripped = []
+        for domain, ids in sorted(unsigned_domains.items()):
+            try:
+                zone = zone_signed_now(dns, domain, now)
+            except (FetchError, ValueError, IndexError):
+                continue
+            if zone is not None:
+                stripped.append(f"{domain} (signed zone {zone}; checks {_ids(ids)})")
+        R.add(S, "Unsigned evidence is only for zones that are unsigned today", not stripped,
+              "; ".join(stripped), warn_only=True)
+    if dnssec:
+        R.facts["dnssec_validation"] = (f"{dnssec.get('proven', 0)} proven to the root, "
+                                        f"{dnssec.get('no-chain', 0)} signed without a recorded chain, "
+                                        f"{dnssec.get('unsigned', 0)} unsigned")
 
 
 # ======================================================================
@@ -1197,7 +1575,8 @@ def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
 
 
 def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dict, *, full: bool = False,
-        sample: int = 25, rekor: bool = True, require_rfc3161: bool = True, seed: Optional[int] = None) -> Report:
+        sample: int = 25, rekor: bool = True, require_rfc3161: bool = True, seed: Optional[int] = None,
+        live_dns: bool = True) -> Report:
     R = Report()
     rng = random.Random(seed)
     last_size = (state.get("last_tree_head") or {}).get("treeSize", 0)
@@ -1238,7 +1617,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     check_checkpoints(snap, tree, key_pub, R)
     check_proofs(snap, tree, by_pos, R)
     check_release(snap, tree, by_pos, key_pub, R)
-    check_evidence(snap, by_pos, R)
+    check_evidence(snap, by_pos, R, LiveDns(api.http) if live_dns else None)
     check_history(snap, tree, state, R)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)
@@ -1260,6 +1639,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--full", action="store_true", help="check every inclusion proof and re-verify every anchor")
     ap.add_argument("--sample", type=int, default=25, help="random inclusion proofs per run (default 25)")
     ap.add_argument("--no-rekor", action="store_true", help="skip Rekor / RFC 3161 / epoch checks")
+    ap.add_argument("--no-dns", action="store_true", help="skip the monitor's own DNS lookups")
     ap.add_argument("--report", help="write a JSON report here")
     args = ap.parse_args(argv)
 
@@ -1272,7 +1652,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     http = HttpTransport()
     try:
         R = run(OpenAuthorityAPI(args.api, http), Sigstore(http), epochs, state,
-                full=args.full, sample=args.sample, rekor=not args.no_rekor)
+                full=args.full, sample=args.sample, rekor=not args.no_rekor, live_dns=not args.no_dns)
     except FetchError as e:
         print(f"fetch error: {e}", file=sys.stderr)
         return 2

@@ -1,0 +1,469 @@
+# OpenAuthority
+# Copyright (C) 2026 CaramelFox Networks LLC
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""
+DNSSEC validation in the monitor.
+
+Signed zones are built with dnspython (an independent DNSSEC implementation,
+used only by these tests) so the validator is never only checked against
+itself. testdata/dnssec-live-evidence.json holds real answers and chains for
+the two live trust anchors' zones, captured with their real signatures
+(Ed25519, ECDSA P-256 and the RSA/SHA-256 root).
+"""
+
+import base64
+import copy
+import hashlib
+import json
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+import unittest.mock as mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oa_monitor as M  # noqa: E402
+
+import dns.dnssec  # noqa: E402
+import dns.flags  # noqa: E402
+import dns.message  # noqa: E402
+import dns.name  # noqa: E402
+import dns.rdata  # noqa: E402
+import dns.rdataclass  # noqa: E402
+import dns.rdatatype  # noqa: E402
+import dns.rrset  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+
+
+def b64(b: bytes) -> str:
+    return base64.b64encode(b).decode()
+
+
+def new_key(alg: int):
+    if alg in (5, 7, 8, 10):
+        return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    if alg == 13:
+        return ec.generate_private_key(ec.SECP256R1())
+    if alg == 14:
+        return ec.generate_private_key(ec.SECP384R1())
+    if alg == 15:
+        return ed25519.Ed25519PrivateKey.generate()
+    return ed448.Ed448PrivateKey.generate()
+
+
+class SignedZones:
+    """A root, a TLD and a zone, each with a KSK and a ZSK, signed by dnspython."""
+
+    def __init__(self, zone="ca.test", alg=13, ds_digest=2, root_alg=8):
+        self.zone = zone
+        self.zones = ["", zone.split(".", 1)[1], zone]
+        self.alg = {z: (root_alg if z == "" else alg) for z in self.zones}
+        self.ds_digest = ds_digest
+        self.keys = {}
+        for z in self.zones:
+            ksk, zsk = new_key(self.alg[z]), new_key(self.alg[z])
+            self.keys[z] = {
+                "ksk": (ksk, dns.dnssec.make_dnskey(ksk.public_key(), self.alg[z], flags=257)),
+                "zsk": (zsk, dns.dnssec.make_dnskey(zsk.public_key(), self.alg[z], flags=256)),
+            }
+        self.inception, self.expiration = NOW - timedelta(days=7), NOW + timedelta(days=7)
+        self.records: dict[tuple[str, str], list[str]] = {}
+        self.extra_dnskeys: dict[str, list] = {}
+
+    @staticmethod
+    def n(name: str) -> dns.name.Name:
+        return dns.name.from_text(name or ".")
+
+    def anchors(self):
+        ksk = self.keys[""]["ksk"][1]
+        ds = dns.dnssec.make_ds(dns.name.root, ksk, "SHA256")
+        return ((ds.key_tag, ds.algorithm, 2, ds.digest.hex()),)
+
+    def ds_rdatas(self, child: str):
+        ksk = self.keys[child]["ksk"][1]
+        if self.ds_digest == 1:   # dnspython won't create SHA-1 DS records; compute it
+            digest = hashlib.sha1(M.name_wire(child) + ksk.to_wire()).hexdigest()
+            return [dns.rdata.from_text("IN", "DS", f"{dns.dnssec.key_id(ksk)} {ksk.algorithm} 1 {digest}")]
+        return [dns.dnssec.make_ds(self.n(child), ksk, {2: "SHA256", 4: "SHA384"}[self.ds_digest])]
+
+    def signed(self, owner: str, rdtype: str, rdatas, zone: str, key="zsk", **sign_kw):
+        rrset = dns.rrset.from_rdata_list(self.n(owner), 300, rdatas)
+        priv, dnskey = self.keys[zone][key]
+        sig = dns.dnssec.sign(rrset, priv, self.n(zone), dnskey, inception=sign_kw.get("inception", self.inception),
+                              expiration=sign_kw.get("expiration", self.expiration), deterministic=True)
+        return [rrset, dns.rrset.from_rdata_list(self.n(owner), 300, [sig])]
+
+    def wire(self, qname: str, rdtype: str, answer) -> bytes:
+        q = dns.message.make_query(self.n(qname), rdtype, want_dnssec=True)
+        r = dns.message.make_response(q)
+        r.answer = answer
+        return r.to_wire()
+
+    def dnskey_answer(self, zone: str):
+        keys = [self.keys[zone]["ksk"][1], self.keys[zone]["zsk"][1]] + self.extra_dnskeys.get(zone, [])
+        return self.signed(zone, "DNSKEY", keys, zone, key="ksk")
+
+    def chain(self, qname: str):
+        labels = M._labels(qname)
+        names = [".".join(labels[i:]) for i in range(len(labels))] + [""]
+        out = []
+        for name in names:
+            dk = self.dnskey_answer(name) if name in self.zones else []
+            out.append({"name": name or ".", "type": "DNSKEY", "resolver": "Test", "response": b64(self.wire(name, "DNSKEY", dk))})
+            if name:
+                parent = next(z for z in self.zones if z != name and M._in_zone(name, z) and
+                              len(z) == max(len(x) for x in self.zones if x != name and M._in_zone(name, x)))
+                ds = self.signed(name, "DS", self.ds_rdatas(name), parent) if name in self.zones else []
+                out.append({"name": name, "type": "DS", "resolver": "Test", "response": b64(self.wire(name, "DS", ds))})
+        return out
+
+    def txt_answer(self, qname: str, text: str, signed=True, **kw):
+        rd = [dns.rdata.from_text("IN", "TXT", f'"{text}"')]
+        if not signed:
+            return [dns.rrset.from_rdata_list(self.n(qname), 300, rd)]
+        return self.signed(qname, "TXT", rd, self.zone, **kw)
+
+    def evidence(self, text="openauthority-ca-sha512=" + "ab" * 64, signed=True, chain=True, qname=None, **kw):
+        qname = qname or f"_openauthority.{self.zone}"
+        resp = b64(self.wire(qname, "TXT", self.txt_answer(qname, text, signed, **kw)))
+        doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": self.zone, "expected_record": text,
+               "captured_at": NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "success": True,
+               "responses": [{"resolver": r, "query": qname, "ok": True, "response": resp} for r in ("A", "B")]}
+        if chain:
+            doc["dnssec_chain"] = self.chain(qname)
+        return doc
+
+
+def validate(doc, anchors):
+    with mock.patch.object(M, "ROOT_TRUST_ANCHORS", anchors):
+        return M.validate_dns_evidence(doc)
+
+
+class LiveZones(unittest.TestCase):
+    """Real signatures from the live zones (Ed25519, ECDSA P-256, RSA/SHA-256 root)."""
+
+    def setUp(self):
+        with open(os.path.join(HERE, "testdata", "dnssec-live-evidence.json"), encoding="utf-8") as f:
+            self.docs = json.load(f)
+
+    def test_live_evidence_is_proven_to_the_iana_root(self):
+        for domain, doc in self.docs.items():
+            self.assertEqual(M.validate_dns_evidence(doc), ("proven", f"_openauthority.{domain} signed by {domain}"))
+
+    def test_a_changed_record_fails(self):
+        doc = copy.deepcopy(self.docs["caramelfox.net"])
+        raw = bytearray(base64.b64decode(doc["responses"][0]["response"]))
+        i = raw.find(b"openauthority-ca-sha512=") + 30
+        raw[i] ^= 1   # one hex digit of the fingerprint
+        doc["responses"] = [dict(doc["responses"][0], response=b64(bytes(raw)))]
+        doc["expected_record"] = M._txt_text(next(rr.rdata for rr in M.dns_rrs(bytes(raw)) if rr.rtype == M.T_TXT))
+        status, detail = M.validate_dns_evidence(doc)
+        self.assertEqual(status, "invalid")
+        self.assertIn("no key of caramelfox.net verifies the signature", detail)
+
+    def test_signatures_are_checked_at_the_time_of_the_check(self):
+        doc = copy.deepcopy(self.docs["winterfox.tech"])
+        doc["captured_at"] = "2030-01-01T00:00:00.000Z"
+        self.assertEqual(M.validate_dns_evidence(doc)[0], "invalid")
+
+    def test_another_trust_anchor_fails(self):
+        other = SignedZones().anchors()
+        status, detail = validate(self.docs["caramelfox.net"], other)
+        self.assertEqual((status, detail), ("invalid", "no root DNSKEY matches the trust anchor"))
+
+    def test_a_missing_link_fails(self):
+        doc = copy.deepcopy(self.docs["caramelfox.net"])
+        doc["dnssec_chain"] = [e for e in doc["dnssec_chain"] if not (e["name"] == "net" and e["type"] == "DS")]
+        self.assertEqual(M.validate_dns_evidence(doc), ("invalid", "no DS for net in the chain"))
+
+
+class Algorithms(unittest.TestCase):
+    def test_every_supported_algorithm_and_digest(self):
+        for alg, root_alg, digest in [(8, 8, 2), (10, 8, 4), (13, 8, 1), (14, 13, 2), (15, 15, 2), (16, 16, 4), (7, 5, 2)]:
+            z = SignedZones(alg=alg, root_alg=root_alg, ds_digest=digest)
+            self.assertEqual(validate(z.evidence(), z.anchors())[0], "proven", (alg, root_alg, digest))
+
+    def test_unknown_algorithms_and_digests_do_not_validate(self):
+        self.assertFalse(M.verify_dnssec_signature(3, b"key", b"sig", b"data"))
+        self.assertIsNone(M.ds_digest("x", b"key", 3))
+        self.assertFalse(M.verify_dnssec_signature(13, b"\x01" * 63, b"\x01" * 64, b"d"))   # wrong key size
+
+    def test_rsa_keys_with_long_exponents(self):
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        n = priv.public_key().public_numbers().n.to_bytes(256, "big")
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        sig = priv.sign(b"data", padding.PKCS1v15(), hashes.SHA256())
+        long_form = b"\x00\x00\x03" + (65537).to_bytes(3, "big") + n
+        self.assertTrue(M.verify_dnssec_signature(8, long_form, sig, b"data"))
+        self.assertFalse(M.verify_dnssec_signature(8, long_form, sig, b"other"))
+
+    def test_key_tag_matches_dnspython(self):
+        z = SignedZones(alg=8)
+        for k in (z.keys[""]["ksk"][1], z.keys["ca.test"]["zsk"][1]):
+            self.assertEqual(M.key_tag(k.to_wire()), dns.dnssec.key_id(k))
+
+
+class ValidationRules(unittest.TestCase):
+    def setUp(self):
+        self.z = SignedZones()
+
+    def check(self, doc):
+        return validate(doc, self.z.anchors())
+
+    def test_signed_chain_is_proven(self):
+        self.assertEqual(self.check(self.z.evidence()), ("proven", "_openauthority.ca.test signed by ca.test"))
+
+    def test_unsigned_answers_and_missing_chains(self):
+        self.assertEqual(self.check(self.z.evidence(signed=False)), ("unsigned", ""))
+        self.assertEqual(self.check(self.z.evidence(chain=False))[0], "no-chain")
+
+    def test_expired_and_not_yet_valid_signatures(self):
+        for kw in ({"expiration": NOW - timedelta(seconds=1)}, {"inception": NOW + timedelta(hours=1)}):
+            status, detail = self.check(self.z.evidence(**kw))
+            self.assertEqual(status, "invalid")
+            self.assertIn("signature not valid at the check time", detail)
+
+    def test_wildcard_answers(self):
+        z = self.z
+        rd = [dns.rdata.from_text("IN", "TXT", '"openauthority-ca-sha512=' + "ab" * 64 + '"')]
+        wild = dns.rrset.from_rdata_list(z.n("*.ca.test"), 300, rd)
+        priv, dnskey = z.keys["ca.test"]["zsk"]
+        sig = dns.dnssec.sign(wild, priv, z.n("ca.test"), dnskey, inception=z.inception, expiration=z.expiration)
+        qname = "_openauthority.ca.test"
+        answer = [dns.rrset.from_rdata_list(z.n(qname), 300, rd), dns.rrset.from_rdata_list(z.n(qname), 300, [sig])]
+        doc = z.evidence()
+        doc["responses"] = [dict(doc["responses"][0], response=b64(z.wire(qname, "TXT", answer)))]
+        self.assertEqual(self.check(doc)[0], "proven")
+
+    def test_a_signer_that_is_not_an_ancestor_fails(self):
+        doc = self.z.evidence()
+        other = SignedZones(zone="other.test")
+        answer = other.txt_answer("_openauthority.ca.test", doc["expected_record"])
+        doc["responses"] = [dict(doc["responses"][0], response=b64(other.wire("_openauthority.ca.test", "TXT", answer)))]
+        status, detail = self.check(doc)
+        self.assertEqual(status, "invalid")
+        self.assertIn("signer does not cover the name", detail)
+
+    def test_a_ds_that_matches_no_key_fails(self):
+        z = self.z
+        doc = z.evidence()
+        bogus = SignedZones().keys["ca.test"]["ksk"][1]
+        ds = z.signed("ca.test", "DS", [dns.dnssec.make_ds(z.n("ca.test"), bogus, "SHA256")], "test")
+        doc["dnssec_chain"] = [e if not (e["name"] == "ca.test" and e["type"] == "DS")
+                               else dict(e, response=b64(z.wire("ca.test", "DS", ds))) for e in doc["dnssec_chain"]]
+        self.assertEqual(self.check(doc), ("invalid", "no DNSKEY of ca.test matches its DS in test"))
+
+    def test_a_ds_signed_by_the_child_itself_fails(self):
+        z = self.z
+        doc = z.evidence()
+        ds = z.signed("ca.test", "DS", z.ds_rdatas("ca.test"), "ca.test")
+        doc["dnssec_chain"] = [e if not (e["name"] == "ca.test" and e["type"] == "DS")
+                               else dict(e, response=b64(z.wire("ca.test", "DS", ds))) for e in doc["dnssec_chain"]]
+        self.assertEqual(self.check(doc), ("invalid", "DS for ca.test is not signed by a parent zone"))
+
+    def test_revoked_and_non_zone_keys_do_not_sign_data(self):
+        z = self.z
+        # Sign the TXT with a key published with REVOKE set, or without the ZONE flag
+        for flags in (256 | 0x80, 0):
+            priv = new_key(13)
+            key = dns.dnssec.make_dnskey(priv.public_key(), 13, flags=flags)
+            z.keys["ca.test"]["extra"] = (priv, key)
+            z.extra_dnskeys["ca.test"] = [key]
+            status, detail = self.check(z.evidence(key="extra"))
+            self.assertEqual(status, "invalid", flags)
+            self.assertIn("no key of ca.test verifies", detail)
+
+    def test_a_zone_missing_from_the_chain_fails(self):
+        doc = self.z.evidence()
+        doc["dnssec_chain"] = [e for e in doc["dnssec_chain"] if e["name"] != "ca.test"]
+        self.assertEqual(self.check(doc), ("invalid", "no DNSKEY for ca.test in the chain"))
+
+    def test_unreadable_time_or_chain(self):
+        doc = self.z.evidence()
+        doc["captured_at"] = "yesterday"
+        self.assertEqual(self.check(doc), ("invalid", "evidence time or chain is unreadable"))
+
+    def test_responses_that_cannot_be_used_are_skipped(self):
+        doc = self.z.evidence()
+        doc["responses"] = [{"resolver": "X", "query": "q", "ok": False},
+                            {"resolver": "Y", "query": "q", "ok": True, "response": "%%%"}] + doc["responses"]
+        self.assertEqual(self.check(doc)[0], "proven")
+
+    def test_malformed_messages(self):
+        with self.assertRaises(ValueError):
+            M.dns_rrs(b"\x00" * 11)
+        wire = bytearray(self.z.wire("a.test", "TXT", self.z.txt_answer("a.test", "x", signed=False)))
+        with self.assertRaises(ValueError):
+            M.dns_rrs(bytes(wire[:-3]))     # RDATA cut short
+        with self.assertRaises(ValueError):
+            M.dns_rrs(bytes(wire[:len(wire) - 12]))   # record header cut short
+        rr = M.RR("a", M.T_RRSIG, 1, 0, b"\x00" * 5, b"", 0)
+        with self.assertRaises(ValueError):
+            M.parse_rrsig(rr)
+
+    def test_chain_depth_is_bounded(self):
+        v = M.DnssecValidator([], 0, anchors=())
+        with self.assertRaises(M.DnssecError):
+            v.zone_keys("x", depth=31)
+
+    def test_serial_arithmetic_wraps(self):
+        self.assertTrue(M._serial_le(2**32 - 10, 5))
+        self.assertFalse(M._serial_le(5, 2**32 - 10))
+
+
+class ValidatorInternals(unittest.TestCase):
+    def setUp(self):
+        self.z = SignedZones()
+
+    def validator(self, doc):
+        msgs = [base64.b64decode(doc["responses"][0]["response"])] + \
+            [base64.b64decode(e["response"]) for e in doc["dnssec_chain"]]
+        return M.DnssecValidator(msgs, int(NOW.timestamp()), anchors=self.z.anchors())
+
+    def test_missing_and_unsigned_rrsets(self):
+        v = self.validator(self.z.evidence())
+        with self.assertRaisesRegex(M.DnssecError, "no 1 records for nowhere.test"):
+            v.validate("nowhere.test", 1)
+        v = self.validator(self.z.evidence(signed=False))
+        with self.assertRaisesRegex(M.DnssecError, "type 16: unsigned$"):
+            v.validate("_openauthority.ca.test", M.T_TXT)
+
+    def test_zone_keys_are_validated_once(self):
+        v = self.validator(self.z.evidence())
+        keys = v.zone_keys("ca.test")
+        with mock.patch.object(v, "_verify", side_effect=AssertionError("re-validated")):
+            self.assertEqual(v.zone_keys("ca.test"), keys)
+
+    def test_ds_signatures_from_other_ancestors_are_ignored(self):
+        # The DS for ca.test also carries a (valid) signature by the root zone: only the
+        # parent's (test) signature is used, and the root's is skipped.
+        z = self.z
+        doc = z.evidence()
+        ds = z.ds_rdatas("ca.test")
+        by_root = z.signed("ca.test", "DS", ds, "")
+        extra = M.DnssecValidator([z.wire("ca.test", "DS", by_root)], 0).rrset("ca.test", M.T_DS)["sigs"]
+        v = self.validator(doc)
+        v.pool[("ca.test", M.T_DS)]["sigs"][:0] = extra      # the root's signature comes first
+        self.assertTrue(v.zone_keys("ca.test"))
+        self.assertEqual(validate(doc, z.anchors())[0], "proven")
+
+
+class LiveLookups(unittest.TestCase):
+    """The monitor's own DNS-over-HTTPS lookups, against a fake transport."""
+
+    def test_query_wire_asks_for_dnssec(self):
+        msg = dns.message.from_wire(M.dns_query_wire("ca.test", M.T_DS))
+        self.assertTrue(msg.ednsflags & dns.flags.DO)
+        self.assertEqual((msg.edns, msg.payload), (0, 4096))
+        self.assertEqual((msg.question[0].name.to_text(), msg.question[0].rdtype), ("ca.test.", 43))
+
+    def fake_dns(self, zones: SignedZones, fail_first=False):
+        calls = []
+
+        class Http:
+            def get(self, url):
+                calls.append(url)
+                if fail_first and len(calls) % 2 == 1:
+                    raise M.FetchError("resolver down")
+                q = dns.message.from_wire(base64.urlsafe_b64decode(url.split("dns=")[1] + "=="))
+                name = q.question[0].name.to_text().rstrip(".")
+                rdtype = dns.rdatatype.to_text(q.question[0].rdtype)
+                entry = next((e for e in zones.chain(f"_openauthority.{zones.zone}")
+                              if (e["name"].rstrip(".") or "") == name and e["type"] == rdtype), None)
+                return base64.b64decode(entry["response"]) if entry else zones.wire(name, rdtype, [])
+        return M.LiveDns(Http(), resolvers=("https://a.test/dns-query", "https://b.test/dns-query")), calls
+
+    def test_finds_the_signed_zone_today(self):
+        z = SignedZones()
+        live, calls = self.fake_dns(z, fail_first=True)
+        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
+            self.assertEqual(M.zone_signed_now(live, "ca.test", int(NOW.timestamp())), "ca.test")
+        self.assertTrue(any("b.test" in c for c in calls))   # fell back to the second resolver
+
+    def test_unsigned_zone(self):
+        z = SignedZones()
+        live, _ = self.fake_dns(z)
+        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
+            # A name whose zone isn't in the chain: no signed zone below the TLD
+            self.assertIsNone(M.zone_signed_now(live, "plain.test", int(NOW.timestamp())))
+
+    def test_all_resolvers_down(self):
+        class Down:
+            def get(self, url):
+                raise M.FetchError("down")
+        with self.assertRaises(M.FetchError):
+            M.LiveDns(Down()).query("x", 1)
+        with self.assertRaisesRegex(M.FetchError, "no resolvers"):
+            M.LiveDns(Down(), resolvers=()).query("x", 1)
+
+
+class InTheMonitor(unittest.TestCase):
+    """DNSSEC results reported by a monitor run over a synthetic deployment."""
+
+    def deployment(self, mutate=None, signed=True, chain=True):
+        from test_oa_monitor import Deployment
+        z = SignedZones(zone="ca.test")
+        dep = Deployment()
+
+        def make(ca, domain):
+            doc = z.evidence(text=f"openauthority-ca-sha512={ca['fingerprint_sha512']}", signed=signed, chain=chain)
+            doc["captured_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            if mutate:
+                mutate(doc)
+            raw = M.jcs(doc).encode()
+            h = hashlib.sha256(raw).hexdigest()
+            dep.evidence[h] = raw
+            return h
+        dep.make_dns_evidence = make
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        z.inception, z.expiration = now - timedelta(days=30), now + timedelta(days=30)
+        dep.add_eligible_ca(now, ca_id=10, checks=3)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        dep.release_ca_ids = [10]
+        return dep, z
+
+    def run_monitor(self, dep, z, **kw):
+        from test_oa_monitor import run
+        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
+            rep, _ = run(dep, full=True, **kw)
+        return rep
+
+    def test_proven_evidence_is_reported(self):
+        rep = self.run_monitor(*self.deployment())
+        self.assertTrue(rep.facts["dnssec_validation"].startswith("3 proven to the root"), rep.facts)
+        self.assertNotIn("DNSSEC", " ".join(c.label for c in rep.failures()))
+
+    def test_evidence_that_does_not_validate_fails_the_run(self):
+        def tamper(doc):
+            doc["dnssec_chain"] = [e for e in doc["dnssec_chain"] if e["type"] != "DS"]
+        rep = self.run_monitor(*self.deployment(mutate=tamper))
+        f = [c for c in rep.failures() if "DNSSEC" in c.label]
+        self.assertEqual(len(f), 1)
+        self.assertIn("no DS for ca.test in the chain", f[0].detail)
+
+    def test_unsigned_evidence_for_a_zone_signed_today_warns(self):
+        dep, z = self.deployment(signed=False)
+        signed_today = mock.patch.object(M, "zone_signed_now", return_value="ca.test")
+        with signed_today:
+            rep = self.run_monitor(dep, z, live_dns=True)
+        w = [c for c in rep.warnings() if c.label.startswith("Unsigned evidence")]
+        self.assertEqual(len(w), 1)
+        self.assertIn("ca.test (signed zone ca.test", w[0].detail)
+
+        with mock.patch.object(M, "zone_signed_now", return_value=None):
+            rep = self.run_monitor(dep, z, live_dns=True)
+        self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Unsigned evidence")))
+
+        with mock.patch.object(M, "zone_signed_now", side_effect=M.FetchError("offline")):
+            rep = self.run_monitor(dep, z, live_dns=True)
+        self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Unsigned evidence")))
+
+
+if __name__ == "__main__":
+    unittest.main()

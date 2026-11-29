@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { Env, VerificationResult, RDAPProof } from "../types";
+import { Env, VerificationResult, RDAPProof, DnssecChainEntry } from "../types";
 import { canonicalizeJSON } from "../utils/json";
 import { ensureSchema } from "../db/schema";
 
@@ -49,6 +49,8 @@ export interface DNSEvidence {
     signatures?: number;
     error?: string;
   }>;
+  /** DNSKEY / DS answers up to the root, when the matching answer was DNSSEC-signed */
+  dnssec_chain?: DnssecChainEntry[];
 }
 
 export interface RDAPEvidence {
@@ -85,7 +87,8 @@ export function dnsEvidence(
       ...(r.authenticated !== undefined ? { authenticated: r.authenticated } : {}),
       ...(r.signatures !== undefined ? { signatures: r.signatures } : {}),
       ...(r.error ? { error: r.error } : {})
-    }))
+    })),
+    ...(result.dnssecChain ? { dnssec_chain: result.dnssecChain } : {})
   };
 }
 
