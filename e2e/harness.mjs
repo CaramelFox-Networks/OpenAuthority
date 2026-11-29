@@ -11,7 +11,7 @@ const { ProxyAgent, fetch: ufetch } = require("undici");
 const compatibilityDate = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8")
   .match(/^compatibility_date\s*=\s*"([^"]+)"/m)[1];
 
-export const ALLOWED_OUTBOUND = new Set(["cloudflare-dns.com", "dns.google"]);
+export const ALLOWED_OUTBOUND = new Set(["cloudflare-dns.com", "dns.google", "dns.quad9.net"]);
 export const outboundLog = [];
 
 // Outbound fetches from the Worker go through Node, so they honour HTTPS_PROXY

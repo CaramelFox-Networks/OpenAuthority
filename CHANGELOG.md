@@ -10,6 +10,10 @@
   signed today (`--no-dns` to skip its own lookups).
 - Fix: the monitor's own DNS queries now set the EDNS0 DNSSEC OK flag correctly.
 
+### Fixes
+- Quad9 is queried at its standard DoH endpoint (`https://dns.quad9.net/dns-query`); requests to port 5053 timed out
+  from Workers on every check, leaving only two resolvers answering.
+
 ## 2.0.0 — 2026-11-29
 
 A major release. The transparency log, the trust store and verification were reworked so that every trust

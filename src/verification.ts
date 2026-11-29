@@ -18,7 +18,8 @@ import { errorMessage } from "./utils/errors";
 const DNS_RESOLVERS = [
   { name: "Cloudflare", url: "https://cloudflare-dns.com/dns-query" },
   { name: "Google", url: "https://dns.google/dns-query" },
-  { name: "Quad9", url: "https://dns.quad9.net:5053/dns-query" },
+  // Port 443: requests to :5053 timed out from Workers on every check.
+  { name: "Quad9", url: "https://dns.quad9.net/dns-query" },
   { name: "CaramelFox", url: "https://root.dns.caramelfox.net/dns-query" },
 ];
 
