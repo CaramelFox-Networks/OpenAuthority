@@ -113,6 +113,8 @@ export interface ResolverResult {
   authenticated?: boolean;
   /** RRSIG records in the answer section */
   signatures?: number;
+  /** The operator's own resolver: recorded, but never counted toward agreement */
+  witness?: boolean;
 }
 
 // RDAP proof structure

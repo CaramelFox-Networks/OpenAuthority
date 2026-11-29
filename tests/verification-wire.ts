@@ -59,7 +59,7 @@ describe("DNS response parsing", () => {
   it("accepts NXDOMAIN as 'no records'", async () => {
     const r = await resolve(q => packet(q, { flags: 0x8183, an: 0, answers: [] }));
     expect(r.success).toBe(false);
-    expect(r.error).toMatch(/^No matching TXT record found across 4 resolvers/);
+    expect(r.error).toMatch(/^No matching TXT record found across 3 independent resolvers/);
   });
 
   it("warns on truncated (TC) responses but still reads them", async () => {
@@ -107,7 +107,7 @@ describe("DNS response parsing", () => {
     it(`rejects ${name}`, async () => {
       const r = await resolve(build);
       expect(r.success).toBe(false);
-      expect(r.error).toMatch(/^Insufficient resolver responses: 0\/2/);
+      expect(r.error).toMatch(/^Insufficient independent resolver responses: 0\/2/);
       for (const e of errors(r)) expect(e).toMatch(error);
     });
   }

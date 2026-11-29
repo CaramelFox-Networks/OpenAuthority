@@ -41,7 +41,7 @@ A first run takes about two minutes, mostly fetching one Rekor entry per checkpo
 | Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or was anchored at a different time than it states. |
 | Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
 | Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), or an eligible CA left out (warning). |
-| Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two resolvers returning the record; or its DNSSEC signatures don't validate to the root trust anchor. A *warning* that unsigned evidence is for a zone signed today means the zone was signed later, or signatures were left out. |
+| Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two independent public resolvers returning the record (the operator's own resolver never counts); or its DNSSEC signatures don't validate to the root trust anchor. A *warning* that unsigned evidence is for a zone signed today means the zone was signed later, or signatures were left out. |
 
 The one expected warning is that Rekor's search index omits a few entries (it is best-effort); those entries are
 fetched and verified by UUID regardless.

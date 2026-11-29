@@ -154,6 +154,7 @@ class Deployment:
         self.evidence = {}       # sha256 -> bytes
         self.evidence_resolvers = 2     # resolvers that return the record in synthetic evidence
         self.evidence_record = None     # override the TXT record the resolvers return
+        self.extra_responses = []       # responses added to synthetic evidence: (resolver, url host, witness)
         self.retired = []
         self.add_entries(n_entries, checkpoint_every)
 
@@ -252,9 +253,14 @@ class Deployment:
         responses = []
         for i, name in enumerate(["Cloudflare", "Google", "Quad9"]):
             txts = [record] if i < self.evidence_resolvers else []
-            responses.append({"resolver": name, "query": q, "url": f"https://{name}.test/dns-query?dns=x", "ok": True,
+            host = {"Cloudflare": "cloudflare-dns.com", "Google": "dns.google", "Quad9": "dns.quad9.net"}[name]
+            responses.append({"resolver": name, "query": q, "url": f"https://{host}/dns-query?dns=x", "ok": True,
                               "response": base64.b64encode(self.dns_wire(q, txts)).decode(),
                               "authenticated": False, "signatures": 0})
+        for name, host, witness in self.extra_responses:
+            responses.append({"resolver": name, "query": q, "url": f"https://{host}/dns-query?dns=x", "ok": True,
+                              "response": base64.b64encode(self.dns_wire(q, [record])).decode(),
+                              **({"witness": True} if witness else {})})
         responses.append({"resolver": "CaramelFox", "query": q, "ok": False, "error": "HTTP 500"})
         doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": domain, "expected_record": want,
                "captured_at": "2026-01-01T00:00:00.000Z", "success": True, "responses": responses}
@@ -573,7 +579,28 @@ class EndToEnd(unittest.TestCase):
         dep.add_eligible_ca(now, ca_id=10)
         dep.flush_ca_history()
         dep.checkpoint(ts=now)
-        self.assertDetects(dep, "do not show 2 resolvers", full=True)
+        self.assertDetects(dep, "do not show 2 independent resolvers", full=True)
+
+    def test_only_independent_resolvers_count(self):
+        def deployment(extra):
+            dep = Deployment()
+            dep.evidence_resolvers = 1          # one independent resolver has the record
+            dep.extra_responses = extra
+            now = datetime.now(timezone.utc) - timedelta(minutes=5)
+            dep.add_eligible_ca(now, ca_id=10)
+            dep.flush_ca_history()
+            dep.checkpoint(ts=now)
+            return dep
+        # The operator's resolver agreeing doesn't make two, flagged as a witness or not
+        for extra in ([("CaramelFox", "root.dns.caramelfox.net", True)],
+                      [("CaramelFox", "root.dns.caramelfox.net", False)],
+                      # nor does a "witness" flag on an independent host, or the same host under another name
+                      [("Google", "dns.google", True)],
+                      [("Cloudflare-2", "cloudflare-dns.com", False)]):
+            self.assertDetects(deployment(extra), "do not show 2 independent resolvers", full=True)
+        # A second independent resolver does
+        rep, _ = run(deployment([("Google", "dns.google", False)]), full=True)
+        self.assertFalse(any("independent resolvers" in x for x in failed(rep)), failed(rep))
 
     def test_evidence_for_another_record_fails(self):
         dep = Deployment()
@@ -582,7 +609,7 @@ class EndToEnd(unittest.TestCase):
         dep.add_eligible_ca(now, ca_id=10)
         dep.flush_ca_history()
         dep.checkpoint(ts=now)
-        self.assertDetects(dep, "do not show 2 resolvers", full=True)
+        self.assertDetects(dep, "do not show 2 independent resolvers", full=True)
 
     def test_no_release_yet_only_warns(self):
         dep = self.release_deployment()

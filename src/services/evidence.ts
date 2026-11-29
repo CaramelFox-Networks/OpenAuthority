@@ -47,6 +47,8 @@ export interface DNSEvidence {
     response?: string;
     authenticated?: boolean;
     signatures?: number;
+    /** Recorded only; does not count toward the two-resolver agreement */
+    witness?: boolean;
     error?: string;
   }>;
   /** DNSKEY / DS answers up to the root, when the matching answer was DNSSEC-signed */
@@ -86,6 +88,7 @@ export function dnsEvidence(
       ...(r.response ? { response: r.response } : {}),
       ...(r.authenticated !== undefined ? { authenticated: r.authenticated } : {}),
       ...(r.signatures !== undefined ? { signatures: r.signatures } : {}),
+      ...(r.witness ? { witness: true } : {}),
       ...(r.error ? { error: r.error } : {})
     })),
     ...(result.dnssecChain ? { dnssec_chain: result.dnssecChain } : {})

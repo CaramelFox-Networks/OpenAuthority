@@ -10,6 +10,11 @@
   signed today (`--no-dns` to skip its own lookups).
 - Fix: the monitor's own DNS queries now set the EDNS0 DNSSEC OK flag correctly.
 
+### Resolver independence
+- The operator's own resolver (CaramelFox) is now a witness: queried and recorded in the evidence (`"witness": true`),
+  but never counted toward the two agreeing resolvers. Only Cloudflare, Google and Quad9 can decide a check. The
+  monitor enforces the same rule by the host each response names (`INDEPENDENT_DOH_HOSTS`).
+
 ### Fixes
 - Quad9 is queried at its standard DoH endpoint (`https://dns.quad9.net/dns-query`); requests to port 5053 timed out
   from Workers on every check, leaving only two resolvers answering.

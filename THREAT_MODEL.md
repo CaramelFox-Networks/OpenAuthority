@@ -127,7 +127,8 @@ Threats include:
 - and selective response manipulation.
 
 Mitigations currently include:
-- multi-resolver verification (two resolvers must return the record; one resolver gets one vote),
+- multi-resolver verification (two independent public resolvers must return the record; one resolver gets one vote;
+  the operator's own resolver is recorded as a witness and never counts),
 - hardened DNS response parsing,
 - and stored evidence: every resolver's raw response is kept and committed to by the log entry, queried with the
   DNSSEC OK bit; for signed zones the DNSKEY/DS chain to the root is recorded too, and the monitor validates the answer
