@@ -55,6 +55,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -97,7 +98,7 @@ def jcs(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
+        if not math.isfinite(value):
             raise ValueError("non-finite number")
         if value.is_integer() and abs(value) < 2**53:
             return str(int(value))
@@ -272,7 +273,7 @@ def ecdsa_der_ok(pub, sig: bytes, msg: bytes, prehashed: bool = False) -> bool:
 def ecdsa_p1363_ok(pub, sig_b64: str, msg: bytes) -> bool:
     try:
         raw = b64d(sig_b64)
-    except Exception:
+    except ValueError:   # binascii.Error is a ValueError
         return False
     if len(raw) != 64:
         return False
@@ -726,7 +727,7 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
             bad("entry does not commit to the checkpoint hash"); ok = False
         try:
             entry_key = pem_to_der(b64d(spec["signature"]["publicKey"]["content"]).decode())
-        except Exception:
+        except (KeyError, TypeError, ValueError):   # missing, not text, or not base64
             entry_key = b""
         if entry_key != key_der:
             bad("entry is not under the pinned log key"); ok = False
@@ -973,7 +974,7 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
                         continue
                     try:
                         msg = parse_dns_txt(b64d(r["response"]))
-                    except Exception:
+                    except (ValueError, IndexError):   # not base64, or a truncated packet
                         continue
                     q = r.get("query", "").lower()
                     signed += msg["rrsigs"] > 0
@@ -1262,11 +1263,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--report", help="write a JSON report here")
     args = ap.parse_args(argv)
 
-    with open(args.epochs) as f:
+    with open(args.epochs, encoding="utf-8") as f:
         epochs = json.load(f)
     state = {}
     if args.state and os.path.exists(args.state):
-        with open(args.state) as f:
+        with open(args.state, encoding="utf-8") as f:
             state = json.load(f)
     http = HttpTransport()
     try:
@@ -1277,11 +1278,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
     print(R.text())
     if args.report:
-        with open(args.report, "w") as f:
+        with open(args.report, "w", encoding="utf-8") as f:
             json.dump(R.as_json(), f, indent=2)
     if args.state:
         tmp = args.state + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
         os.replace(tmp, args.state)
     return 1 if R.failures() else 0

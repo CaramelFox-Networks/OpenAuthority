@@ -401,7 +401,7 @@ class Anchors(unittest.TestCase):
         # An entry newer than the snapshot is a warning, checked next time
         dep = Deployment()
         body = dep.rekor_body("cc" * 32, b"later")
-        uuid, _ = dep.add_rekor_entry(body, int(datetime.now(timezone.utc).timestamp()) + 60)
+        dep.add_rekor_entry(body, int(datetime.now(timezone.utc).timestamp()) + 60)
         rep, _ = run(dep)
         self.assertIn("Entries newer than this snapshot", " ".join(warned(rep)))
 
@@ -647,7 +647,7 @@ class CommandLine(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.dep = Deployment(n_entries=14)
         self.epochs = os.path.join(self.dir.name, "epochs.json")
-        with open(self.epochs, "w") as f:
+        with open(self.epochs, "w", encoding="utf-8") as f:
             json.dump(self.dep.epochs(), f)
         mock.patch.object(M, "HttpTransport", lambda: self.dep.transport()).start()
         real_sig = M.Sigstore
@@ -670,9 +670,9 @@ class CommandLine(unittest.TestCase):
         code, out, _ = self.main("--state", state, "--report", report, "--no-rekor")
         self.assertEqual(code, 0, out)
         self.assertIn("checks passed", out)
-        with open(report) as f:
+        with open(report, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["failed"], 0)
-        with open(state) as f:
+        with open(state, encoding="utf-8") as f:
             self.assertIn("last_tree_head", json.load(f))
         # A second run reads the state back
         code, out, _ = self.main("--state", state, "--no-rekor")
