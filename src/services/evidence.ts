@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { Env, VerificationResult, RDAPProof, DnssecChainEntry } from "../types";
+import { Env, VerificationResult, RDAPProof, DnssecChainEntry, DnssecStatus } from "../types";
 import { canonicalizeJSON } from "../utils/json";
 import { ensureSchema } from "../db/schema";
 
@@ -51,8 +51,10 @@ export interface DNSEvidence {
     witness?: boolean;
     error?: string;
   }>;
-  /** DNSKEY / DS answers up to the root, when the matching answer was DNSSEC-signed */
+  /** DNSKEY / DS answers up to the root, when the zone is DNSSEC-signed */
   dnssec_chain?: DnssecChainEntry[];
+  /** The service's own DNSSEC validation at check time; the monitor validates again independently */
+  dnssec?: DnssecStatus;
 }
 
 export interface RDAPEvidence {
@@ -91,7 +93,8 @@ export function dnsEvidence(
       ...(r.witness ? { witness: true } : {}),
       ...(r.error ? { error: r.error } : {})
     })),
-    ...(result.dnssecChain ? { dnssec_chain: result.dnssecChain } : {})
+    ...(result.dnssecChain ? { dnssec_chain: result.dnssecChain } : {}),
+    ...(result.dnssec ? { dnssec: result.dnssec } : {})
   };
 }
 

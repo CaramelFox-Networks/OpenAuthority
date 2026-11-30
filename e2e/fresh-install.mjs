@@ -46,6 +46,7 @@ for (const r of rows.filter(r => r.check_type === "dns")) {
   const doc = JSON.parse(res.text);
   out.evidence.push({
     target: r.target, hashMatches: createHash("sha256").update(res.text).digest("hex") === ref,
+    dnssec: doc.dnssec ? `${doc.dnssec.status}${doc.dnssec.detail ? `: ${doc.dnssec.detail}` : ""}` : "not recorded",
     responses: doc.responses.map(x => `${x.resolver}:${x.ok ? `ok AD=${x.authenticated} RRSIG=${x.signatures}` : x.error.slice(0, 40)}`)
   });
 }

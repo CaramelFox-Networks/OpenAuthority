@@ -94,7 +94,17 @@ export interface VerificationResult {
   resolverResults?: ResolverResult[];
   /** DNSKEY / DS answers from the zone up to the root, for offline DNSSEC validation */
   dnssecChain?: DnssecChainEntry[];
+  /** What DNSSEC validation at check time found (src/dnssec.ts) */
+  dnssec?: DnssecStatus;
 }
+
+/**
+ * proven: a resolver's signed answer validated to the IANA root.
+ * unsigned: no answer was signed, and no zone holding the name is proven signed.
+ * unsupported: signed only with algorithms WebCrypto lacks (Ed448), so not checked.
+ * invalid: a signed zone, but no answer validated (the check fails).
+ */
+export interface DnssecStatus { status: "proven" | "unsigned" | "unsupported" | "invalid"; detail?: string }
 
 /** One DNSKEY or DS answer of a DNSSEC chain, as a resolver returned it. */
 export interface DnssecChainEntry {

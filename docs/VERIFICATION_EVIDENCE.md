@@ -23,7 +23,9 @@ before November 2026 carry no evidence.)
       "ok": true, "response": "<raw DNS message, base64>", "authenticated": false, "signatures": 0 },
     { "resolver": "Quad9", "query": "_openauthority.example.com", "ok": false, "error": "HTTP 503" }
   ],
-  // only when the matching answer was DNSSEC-signed
+  // the service's own DNSSEC validation at check time (since December 2026)
+  "dnssec": { "status": "proven", "detail": "_openauthority.example.com signed by example.com" },
+  // when the zone is DNSSEC-signed
   "dnssec_chain": [
     { "name": "_openauthority.example.com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
     { "name": "_openauthority.example.com", "type": "DS", "resolver": "Cloudflare", "response": "<base64>" },
@@ -46,10 +48,23 @@ The operator's own resolver (CaramelFox) is queried too, but only as a **witness
 rule independently, telling resolvers apart by the host each response's `url` names, so an independent resolver can't
 be counted twice and the operator's resolver can't be counted at all.
 
-When the matching answer carries RRSIGs, the check also records the DNSKEY and DS answers for every name from the
-queried one up to the root, as they were at that moment (`dnssec_chain`; names that are not zone cuts just return
-nothing). These are signed data, so it doesn't matter which resolver returned them. An entry that could not be fetched
-has an `error` instead of a `response`.
+Every check also fetches the DNSKEY and DS answers for every name from the queried one up to the root (names that are
+not zone cuts just return nothing). These are signed data, so it doesn't matter which resolver returned them. They are
+recorded (`dnssec_chain`) whenever the zone is signed; an entry that could not be fetched has an `error` instead of a
+`response`.
+
+**DNSSEC is enforced at check time.** The service validates the answer itself (`src/dnssec.ts`) from the IANA root
+trust anchor down, and records the outcome as `dnssec.status`:
+
+| Status | Meaning | Check |
+|---|---|---|
+| `proven` | An independent resolver's signed answer validated to the root. | passes |
+| `unsigned` | No answer was signed, and no zone holding the name is proven signed. Resolver agreement is all there is. | passes |
+| `unsupported` | Signed only with an algorithm WebCrypto lacks (Ed448), on a zone whose keys can't be checked either. | passes |
+| `invalid` | A signed answer didn't validate, or the zone is proven signed but the answers carried no (usable) signatures. | **fails** |
+
+So for a signed zone, a resolver or anyone on the network path can no longer get a forged or stripped answer
+accepted: it fails at once, rather than being caught by the monitor afterwards.
 
 ## RDAP evidence
 

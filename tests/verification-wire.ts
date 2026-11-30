@@ -184,7 +184,9 @@ describe("DNSSEC chain capture", () => {
       if (qtype(q) !== 16) seen.push(`${qname(q)}/${qtype(q)}`);
       return packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] });
     });
-    expect(r.success).toBe(true);
+    // The stub RRSIG is malformed, so the check fails; the chain is kept as evidence of why
+    expect(r.success).toBe(false);
+    expect(r.error).toBe("DNSSEC validation failed: short RRSIG");
     expect(r.dnssecChain!.map(e => `${e.name}/${e.type}`)).toEqual([
       "_openauthority.example.com/DNSKEY", "_openauthority.example.com/DS",
       "example.com/DNSKEY", "example.com/DS", "com/DNSKEY", "com/DS", "./DNSKEY"
@@ -206,7 +208,7 @@ describe("DNSSEC chain capture", () => {
     const r = await resolve(q => qname(q).startsWith("_openauthority")
       ? packet(q, { an: 0, answers: [] })
       : packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] }));
-    expect(r.success).toBe(true);
+    expect(r.dnssec!.status).toBe("invalid");
     expect(r.dnssecChain![0].name).toBe("example.com");
   });
 

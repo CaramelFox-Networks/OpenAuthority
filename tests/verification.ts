@@ -226,7 +226,7 @@ describe("DNS evidence", () => {
     stubResolvers({ "cloudflare-dns.com": [TXT], "dns.google": [TXT], "quad9": "error", "caramelfox": [] },
       { ad: true, rrsigs: 1 });
     const r = await verifyDNSTXT("example.com", HASH);
-    expect(r.success).toBe(true);
+    expect(r.error).toMatch(/^DNSSEC validation failed/);    // the stub RRSIGs don't validate
     const ok = r.resolverResults!.filter(x => x.success);
     expect(ok).toHaveLength(3);
     for (const x of ok) {

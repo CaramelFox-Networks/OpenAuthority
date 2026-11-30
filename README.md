@@ -26,8 +26,9 @@ A live instance runs at [openauthority.dev](https://openauthority.dev). The desi
 
 - Constrained certificate authority trust model (mandatory, critical X.509 Name Constraints)
 - Continuous DNS TXT ownership verification: two independent public resolvers (of Cloudflare, Google and Quad9) must
-  agree; for DNSSEC-signed zones the answer and its chain to the root are recorded, and the monitor validates them
-- RDAP verification of permitted IP ranges
+  agree; for DNSSEC-signed zones the answer must also validate to the root at check time, and the answer and its
+  chain are recorded so the monitor can validate them again
+- RDAP verification of permitted IP ranges, at the registry IANA's bootstrap names for each range
 - Append-only RFC 6962 transparency log with inclusion and consistency proofs
 - Signed checkpoints anchored in Sigstore Rekor and RFC 3161
 - Trust store releases derived from the log: signed, reproducible, with per-CA evidence and inclusion proofs

@@ -10,9 +10,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry } from "./types";
+import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry, DnssecStatus } from "./types";
 import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
 import { errorMessage } from "./utils/errors";
+import { DnssecValidator, dnsRecords, show, T_RRSIG, T_TXT } from "./dnssec";
 
 // Multi-resolver DNS validators.
 //
@@ -445,15 +446,15 @@ export async function verifyDNSTXT(
       };
     }
     if (label.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
-               ...await chainIfSigned(txtRecordDomain, label.resolverResults) };
+      return withDnssec({ success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all },
+                        await assessDnssec(txtRecordDomain, label.resolverResults, expectedHash));
     }
 
     const apex = await queryDNSTXTMultiResolver(domain);
     all.push(...apex.resolverResults);
     if (apex.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
-               ...await chainIfSigned(domain, apex.resolverResults) };
+      return withDnssec({ success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all },
+                        await assessDnssec(domain, apex.resolverResults, expectedHash));
     }
 
     return {
@@ -512,9 +513,98 @@ export async function captureDnssecChain(qname: string): Promise<DnssecChainEntr
   return Promise.all(queries);
 }
 
-async function chainIfSigned(qname: string, results: ResolverResult[]): Promise<{ dnssecChain?: DnssecChainEntry[] }> {
-  if (!results.some(r => r.success && Number(r.signatures) > 0)) return {};
-  return { dnssecChain: await captureDnssecChain(qname) };
+// ============================================================================
+// DNSSEC VALIDATION AT CHECK TIME
+// ============================================================================
+//
+// The record was found by two independent resolvers. For a DNSSEC-signed zone
+// that isn't enough: a signed answer must also validate from the IANA root
+// down (src/dnssec.ts), which a resolver or a network path can't fake. The
+// rules:
+//   * an independent resolver's answer carries signatures: one such answer
+//     must validate, or the check fails;
+//   * no answer is signed, but a zone holding the name is proven signed by
+//     the chain: the signatures were stripped, and the check fails;
+//   * otherwise the zone is unsigned, and resolver agreement is all there is.
+// Signatures only in algorithms WebCrypto lacks (Ed448) aren't checked
+// (RFC 4035 §5.2 treats them as unsigned). The chain is recorded in the
+// evidence whenever the zone is signed, so the monitor can check again.
+
+async function assessDnssec(
+  qname: string, results: ResolverResult[], expectedHash: string
+): Promise<{ dnssec: DnssecStatus; dnssecChain?: DnssecChainEntry[] }> {
+  const chain = await captureDnssecChain(qname);
+  const chainMessages = chain.filter(e => e.response).map(e => base64Bytes(e.response!));
+  const at = Math.floor(Date.now() / 1000);
+  const name = qname.toLowerCase().replace(/\.$/, "");
+
+  // Independent resolvers' answers that hold the record and carry RRSIGs for it
+  const signed: Uint8Array[] = [];
+  for (const r of results) {
+    // (a successful result always has records)
+    if (!r.success || r.witness || !r.response || !r.records!.some(x => recordMatches(x, expectedHash))) continue;
+    try {
+      const raw = base64Bytes(r.response);
+      if (dnsRecords(raw).some(rr => rr.type === T_RRSIG && rr.name === name)) signed.push(raw);
+    } catch {
+      // unparseable: not usable as a signed answer
+    }
+  }
+
+  // The deepest zone holding the name whose keys validate from the root: then
+  // its answers must validate too, whatever signatures they carry.
+  let zone: string | null = null;
+  try {
+    zone = await new DnssecValidator(chainMessages, at).signedZoneOf(name);
+  } catch {
+    // an unparseable chain proves nothing either way
+  }
+
+  if (signed.length > 0) {
+    const reasons: string[] = [];
+    let checkable = false;
+    for (const answer of signed) {
+      try {
+        const v = new DnssecValidator([answer, ...chainMessages], at);
+        if (!v.hasSupportedSignature(name, T_TXT)) continue;
+        checkable = true;
+        const signer = await v.validate(name, T_TXT);
+        return { dnssec: { status: "proven", detail: `${name} signed by ${show(signer)}` }, dnssecChain: chain };
+      } catch (e) {
+        checkable = true;      // malformed signatures count as failing ones, never as "unsupported"
+        reasons.push(errorMessage(e));
+      }
+    }
+    if (checkable || zone !== null) {
+      return { dnssec: { status: "invalid", detail: reasons[0] ?? `${zone} is signed with keys that can't be used for its answer` }, dnssecChain: chain };
+    }
+    return { dnssec: { status: "unsupported", detail: "signed only with algorithms that can't be checked here" }, dnssecChain: chain };
+  }
+
+  if (zone !== null) {
+    return {
+      dnssec: { status: "invalid", detail: `${zone} is DNSSEC-signed, but no resolver's answer carried signatures` },
+      dnssecChain: chain
+    };
+  }
+  return { dnssec: { status: "unsigned" } };
+}
+
+/** A matching record only passes if DNSSEC doesn't contradict it. */
+function withDnssec(
+  result: VerificationResult, d: { dnssec: DnssecStatus; dnssecChain?: DnssecChainEntry[] }
+): VerificationResult {
+  const out: VerificationResult = { ...result, dnssec: d.dnssec, ...(d.dnssecChain ? { dnssecChain: d.dnssecChain } : {}) };
+  if (d.dnssec.status === "invalid") {
+    out.success = false;
+    out.error = `DNSSEC validation failed: ${d.dnssec.detail}`;
+    delete out.foundHash;
+  }
+  return out;
+}
+
+function base64Bytes(b64: string): Uint8Array {
+  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 }
 
 async function computeHash(text: string): Promise<string> {
