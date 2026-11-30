@@ -12,6 +12,21 @@ binding = "DB"
 database_name = "openauthority-db"
 database_id = "13d0025d-5ecd-4c72-8a0e-a56e77daf4a5"
 
+# Per-CA checks: each cron run queues the CAs that are due, and each is checked
+# in its own invocation, so the number of CAs isn't bounded by one invocation's
+# subrequest limit. The queue must exist before deploying:
+#   wrangler queues create openauthority-verify
+# Without these two blocks, up to 20 CAs are checked inline per cron run.
+[[queues.producers]]
+binding = "VERIFY_QUEUE"
+queue = "openauthority-verify"
+
+[[queues.consumers]]
+queue = "openauthority-verify"
+max_batch_size = 1
+max_retries = 3
+max_concurrency = 4
+
 # Cron trigger for periodic verification (runs every half hour)
 [triggers]
 crons = ["*/30 * * * *"]

@@ -2,7 +2,8 @@ import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { insertCA, DAY } from "../helpers/log";
-import { runValidator } from "../../src/jobs/validator";
+import { runValidator, queueVerification, INLINE_BATCH } from "../../src/jobs/validator";
+import worker from "../../src/index";
 import { MAX_CONSECUTIVE_FAILURES } from "../../src/config/constants";
 import { verifyDNSTXT, verifyWHOIS } from "../../src/verification";
 
@@ -108,5 +109,49 @@ describe("periodic validator", () => {
     await runValidator(env);
     expect(row(ca.id).successful_verification_count).toBe(1);
     expect(row(active.id).successful_verification_count).toBe(0);
+  });
+});
+
+describe("queued checks", () => {
+  const queue = () => {
+    const sent: any[][] = [];
+    return { sent, sendBatch: vi.fn(async (msgs: any[]) => { sent.push(msgs); }) };
+  };
+
+  it("checks at most a batch inline without a queue", async () => {
+    for (let i = 0; i < INLINE_BATCH + 2; i++) await dueCA({ serial: String(100 + i) });
+    await runValidator(env);
+    expect(verifyDNSTXT).toHaveBeenCalledTimes(INLINE_BATCH);
+  });
+
+  it("queues every due CA, 100 per batch, instead of checking them", async () => {
+    const q = queue();
+    for (let i = 0; i < 101; i++) await dueCA({ serial: String(100 + i) });
+    await insertCA(db, { serial: "999" });                 // not due
+    await runValidator({ ...env, VERIFY_QUEUE: q });
+    expect(verifyDNSTXT).not.toHaveBeenCalled();
+    expect(q.sent.map(b => b.length)).toEqual([100, 1]);
+    expect(q.sent[0][0]).toEqual({ body: { caId: expect.any(Number) } });
+  });
+
+  it("checks a queued CA once, skipping it when it is no longer due", async () => {
+    const ca = await dueCA();
+    await queueVerification(env, { caId: ca.id });
+    await queueVerification(env, { caId: ca.id });         // duplicate message
+    await queueVerification(env, { caId: 12345 });         // unknown CA
+    expect(verifyDNSTXT).toHaveBeenCalledTimes(1);
+    expect(row(ca.id).successful_verification_count).toBe(1);
+  });
+
+  it("the consumer acks each check, and retries one that fails", async () => {
+    const ca = await dueCA();
+    const msg = (caId: number) => ({ body: { caId }, ack: vi.fn(), retry: vi.fn() });
+    const ok = msg(ca.id);
+    await worker.queue({ messages: [ok] } as any, env);
+    expect(ok.ack).toHaveBeenCalled();
+    const broken = msg(ca.id);
+    await worker.queue({ messages: [broken] } as any, { DB: { prepare: () => { throw new Error("db down"); } } } as any);
+    expect(broken.retry).toHaveBeenCalled();
+    expect(broken.ack).not.toHaveBeenCalled();
   });
 });

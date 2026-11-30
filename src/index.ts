@@ -14,7 +14,7 @@ import "reflect-metadata";
 import { 
   Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION
 } from "./types";
-import { ScheduledEvent, ExecutionContext } from "@cloudflare/workers-types/experimental";
+import { ScheduledEvent, ExecutionContext, MessageBatch } from "@cloudflare/workers-types/experimental";
 import {
   MERKLE_TREE_VERSION,
   MAX_MERKLE_TREE_SIZE,
@@ -25,6 +25,7 @@ import {
 } from './config/constants';
 import { runCron } from './jobs/cron';
 import { cronStatus } from './jobs/cron-status';
+import { queueVerification, VerifyMessage } from './jobs/validator';
 import {
   handlePublicRoutes,
   handleCertificateRoutes,
@@ -118,5 +119,18 @@ export default {
 
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(runCron(env));
+  },
+
+  /** Per-CA checks queued by the cron job (VERIFY_QUEUE). A failed check is retried by the queue. */
+  async queue(batch: MessageBatch<VerifyMessage>, env: Env): Promise<void> {
+    for (const message of batch.messages) {
+      try {
+        await queueVerification(env, message.body);
+        message.ack();
+      } catch (e) {
+        console.error(`Queued verification of CA ${message.body?.caId} failed:`, e);
+        message.retry();
+      }
+    }
   }
 };

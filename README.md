@@ -221,6 +221,14 @@ wrangler secret put SIGNING_PRIVATE_KEY
 wrangler secret put SIGNING_PUBLIC_KEY
 ```
 
+Create the queue the per-CA checks run on (once, before the first deploy). Each cron run queues the CAs that are due,
+and each is checked in its own invocation. Without the queue bindings in `wrangler.toml`, up to 20 CAs are checked
+inline per cron run.
+
+```bash
+wrangler queues create openauthority-verify
+```
+
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
 `DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each
