@@ -11,7 +11,8 @@ here instead, and a test keeps the files comment-free.
 | `0002_trust_store_releases.sql` | Trust store releases (`src/trust/release.ts`, `docs/TRUST_STORE_RELEASES.md`). `manifest` is the RFC 8785 canonical JSON that `signature` (ECDSA P-256, IEEE P1363, base64) covers; `excluded` lists active CAs left out and why; each `evidence` row is a canonical JSON evidence document whose SHA-256 is in the manifest. |
 | `0003_verification_evidence.sql` | Raw DNS / RDAP evidence behind each check (`src/services/evidence.ts`, `docs/VERIFICATION_EVIDENCE.md`). `sha256` is the SHA-256 of `content`, and the check's log entry records it. |
 | `0004_rate_limits.sql` | Upload rate limiting (`src/utils/rate-limit.ts`): one row per hashed client address and fixed window, counted with a single atomic upsert. Rows from past windows are deleted by the cron job. |
+| `0005_cron_status.sql` | One row per cron step (`src/jobs/cron.ts`): when it last ran and last succeeded, the last error, and how many runs in a row failed. Shown without the error text at `/api/health`; a step that starts failing or recovers is posted to Discord. |
 
-The Worker also creates the tables from 0002 to 0004 itself if they are missing (`src/db/schema.ts`), so a deploy
+The Worker also creates the tables from 0002 to 0005 itself if they are missing (`src/db/schema.ts`), so a deploy
 does not depend on these having been applied first. 0001 is not created at runtime, because it needs a human if the
 log already has duplicates.

@@ -155,6 +155,7 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
 | `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs, one CA, one CA's log entries |
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
+| `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
 | `POST /upload` | Submits a CA (multipart field `certificate`) |
 
@@ -223,7 +224,9 @@ Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKO
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
 `DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each
 successful check), and `PUBLIC_API_URL` sets the base of the links in each message (default
-`https://openauthority.dev/api`). The transparency monitor posts its own alerts; see `monitor/README.md`.
+`https://openauthority.dev/api`). A cron step that starts failing, or recovers, is also posted, and so are log
+entries left without a checkpoint for over 2 hours. The transparency monitor posts its own alerts; see
+`monitor/README.md`.
 
 Create the database schema (new installs):
 
@@ -239,7 +242,7 @@ npm run db:migrate -- --remote        # wrangler d1 migrations apply openauthori
 ```
 
 `migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position (see
-`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 to 0004 itself if
+`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 to 0005 itself if
 they are missing, so exports keep working if a migration hasn't been applied. Migration files contain no SQL comments.
 
 Run locally:

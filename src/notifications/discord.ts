@@ -145,3 +145,29 @@ export async function sendDiscordNotifications(env: Env, events: NotificationEve
     }
   }
 }
+
+/**
+ * Post that a cron step started failing or recovered. Never throws.
+ * `detail` is the error message (first failure) or how long it was failing.
+ */
+export async function sendCronAlert(
+  env: Env, step: string, kind: "failed" | "recovered", detail: string
+): Promise<void> {
+  if (!env.DISCORD_WEBHOOK_URL) return;
+  const failed = kind === "failed";
+  const embed = {
+    title: failed ? `🛠️ Cron step failing: ${step}` : `✅ Cron step recovered: ${step}`,
+    color: failed ? RED : GREEN,
+    description: failed
+      ? `The step failed and is retried every cron run (30 minutes). Recovery will be posted.\n` +
+        `**Error:** ${escapeMarkdown(detail).slice(0, 1000)}`
+      : `Succeeded again ${detail}.`,
+    timestamp: new Date().toISOString(),
+    footer: { text: "OpenAuthority transparency log" }
+  };
+  try {
+    await post(env.DISCORD_WEBHOOK_URL, JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }));
+  } catch (e: unknown) {
+    console.error("Discord notification failed:", e);
+  }
+}

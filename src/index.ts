@@ -24,6 +24,7 @@ import {
   DNS_MAX_LABEL_LENGTH,
 } from './config/constants';
 import { runCron } from './jobs/cron';
+import { cronStatus } from './jobs/cron-status';
 import {
   handlePublicRoutes,
   handleCertificateRoutes,
@@ -32,6 +33,42 @@ import {
   handleExportRoutes
 } from './routes';
 
+
+/** Service status, including each cron step's latest outcome. Error text stays in the logs. */
+async function handleHealth(env: Env, corsHeaders: Record<string, string>): Promise<Response> {
+  let cron: unknown;
+  let status = "ok";
+  try {
+    const steps = await cronStatus(env);
+    if (steps.some(s => s.consecutive_failures > 0)) status = "degraded";
+    cron = steps.map(s => ({
+      step: s.step, lastRunAt: s.last_run_at, lastSuccessAt: s.last_success_at,
+      consecutiveFailures: s.consecutive_failures
+    }));
+  } catch {
+    status = "degraded";
+    cron = "unavailable";
+  }
+  return new Response(JSON.stringify({
+    status,
+    timestamp: new Date().toISOString(),
+    cron,
+    threatModelVersion: THREAT_MODEL_VERSION,
+    operatorTrustVersion: OPERATOR_TRUST_VERSION,
+    merkleTreeVersion: MERKLE_TREE_VERSION,
+    canonicalization: "RFC8785-JCS",
+    limits: {
+      maxTreeSize: MAX_MERKLE_TREE_SIZE,
+      maxProofSiblings: MAX_PROOF_SIBLINGS,
+      maxExportCertificates: MAX_EXPORT_CERTIFICATES,
+      maxDomainLength: DNS_MAX_NAME_LENGTH,
+      maxLabelLength: DNS_MAX_LABEL_LENGTH
+    }
+  }), {
+    status: 200,
+    headers: { ...corsHeaders, "Content-Type": "application/json" }
+  });
+}
 
 // ============================================================
 // MAIN EXPORT DEFAULT HANDLER
@@ -52,25 +89,8 @@ export default {
     }
 
     try {
-      if (url.pathname === "/health") {
-        return new Response(JSON.stringify({ 
-          status: "ok", 
-          timestamp: new Date().toISOString(),
-          threatModelVersion: THREAT_MODEL_VERSION,
-          operatorTrustVersion: OPERATOR_TRUST_VERSION,
-          merkleTreeVersion: MERKLE_TREE_VERSION,
-          canonicalization: "RFC8785-JCS",
-          limits: {
-            maxTreeSize: MAX_MERKLE_TREE_SIZE,
-            maxProofSiblings: MAX_PROOF_SIBLINGS,
-            maxExportCertificates: MAX_EXPORT_CERTIFICATES,
-            maxDomainLength: DNS_MAX_NAME_LENGTH,
-            maxLabelLength: DNS_MAX_LABEL_LENGTH
-          }
-        }), {
-          status: 200,
-          headers: { ...corsHeaders, "Content-Type": "application/json" }
-        });
+      if (url.pathname === "/health" || url.pathname === "/api/health") {
+        return handleHealth(env, corsHeaders);   // never throws
       }
 
       const routeResponse =

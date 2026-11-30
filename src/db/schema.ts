@@ -16,12 +16,12 @@ import { Env } from "../types";
 // RUNTIME SCHEMA SELF-HEAL
 // ============================================================
 //
-// The tables added by migrations 0002 to 0004 are pure additions that the
+// The tables added by migrations 0002 to 0005 are pure additions that the
 // Worker can create itself, so a deploy never depends on someone having run
 // the migrations first (on 2026-11-28 a migration that didn't apply cleanly
 // took exports down for two hours). Every statement is idempotent and
 // deliberately free of SQL comments. The statements must match
-// migrations/0002 to 0004; a test enforces that.
+// migrations/0002 to 0005; a test enforces that.
 //
 // The UNIQUE(tree_position) index (migration 0001) is not created here: it
 // fails if the log already has duplicate positions, which needs a human.
@@ -57,6 +57,13 @@ export const RUNTIME_SCHEMA: readonly string[] = [
   key TEXT PRIMARY KEY,
   window_start INTEGER NOT NULL,
   count INTEGER NOT NULL
+)`,
+  `CREATE TABLE IF NOT EXISTS cron_status (
+  step TEXT PRIMARY KEY,
+  last_run_at TEXT NOT NULL,
+  last_success_at TEXT,
+  last_error TEXT,
+  consecutive_failures INTEGER NOT NULL
 )`
 ];
 
