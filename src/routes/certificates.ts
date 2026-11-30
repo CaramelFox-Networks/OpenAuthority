@@ -308,18 +308,19 @@ export async function handleListCertificates(
     SELECT id, fingerprint_sha512, fingerprint_sha256, subject, issuer, 
            serial_number, not_before, not_after, name_constraints_dns, 
            name_constraints_ip, verified_at, last_check_at, status, created_at,
-           successful_verification_count
+           successful_verification_count, pem_data
     FROM certificate_authorities
     ${whereClause}
     ORDER BY created_at DESC
     LIMIT ? OFFSET ?
   `).bind(...params, safeLimit, offset).all<CertificateAuthority>();
 
-  const certificates = results.results.map(cert => ({
+  const certificates = await Promise.all(results.results.map(async ({ pem_data, ...cert }) => ({
     ...cert,
     name_constraints_dns: JSON.parse(cert.name_constraints_dns),
-    name_constraints_ip: JSON.parse(cert.name_constraints_ip)
-  }));
+    name_constraints_ip: JSON.parse(cert.name_constraints_ip),
+    name_constraints_email: await emailConstraints(pem_data)
+  })));
 
   return new Response(
     JSON.stringify({ 
@@ -333,6 +334,19 @@ export async function handleListCertificates(
     }),
     { headers: { ...corsHeaders, "Content-Type": "application/json" } }
   );
+}
+
+/**
+ * The certificate's permitted email (rfc822Name) constraints. They have no
+ * column of their own, so they are read from the certificate itself, which is
+ * what the constraint re-evaluation trusts too.
+ */
+async function emailConstraints(pem: string): Promise<string[]> {
+  try {
+    return (await parseCertificate(pem)).nameConstraints.permittedEmail;
+  } catch {
+    return [];   // a stored certificate that no longer parses is reported elsewhere (re-evaluation)
+  }
 }
 
 export async function handleGetCertificateDetails(
@@ -398,6 +412,7 @@ export async function handleGetCertificateDetails(
     ...cert,
     name_constraints_dns: JSON.parse(cert.name_constraints_dns) as any,
     name_constraints_ip: JSON.parse(cert.name_constraints_ip) as any,
+    name_constraints_email: await emailConstraints(cert.pem_data),
     audit_log: auditResults.results.map((log: any) => ({
       id: log.id,
       ca_id: log.ca_id,
