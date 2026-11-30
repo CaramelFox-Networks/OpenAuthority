@@ -42,7 +42,7 @@ describe("verifyWHOIS (RDAP)", () => {
     expect(result.ip).toBe("1.0.0.0/8");
     expect(result.rdapProof?.matchLocation).toBe("remarks");
     // Queries by CIDR (RFC 9082), not just the first address
-    expect(calls[0]).toMatch(/\/ip\/1\.0\.0\.0\/8$/);
+    expect(calls.at(-1)).toMatch(/\/ip\/1\.0\.0\.0\/8$/);
   });
 
   it("rejects a smaller registration vouching for a larger constraint", async () => {

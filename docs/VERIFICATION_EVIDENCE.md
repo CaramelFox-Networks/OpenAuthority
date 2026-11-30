@@ -56,6 +56,10 @@ has an `error` instead of a `response`.
 The registry's full RDAP response for the constrained range, which server answered, and the network it described
 (`handle`, `start`, `end`). A check succeeds when that network covers the whole range and its remarks contain the hash.
 
+The registry asked is the one IANA's RDAP bootstrap registry (RFC 9224, `data.iana.org/rdap/`) names for the range:
+the most specific entry covering all of it. Only if the bootstrap can't be fetched or doesn't cover the range is each
+RIR (ARIN, RIPE, APNIC, LACNIC, AFRINIC) asked in turn.
+
 ## What it proves
 
 **DNSSEC-signed zones: proof.** The [monitor](../monitor/README.md) validates the signed TXT answer through the
