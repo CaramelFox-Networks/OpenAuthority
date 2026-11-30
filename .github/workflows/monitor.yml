@@ -2,7 +2,8 @@ name: Transparency monitor
 
 # Independently verifies the live log, its checkpoints and proofs, and every
 # Rekor / RFC 3161 anchor. A failing run means the log is not what it claims
-# to be, so it fails loudly (GitHub notifies the repository owner).
+# to be, so it fails loudly (GitHub notifies the repository owner) and, with
+# the DISCORD_WEBHOOK_URL secret set, posts the result to Discord.
 
 on:
   schedule:
@@ -40,7 +41,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r monitor/requirements-dev.txt
-      - run: python -m coverage run --branch --include=monitor/oa_monitor.py -m unittest discover -s monitor -v
+      - run: python -m coverage run --branch --include=monitor/oa_monitor.py,monitor/notify_discord.py -m unittest discover -s monitor -v
       - run: python -m coverage report -m --fail-under=100
 
   monitor:
@@ -56,18 +57,25 @@ jobs:
 
       # State from the previous run: the last verified tree head, the checkpoints
       # seen, and anchors already verified. Lets this run detect rewrites.
+      # monitor-notify.json remembers what was last posted to Discord.
       - name: Restore monitor state
         uses: actions/cache/restore@v6
         with:
-          path: monitor-state.json
+          path: |
+            monitor-state.json
+            monitor-notify.json
           key: monitor-state-${{ github.run_id }}
           restore-keys: monitor-state-
 
+      # The exit code (0 pass, 1 a check failed, 2 could not fetch) is kept for
+      # the Discord step; the last step fails the job with it.
       - name: Run monitor
+        id: run
         run: |
-          set -o pipefail
+          set +e
           python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
             ${{ inputs.full && '--full' || '' }} | tee monitor-output.txt
+          echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         if: always()
@@ -76,11 +84,23 @@ jobs:
             { echo '```'; cat monitor-output.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Failures every run, fetch errors and new warnings once, recovery, and a
+      # daily summary. Never fails the job; without the secret it posts nothing.
+      - name: Post to Discord
+        if: always() && steps.run.outputs.code != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python monitor/notify_discord.py --report monitor-report.json \
+            --exit-code "${{ steps.run.outputs.code }}" --memory monitor-notify.json --daily-summary
+
       - name: Save monitor state
-        if: always() && hashFiles('monitor-state.json') != ''
+        if: always() && (hashFiles('monitor-state.json') != '' || hashFiles('monitor-notify.json') != '')
         uses: actions/cache/save@v6
         with:
-          path: monitor-state.json
+          path: |
+            monitor-state.json
+            monitor-notify.json
           key: monitor-state-${{ github.run_id }}
 
       - name: Upload report
@@ -92,3 +112,9 @@ jobs:
             monitor-report.json
             monitor-output.txt
           if-no-files-found: ignore
+
+      - name: Fail if the monitor failed
+        if: always() && steps.run.outputs.code != '0'
+        run: |
+          echo "The monitor exited with code ${{ steps.run.outputs.code || 'unknown' }}"
+          exit 1

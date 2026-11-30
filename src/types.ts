@@ -15,6 +15,10 @@ import { D1Database } from "@cloudflare/workers-types/experimental";
 export interface Env {
   DB: D1Database;
   DISCORD_WEBHOOK_URL?: string;
+  /** "changes": post only failed checks and status changes (default: everything) */
+  DISCORD_NOTIFY?: string;
+  /** Base URL for links in notifications (default https://openauthority.dev/api) */
+  PUBLIC_API_URL?: string;
   SIGNING_PRIVATE_KEY?: string;
   SIGNING_PUBLIC_KEY?: string;
   SIGNING_PUBLIC_KEY_PEM?: string; 
