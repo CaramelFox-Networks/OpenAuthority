@@ -567,11 +567,10 @@ async function assessDnssec(
       try {
         const v = new DnssecValidator([answer, ...chainMessages], at);
         if (!v.hasSupportedSignature(name, T_TXT)) continue;
-        checkable = true;
         const signer = await v.validate(name, T_TXT);
         return { dnssec: { status: "proven", detail: `${name} signed by ${show(signer)}` }, dnssecChain: chain };
       } catch (e) {
-        checkable = true;      // malformed signatures count as failing ones, never as "unsupported"
+        checkable = true;      // a signature that fails, or is malformed, never counts as "unsupported"
         reasons.push(errorMessage(e));
       }
     }

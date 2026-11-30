@@ -301,11 +301,11 @@ describe("RDAP transport and response checks", () => {
   });
 
   it("falls back to every RIR when the bootstrap doesn't cover the range or is malformed", async () => {
-    let urls = rdap([network({ startAddress: "10.0.0.0", endAddress: "10.255.255.255" })], IANA);
+    const urls = rdap([network({ startAddress: "10.0.0.0", endAddress: "10.255.255.255" })], IANA);
     await verifyWHOIS("10.0.0.0/8", HASH);
     expect(new URL(urls[0]).host).toBe("rdap.arin.net");
     clearRdapBootstrapCache();
-    urls = rdap([network()], { nothing: true });
+    rdap([network()], { nothing: true });
     expect((await verifyWHOIS("192.0.2.0/24", HASH)).rdapProof!.rdapServer).toBe("ARIN");
   });
 
