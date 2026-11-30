@@ -165,6 +165,8 @@ export type AuditEventType =
   | 'external_anchor'; 
 
 export interface CertificateDetails extends CertificateAuthority {
+  /** Permitted email (rfc822Name) constraints, read from the certificate */
+  name_constraints_email: string[];
   audit_log: AuditLogEntry[];
   first_seen: string;
   last_verified: string | null;

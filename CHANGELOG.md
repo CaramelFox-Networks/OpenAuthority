@@ -35,6 +35,10 @@
 - RDAP checks ask the registry IANA's bootstrap registry (RFC 9224) names for the range, instead of five RIRs in turn.
 - Compatibility date 2026-11-24.
 
+### Certificate API
+- `/api/certificates` and `/api/certificate/<id>` now include `name_constraints_email`: the permitted email
+  (rfc822Name) constraints, read from the certificate. They were checked at upload but not shown.
+
 ### Apple profile
 - The `mobileconfig` export is CMS-signed when `MOBILECONFIG_SIGNING_KEY` and `MOBILECONFIG_SIGNING_CERT` are set
   (RSA or ECDSA P-256/P-384), so devices can show it as verified.

@@ -156,7 +156,7 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /transparency/consistency?oldSize=&newSize=` | A consistency proof between two tree sizes |
 | `GET /transparency/public-key` | The log's signing key |
 | `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
-| `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs, one CA, one CA's log entries |
+| `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs (with their DNS, IP and email constraints), one CA, one CA's log entries |
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |

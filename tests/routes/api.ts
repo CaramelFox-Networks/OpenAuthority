@@ -7,6 +7,7 @@ import { storeEvidence, dnsEvidence } from "../../src/services/evidence";
 import { handleGetCertificateDetails } from "../../src/routes/certificates";
 import { handleGetInclusionProof, handleGetConsistencyProof } from "../../src/routes/transparency";
 import worker from "../../src/index";
+import { makeCA, V4_ALL, V6_ALL } from "../helpers/certs";
 
 // Every route, through the Worker's own fetch handler.
 
@@ -134,6 +135,19 @@ describe("certificate routes", () => {
     expect(r.body.eligibility_status.eligible_for_export).toBe(true);
     expect(r.body.inclusion_proof.leafIndex).toBe(0);
     expect(r.body.last_verified).toBeTruthy();
+  });
+
+  it("shows email (rfc822Name) constraints, read from the certificate", async () => {
+    expect((await json(`/api/certificate/${caId}`)).body.name_constraints_email).toEqual([]);
+    const pem = await makeCA([{ dns: "mail.example" }, { email: ".mail.example" }, { email: "mail.example" }],
+                             [V4_ALL, V6_ALL], { serialNumber: "03" });
+    db.raw.prepare("UPDATE certificate_authorities SET pem_data = ? WHERE id = ?").run(pem, caId);
+    expect((await json(`/api/certificate/${caId}`)).body.name_constraints_email).toEqual([".mail.example", "mail.example"]);
+    const listed = (await json("/api/certificates")).body.certificates[0];
+    expect(listed.name_constraints_email).toEqual([".mail.example", "mail.example"]);
+    expect(listed.pem_data).toBeUndefined();               // the list still doesn't carry certificates
+    db.raw.prepare("UPDATE certificate_authorities SET pem_data = 'not a certificate' WHERE id = ?").run(caId);
+    expect((await json(`/api/certificate/${caId}`)).body.name_constraints_email).toEqual([]);
   });
 
   it("handles unknown and invalid ids", async () => {
