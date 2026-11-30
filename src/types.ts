@@ -164,9 +164,34 @@ export type AuditEventType =
   | 'certificate_reinstated'
   | 'external_anchor'; 
 
+/** The CA's public key and signature algorithm, for display. */
+export interface KeyInfo {
+  /** "RSA", "RSA-PSS", "EC", "Ed25519", "Ed448", or the key algorithm's OID */
+  type: string;
+  /** RSA modulus size */
+  bits?: number;
+  /** EC curve: "P-256", "P-384", "P-521", or its OID */
+  curve?: string;
+  /** OpenSSL name, e.g. "sha256WithRSAEncryption", "ecdsa-with-SHA256", or the OID */
+  signature_algorithm: string;
+}
+
+/**
+ * "permitted": the CA may issue only for its permitted IP ranges (each RDAP-verified).
+ * "excluded": no permitted ranges, and all of IPv4 and IPv6 (0.0.0.0/0 and ::/0) excluded.
+ * "unconstrained": anything else; the CA can sign for IP addresses nothing verifies.
+ */
+export type IpScope = "permitted" | "excluded" | "unconstrained";
+
 export interface CertificateDetails extends CertificateAuthority {
   /** Permitted email (rfc822Name) constraints, read from the certificate */
   name_constraints_email: string[];
+  /** Whether IP addresses are verified (permitted), all excluded, or left open (unconstrained) */
+  ip_scope: IpScope;
+  /** The CA's key and signature algorithm, or null if the stored certificate doesn't parse */
+  key: KeyInfo | null;
+  /** The latest successful DNS or RDAP check, or null if there has been none */
+  last_success_at: string | null;
   audit_log: AuditLogEntry[];
   first_seen: string;
   last_verified: string | null;

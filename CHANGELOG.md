@@ -38,6 +38,12 @@
 ### Certificate API
 - `/api/certificates` and `/api/certificate/<id>` now include `name_constraints_email`: the permitted email
   (rfc822Name) constraints, read from the certificate. They were checked at upload but not shown.
+- Both also include, for at-a-glance badges (all additive):
+  - `ip_scope` (`permitted`, `excluded` or `unconstrained`). An empty `name_constraints_ip` couldn't tell a CA that
+    excludes every IP address from one that leaves them open.
+  - `key`: type, size or curve, and signature algorithm.
+  - `last_success_at`: the latest successful DNS or RDAP check, indexed by migration 0006 (also created at runtime).
+  - `consecutive_failures`, now on the list too.
 
 ### Apple profile
 - The `mobileconfig` export is CMS-signed when `MOBILECONFIG_SIGNING_KEY` and `MOBILECONFIG_SIGNING_CERT` are set

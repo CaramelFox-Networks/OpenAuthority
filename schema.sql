@@ -61,6 +61,7 @@ CREATE INDEX IF NOT EXISTS idx_checkpoints_hash ON transparency_checkpoints(chec
 CREATE INDEX IF NOT EXISTS idx_checkpoints_timestamp ON transparency_checkpoints(timestamp);
 CREATE INDEX IF NOT EXISTS idx_log_tree_position ON verification_log(tree_position);
 CREATE INDEX IF NOT EXISTS idx_log_leaf_hash ON verification_log(leaf_hash);
+CREATE INDEX IF NOT EXISTS idx_log_ca_success ON verification_log(ca_id, success, check_type, checked_at);
 CREATE INDEX IF NOT EXISTS idx_merkle_level ON merkle_nodes(level);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_log_tree_position_unique ON verification_log(tree_position);

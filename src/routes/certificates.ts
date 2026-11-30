@@ -13,7 +13,7 @@
 import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails, VerificationResult } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL, errorMessage } from "../utils";
-import { parseCertificate } from "../certificate";
+import { parseCertificate, certificateProfile } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { ensureSchema } from "../db/schema";
@@ -308,19 +308,25 @@ export async function handleListCertificates(
     SELECT id, fingerprint_sha512, fingerprint_sha256, subject, issuer, 
            serial_number, not_before, not_after, name_constraints_dns, 
            name_constraints_ip, verified_at, last_check_at, status, created_at,
-           successful_verification_count, pem_data
+           successful_verification_count, consecutive_failures, pem_data,
+           (${LAST_SUCCESS_SQL}) AS last_success_at
     FROM certificate_authorities
     ${whereClause}
     ORDER BY created_at DESC
     LIMIT ? OFFSET ?
-  `).bind(...params, safeLimit, offset).all<CertificateAuthority>();
+  `).bind(...params, safeLimit, offset).all<CertificateAuthority & { last_success_at: string | null }>();
 
-  const certificates = await Promise.all(results.results.map(async ({ pem_data, ...cert }) => ({
-    ...cert,
-    name_constraints_dns: JSON.parse(cert.name_constraints_dns),
-    name_constraints_ip: JSON.parse(cert.name_constraints_ip),
-    name_constraints_email: await emailConstraints(pem_data)
-  })));
+  const certificates = results.results.map(({ pem_data, ...cert }) => {
+    const profile = certificateProfile(pem_data);
+    return {
+      ...cert,
+      name_constraints_dns: JSON.parse(cert.name_constraints_dns),
+      name_constraints_ip: JSON.parse(cert.name_constraints_ip),
+      name_constraints_email: profile.emailConstraints,
+      ip_scope: profile.ipScope,
+      key: profile.key
+    };
+  });
 
   return new Response(
     JSON.stringify({ 
@@ -337,17 +343,12 @@ export async function handleListCertificates(
 }
 
 /**
- * The certificate's permitted email (rfc822Name) constraints. They have no
- * column of their own, so they are read from the certificate itself, which is
- * what the constraint re-evaluation trusts too.
+ * The time of a CA's latest successful DNS or RDAP check, as a correlated
+ * subquery on certificate_authorities (indexed: idx_log_ca_success).
+ * verified_at is only set at enrollment and last_check_at includes failures.
  */
-async function emailConstraints(pem: string): Promise<string[]> {
-  try {
-    return (await parseCertificate(pem)).nameConstraints.permittedEmail;
-  } catch {
-    return [];   // a stored certificate that no longer parses is reported elsewhere (re-evaluation)
-  }
-}
+const LAST_SUCCESS_SQL = `SELECT MAX(v.checked_at) FROM verification_log v
+  WHERE v.ca_id = certificate_authorities.id AND v.success = 1 AND v.check_type IN ('dns', 'whois')`;
 
 export async function handleGetCertificateDetails(
   env: Env, 
@@ -364,8 +365,8 @@ export async function handleGetCertificateDetails(
   }
 
   const cert = await session.prepare(`
-    SELECT * FROM certificate_authorities WHERE id = ?
-  `).bind(id).first<CertificateAuthority>();
+    SELECT *, (${LAST_SUCCESS_SQL}) AS last_success_at FROM certificate_authorities WHERE id = ?
+  `).bind(id).first<CertificateAuthority & { last_success_at: string | null }>();
 
   if (!cert) {
     return new Response(
@@ -412,7 +413,9 @@ export async function handleGetCertificateDetails(
     ...cert,
     name_constraints_dns: JSON.parse(cert.name_constraints_dns) as any,
     name_constraints_ip: JSON.parse(cert.name_constraints_ip) as any,
-    name_constraints_email: await emailConstraints(cert.pem_data),
+    // Email constraints, IP scope and key are read from the certificate itself (one parse)
+    ...(({ emailConstraints, ipScope, key }) => ({ name_constraints_email: emailConstraints, ip_scope: ipScope, key }))(
+      certificateProfile(cert.pem_data)),
     audit_log: auditResults.results.map((log: any) => ({
       id: log.id,
       ca_id: log.ca_id,

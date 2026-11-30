@@ -162,6 +162,18 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
 | `POST /upload` | Submits a CA (multipart field `certificate`) |
 
+Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject, fingerprints, status and dates:
+
+| Field | Meaning |
+|---|---|
+| `name_constraints_dns`, `name_constraints_ip`, `name_constraints_email` | Permitted DNS names, IP ranges and email (rfc822Name) constraints |
+| `ip_scope` | `permitted`: IP ranges are permitted, each RDAP-verified. `excluded`: no permitted ranges, and all of IPv4 and IPv6 (`0.0.0.0/0`, `::/0`) excluded, so the CA can't issue for any IP address. `unconstrained`: anything else, including partial exclusions; the CA can sign for IP addresses nothing verifies. |
+| `key` | `{ type, bits?, curve?, signature_algorithm }`, e.g. `{ "type": "RSA", "bits": 4096, "signature_algorithm": "sha512WithRSAEncryption" }` or `{ "type": "EC", "curve": "P-256", "signature_algorithm": "ecdsa-with-SHA256" }`. `null` if the stored certificate doesn't parse. |
+| `last_success_at` | The latest successful DNS or RDAP check, or `null` if there has been none. A CA drops out of releases 48 hours after it. (`verified_at` is set only at enrollment; `last_check_at` includes failed checks.) |
+| `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
+
+`ip_scope`, `key` and `name_constraints_email` are read from the stored certificate itself.
+
 ---
 
 ## Security Notes
@@ -257,7 +269,7 @@ npm run db:migrate -- --remote        # wrangler d1 migrations apply openauthori
 ```
 
 `migrations/0001_unique_tree_position.sql` refuses to apply if two log entries share a position (see
-`migrations/README.md` for the query to find them). The Worker also creates the tables added by 0002 to 0005 itself if
+`migrations/README.md` for the query to find them). The Worker also creates the tables and index added by 0002 to 0006 itself if
 they are missing, so exports keep working if a migration hasn't been applied. Migration files contain no SQL comments.
 
 Run locally:

@@ -69,15 +69,19 @@ function getKeys(): Promise<CryptoKeyPair> {
 export async function makeCA(
   permitted: Name[],
   excluded: Name[],
-  opts: { critical?: boolean; serialNumber?: string } = {}
+  opts: { critical?: boolean; serialNumber?: string; rsaBits?: number } = {}
 ): Promise<string> {
-  const keys = await getKeys();
+  // ECDSA P-256 / SHA-256 by default; with rsaBits, an RSA key signing with SHA-512
+  const rsa = opts.rsaBits
+    ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-512", modulusLength: opts.rsaBits, publicExponent: new Uint8Array([1, 0, 1]) }
+    : null;
+  const keys = rsa ? await crypto.subtle.generateKey(rsa, true, ["sign", "verify"]) as CryptoKeyPair : await getKeys();
   const cert = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: opts.serialNumber ?? "01",
     name: "CN=Test Constrained CA",
     notBefore: new Date(Date.now() - 60_000),
     notAfter: new Date(Date.now() + 365 * 24 * 3600 * 1000),
-    signingAlgorithm: alg,
+    signingAlgorithm: rsa ?? alg,
     keys,
     extensions: [
       new x509.BasicConstraintsExtension(true, undefined, true),

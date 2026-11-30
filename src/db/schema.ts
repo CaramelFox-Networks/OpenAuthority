@@ -16,12 +16,12 @@ import { Env } from "../types";
 // RUNTIME SCHEMA SELF-HEAL
 // ============================================================
 //
-// The tables added by migrations 0002 to 0005 are pure additions that the
+// The tables added by migrations 0002 to 0006 are pure additions that the
 // Worker can create itself, so a deploy never depends on someone having run
 // the migrations first (on 2026-11-28 a migration that didn't apply cleanly
 // took exports down for two hours). Every statement is idempotent and
 // deliberately free of SQL comments. The statements must match
-// migrations/0002 to 0005; a test enforces that.
+// migrations/0002 to 0006; a test enforces that.
 //
 // The UNIQUE(tree_position) index (migration 0001) is not created here: it
 // fails if the log already has duplicate positions, which needs a human.
@@ -64,7 +64,8 @@ export const RUNTIME_SCHEMA: readonly string[] = [
   last_success_at TEXT,
   last_error TEXT,
   consecutive_failures INTEGER NOT NULL
-)`
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_log_ca_success ON verification_log(ca_id, success, check_type, checked_at)`
 ];
 
 const ensured = new WeakSet<object>();
