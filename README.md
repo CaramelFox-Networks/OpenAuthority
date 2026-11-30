@@ -1,5 +1,7 @@
 # OpenAuthority
 
+[![Transparency monitor](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/monitor.yml/badge.svg?event=schedule)](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/monitor.yml)
+
 Experimental constrained-root trust infrastructure with continuous DNS verification, transparency logging, and reproducible trust store exports.
 
 OpenAuthority explores an alternative trust distribution model where certificate authorities are:
