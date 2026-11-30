@@ -1,6 +1,6 @@
 name = "openauthority-api"
 main = "src/index.ts"
-compatibility_date = "2026-11-01"
+compatibility_date = "2026-11-24"
 
 routes = [
   { pattern = "openauthority.dev/api/*", zone_name = "openauthority.dev" }
