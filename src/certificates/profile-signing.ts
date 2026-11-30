@@ -38,9 +38,20 @@ const OID = {
   p384: "1.3.132.0.34"
 };
 
+/** The DER of each PEM block, in order. Parsed with indexOf, so it is linear in the input. */
 function pemBlocks(pem: string): Uint8Array[] {
-  return [...pem.matchAll(/-----BEGIN [^-]+-----([\s\S]*?)-----END [^-]+-----/g)]
-    .map(m => Uint8Array.from(atob(m[1].replace(/\s+/g, "")), c => c.charCodeAt(0)));
+  const out: Uint8Array[] = [];
+  let at = 0;
+  for (;;) {
+    const begin = pem.indexOf("-----BEGIN ", at);
+    if (begin < 0) return out;
+    const bodyStart = pem.indexOf("-----", begin + 11);
+    const end = bodyStart < 0 ? -1 : pem.indexOf("-----END ", bodyStart + 5);
+    if (end < 0) return out;
+    out.push(Uint8Array.from(atob(pem.slice(bodyStart + 5, end).replace(/\s+/g, "")), c => c.charCodeAt(0)));
+    const close = pem.indexOf("-----", end + 9);
+    at = close < 0 ? pem.length : close + 5;
+  }
 }
 
 function keyBytes(text: string): Uint8Array {

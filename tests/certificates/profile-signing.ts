@@ -77,6 +77,17 @@ describe("signed configuration profiles", () => {
     });
   }
 
+  it("reads a final PEM block whose END line is cut short, and parses long junk quickly", async () => {
+    const s = await signer(KINDS["ECDSA P-256"][0] as any, KINDS["ECDSA P-256"][1] as any);
+    const cut = s.pem.trimEnd().replace(/-----$/, "");
+    const signed = await signProfile({ MOBILECONFIG_SIGNING_KEY: s.key, MOBILECONFIG_SIGNING_CERT: cut } as any, PROFILE);
+    expect(signed[0]).toBe(0x30);
+    const junk = "-----BEGIN ,-----" + "-----BEGIN ,-----a".repeat(50_000);   // CodeQL's slow-regex input
+    const start = Date.now();
+    await expect(signProfile({ MOBILECONFIG_SIGNING_KEY: s.key, MOBILECONFIG_SIGNING_CERT: junk } as any, PROFILE)).rejects.toThrow();
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it("accepts a base64 key and a chain, and signs a real profile", async () => {
     const s = await signer(KINDS["ECDSA P-256"][0] as any, KINDS["ECDSA P-256"][1] as any);
     const other = await signer(KINDS["ECDSA P-256"][0] as any, KINDS["ECDSA P-256"][1] as any);
@@ -92,8 +103,10 @@ describe("signed configuration profiles", () => {
     expect(profileSigningConfigured({} as any)).toBe(false);
     expect(profileSigningConfigured({ MOBILECONFIG_SIGNING_KEY: "k" } as any)).toBe(false);
     expect(profileSigningConfigured({ MOBILECONFIG_SIGNING_KEY: "k", MOBILECONFIG_SIGNING_CERT: "c" } as any)).toBe(true);
-    await expect(signProfile({ MOBILECONFIG_SIGNING_KEY: "k", MOBILECONFIG_SIGNING_CERT: "no pem here" } as any, PROFILE))
-      .rejects.toThrow("holds no PEM certificate");
+    for (const cert of ["no pem here", "-----BEGIN CERTIFICATE", "-----BEGIN CERTIFICATE-----AAAA"]) {
+      await expect(signProfile({ MOBILECONFIG_SIGNING_KEY: "k", MOBILECONFIG_SIGNING_CERT: cert } as any, PROFILE))
+        .rejects.toThrow("holds no PEM certificate");
+    }
     const ed = await signer({ name: "ECDSA", namedCurve: "P-521" } as any, { name: "ECDSA", hash: "SHA-512" } as any);
     await expect(signProfile({ MOBILECONFIG_SIGNING_KEY: ed.key, MOBILECONFIG_SIGNING_CERT: ed.pem } as any, PROFILE))
       .rejects.toThrow("must be an RSA or ECDSA P-256/P-384 certificate");
