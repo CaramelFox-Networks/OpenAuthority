@@ -1,6 +1,11 @@
 # OpenAuthority
 
 [![Transparency monitor](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/monitor.yml/badge.svg?event=schedule)](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/monitor.yml)
+[![Tests](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/CaramelFox-Networks/OpenAuthority/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/CaramelFox-Networks/OpenAuthority)](https://github.com/CaramelFox-Networks/OpenAuthority/releases/latest)
+[![License: AGPL-3.0](https://img.shields.io/github/license/CaramelFox-Networks/OpenAuthority)](LICENSE)
+[![Log entries](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fopenauthority.dev%2Fapi%2Ftransparency%2Ftree-head&query=%24.treeSize&label=log%20entries&color=blue)](https://openauthority.dev/api/transparency/tree-head)
+[![Checkpoint](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fopenauthority.dev%2Fapi%2Ftransparency%2Ftree-head&query=%24.checkpointId&label=checkpoint&color=blue)](https://openauthority.dev/api/transparency/tree-head)
 
 Experimental constrained-root trust infrastructure with continuous DNS verification, transparency logging, and reproducible trust store exports.
 
