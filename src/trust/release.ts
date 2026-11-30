@@ -22,6 +22,7 @@ import {
   DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility
 } from "./log-eligibility";
 import { ensureSchema } from "../db/schema";
+import { getEvidence } from "../services/evidence";
 
 // ============================================================
 // TRUST STORE RELEASES
@@ -36,12 +37,12 @@ import { ensureSchema } from "../db/schema";
 // The signed manifest pins the checkpoint, the rules, and for each
 // certificate a hash of its evidence document. An evidence document holds
 // the certificate PEM and the log entries behind the decision (every status
-// event and the latest successful check), each with an RFC 6962 inclusion
+// event and the latest successful check of each target), each with an RFC 6962 inclusion
 // proof against the checkpoint root. So anyone can check, offline, that every
 // CA in a release is there because of entries in the signed, anchored log —
 // and a monitor holding the whole log can recompute the release exactly.
 
-export const RELEASE_FORMAT = 2;
+export const RELEASE_FORMAT = 3;
 
 export interface ReleaseCheckpoint {
   id: number;
@@ -68,10 +69,50 @@ export interface ReleaseManifest {
     subject: string;
     not_after: string;
     evidence_sha256: string;
+    /** Since release format 3: what DNSSEC proves about this CA's domains (dnssecSummary) */
+    dnssec: DnssecSummary;
   }>;
   /** SHA-256 of the PEM bundle served by /api/export?format=pem */
   contentHash: string;
   canonicalization: "RFC8785-JCS";
+}
+
+/**
+ * The DNSSEC status of each domain's latest successful check, as its evidence
+ * records it (see docs/VERIFICATION_EVIDENCE.md): "proven" means that check's
+ * answer validated to the IANA root. Overall: "proven" if every domain is,
+ * "partial" if some are, "none" otherwise (including a CA with no domains).
+ * The check entries are in the release's evidence, so anyone can fetch each
+ * one's evidence and validate it again.
+ */
+export interface DnssecSummary {
+  status: "proven" | "partial" | "none";
+  domains: Array<{ domain: string; status: string }>;
+}
+
+const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]/;
+
+async function dnssecSummary(env: Env, entries: LogEntryRow[]): Promise<DnssecSummary> {
+  const latest = new Map<string, LogEntryRow>();
+  for (const e of entries) {
+    if (e.check_type === "dns" && e.success) latest.set(e.target, e);
+  }
+  const domains: DnssecSummary["domains"] = [];
+  for (const [domain, e] of [...latest].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const ref = EVIDENCE_REF.exec(e.details)?.[1];
+    let status = "not recorded";
+    if (ref) {
+      try {
+        const doc = JSON.parse((await getEvidence(env, ref)) ?? "null") as { dnssec?: { status?: unknown } } | null;
+        if (typeof doc?.dnssec?.status === "string") status = doc.dnssec.status;
+      } catch {
+        // unreadable evidence proves nothing
+      }
+    }
+    domains.push({ domain, status });
+  }
+  const proven = domains.filter(d => d.status === "proven").length;
+  return { status: proven > 0 && proven === domains.length ? "proven" : proven > 0 ? "partial" : "none", domains };
 }
 
 export interface EvidenceEntry extends LogEntryRow {
@@ -226,7 +267,8 @@ export async function buildRelease(
       fingerprint_sha512: ca.fingerprint_sha512,
       subject: ca.subject,
       not_after: ca.not_after,
-      evidence_sha256: await sha256Hex(canonicalizeJSON(doc))
+      evidence_sha256: await sha256Hex(canonicalizeJSON(doc)),
+      dnssec: await dnssecSummary(env, proved)
     });
   }
 
@@ -454,7 +496,7 @@ async function verifyP1363(publicKeyB64: string, sigB64: string, message: string
  * fingerprints, entry hashes and inclusion proofs against the checkpoint.
  *
  * This cannot re-check the verification COUNT (the evidence carries only the
- * latest successful check); monitors with the full log recompute that.
+ * latest successful check of each target); monitors with the full log recompute that.
  */
 export async function verifyRelease(
   release: Pick<Release, "manifest" | "signature" | "evidence">,

@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails } from "../types";
+import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails, VerificationResult } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL, errorMessage } from "../utils";
 import { parseCertificate } from "../certificate";
@@ -114,22 +114,37 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     }
   }
 
-  const dnsVerifications: Array<{ domain: string; success: boolean; error?: string }> = [];
+  const dnsVerifications: Array<{ domain: string; success: boolean; error?: string; dnssec?: string }> = [];
   const dnsResults: Array<Parameters<typeof dnsEvidence>[0]> = [];
   for (const baseDomain of uniqueDomains) {
     // Use safeDNSLookup wrapper for all DNS operations
     const result = await safeDNSLookup(baseDomain, parsed.fingerprint_sha512, verifyDNSTXT);
     dnsResults.push(result as Parameters<typeof dnsEvidence>[0]);
+    const dnssec = (result as VerificationResult).dnssec?.status;
+    const domain = result.normalizedDomain || baseDomain;
     dnsVerifications.push({
-      domain: result.normalizedDomain || baseDomain,
+      domain,
       success: result.success,
-      error: result.error
+      error: result.error,
+      ...(dnssec ? { dnssec } : {})
     });
 
     if (!result.success) {
       return new Response(
         JSON.stringify({ 
-          error: `DNS verification failed for ${result.normalizedDomain || baseDomain}: ${result.error}`,
+          error: `DNS verification failed for ${domain}: ${result.error}`,
+          verifications: dnsVerifications
+        }),
+        { status: 400, headers: responseHeaders }
+      );
+    }
+
+    // Optional policy: new CAs only from DNSSEC-signed zones, so every check is provable.
+    if (env.REQUIRE_DNSSEC_FOR_NEW_CAS === "true" && dnssec !== "proven") {
+      return new Response(
+        JSON.stringify({
+          error: `DNSSEC required: ${domain} is not DNSSEC-proven (${dnssec ?? "not checked"}). ` +
+                 `Sign the zone with DNSSEC and publish its DS record, then upload again.`,
           verifications: dnsVerifications
         }),
         { status: 400, headers: responseHeaders }

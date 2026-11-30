@@ -23,6 +23,8 @@ export interface Env {
   MOBILECONFIG_SIGNING_KEY?: string;
   /** PEM: the profile signing certificate first, then any intermediates */
   MOBILECONFIG_SIGNING_CERT?: string;
+  /** "true": refuse new CAs unless every domain's check is DNSSEC-proven (existing CAs are unaffected) */
+  REQUIRE_DNSSEC_FOR_NEW_CAS?: string;
   /** Base URL for links in notifications (default https://openauthority.dev/api) */
   PUBLIC_API_URL?: string;
   SIGNING_PRIVATE_KEY?: string;

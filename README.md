@@ -31,7 +31,8 @@ A live instance runs at [openauthority.dev](https://openauthority.dev). The desi
 - RDAP verification of permitted IP ranges, at the registry IANA's bootstrap names for each range
 - Append-only RFC 6962 transparency log with inclusion and consistency proofs
 - Signed checkpoints anchored in Sigstore Rekor and RFC 3161
-- Trust store releases derived from the log: signed, reproducible, with per-CA evidence and inclusion proofs
+- Trust store releases derived from the log: signed, reproducible, with per-CA evidence and inclusion proofs, and each
+  CA's DNSSEC status (proven, partial or none)
 - Raw DNS / RDAP evidence for every check
 - An independent monitor: re-verifies the whole log, every anchor and the evidence, including DNSSEC to the root, and
   posts failures to Discord
@@ -234,7 +235,8 @@ Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKO
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
 `DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each
 successful check), and `PUBLIC_API_URL` sets the base of the links in each message (default
-`https://openauthority.dev/api`). To sign the Apple profile, set `MOBILECONFIG_SIGNING_KEY` (PKCS#8, PEM or base64)
+`https://openauthority.dev/api`). `REQUIRE_DNSSEC_FOR_NEW_CAS = "true"` refuses new CAs unless every domain's check is
+DNSSEC-proven (existing CAs are unaffected). To sign the Apple profile, set `MOBILECONFIG_SIGNING_KEY` (PKCS#8, PEM or base64)
 and `MOBILECONFIG_SIGNING_CERT` (PEM: the signing certificate, then any intermediates) as secrets; RSA and ECDSA
 P-256/P-384 keys are supported, and devices show the profile as verified when the chain leads to a root they trust. A
 cron step that starts failing, or recovers, is also posted, and so are log

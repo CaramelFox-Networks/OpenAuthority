@@ -465,5 +465,62 @@ class InTheMonitor(unittest.TestCase):
         self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Unsigned evidence")))
 
 
+class ReleaseClaims(InTheMonitor):
+    """Release format 3: each CA's DNSSEC status in the manifest, checked against its evidence."""
+    LABEL = "Every CA's DNSSEC status is backed by its evidence"
+
+    def claimed_proven(self, doc):
+        doc["dnssec"] = {"status": "proven"}      # what the Worker records after validating
+
+    def result(self, rep):
+        return next(c for c in rep.checks if c.label == self.LABEL)
+
+    def test_a_proven_claim_is_validated_here(self):
+        rep = self.run_monitor(*self.deployment(mutate=self.claimed_proven))
+        self.assertTrue(self.result(rep).ok, self.result(rep).detail)
+        self.assertEqual(rep.facts["release_dnssec"], "1 proven, 0 partial, 0 none")
+
+    def test_a_proven_claim_whose_evidence_does_not_validate_fails(self):
+        def lie(doc):
+            self.claimed_proven(doc)
+            doc["dnssec_chain"] = [e for e in doc["dnssec_chain"] if e["type"] != "DS"]
+        r = self.result(self.run_monitor(*self.deployment(mutate=lie)))
+        self.assertFalse(r.ok)
+        self.assertIn("claimed proven, but its evidence is invalid no DS for ca.test in the chain", r.detail)
+
+    def test_claims_that_do_not_match_the_domains_fail(self):
+        cases = {
+            "does not list exactly the domains checked":
+                lambda c: c["dnssec"]["domains"].append({"domain": "other.test", "status": "none"}),
+            "says proven where its domains make it none": lambda c: c["dnssec"].__setitem__("status", "proven"),
+            "claimed proven, but its evidence is unsigned":
+                lambda c: (c["dnssec"].__setitem__("status", "proven"),
+                           c["dnssec"]["domains"][0].__setitem__("status", "proven")),
+        }
+        for needle, edit in cases.items():
+            dep, z = self.deployment(signed=False)
+            dep.release_mutator = lambda r, edit=edit: edit(r["manifest"]["certificates"][0])
+            r = self.result(self.run_monitor(dep, z))
+            self.assertFalse(r.ok, needle)
+            self.assertIn(needle, r.detail)
+
+    def test_a_proven_claim_without_retrievable_evidence_fails(self):
+        dep, z = self.deployment()
+        dep.evidence.clear()
+        def claim(r):
+            d = r["manifest"]["certificates"][0]["dnssec"]
+            d["status"], d["domains"][0]["status"] = "proven", "proven"
+        dep.release_mutator = claim
+        r = self.result(self.run_monitor(dep, z))
+        self.assertIn("claimed proven, but its evidence is not retrievable", r.detail)
+
+    def test_older_releases_have_no_claims_to_check(self):
+        dep, z = self.deployment()
+        dep.release_mutator = lambda r: [c.pop("dnssec") for c in r["manifest"]["certificates"]]
+        rep = self.run_monitor(dep, z)
+        self.assertFalse(any(c.label == self.LABEL for c in rep.checks))
+        self.assertNotIn("release_dnssec", rep.facts)
+
+
 if __name__ == "__main__":
     unittest.main()

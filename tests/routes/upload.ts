@@ -93,6 +93,24 @@ describe("upload validation", () => {
     expect(caCount()).toBe(0);
   });
 
+  it("can require DNSSEC for new CAs, and reports each domain's DNSSEC status", async () => {
+    const ca = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
+    env.REQUIRE_DNSSEC_FOR_NEW_CAS = "true";
+    vi.mocked(verifyDNSTXT).mockResolvedValue({ success: true, resolverResults: [], dnssec: { status: "unsigned" } } as any);
+    let r = await upload(blob(ca));
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/^DNSSEC required: example\.com is not DNSSEC-proven \(unsigned\)/);
+    expect(r.body.verifications).toEqual([{ domain: "example.com", success: true, dnssec: "unsigned" }]);
+    vi.mocked(verifyDNSTXT).mockResolvedValue({ success: true, resolverResults: [] } as any);
+    expect((await upload(blob(ca))).body.error).toMatch(/\(not checked\)/);
+    expect(caCount()).toBe(0);
+
+    vi.mocked(verifyDNSTXT).mockResolvedValue({ success: true, resolverResults: [], dnssec: { status: "proven" } } as any);
+    r = await upload(blob(ca));
+    expect(r.status).toBe(201);
+    delete env.REQUIRE_DNSSEC_FOR_NEW_CAS;
+  });
+
   it("verifies permitted IP ranges by RDAP and reports a failure", async () => {
     vi.mocked(verifyWHOIS).mockResolvedValue({ success: false, error: "no hash in remarks" } as any);
     const r = await upload(blob(await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [V6_ALL])));

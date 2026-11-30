@@ -40,7 +40,8 @@ from typing import Any, Callable, Optional
 RED, AMBER, GREEN, BLUE, GREY = 0xED4245, 0xFEE75C, 0x57F287, 0x5865F2, 0x99AAB5
 USER_AGENT = "openauthority-monitor/1 (+https://github.com/CaramelFox-Networks/OpenAuthority)"
 FACTS = (("tree_size", "Log size"), ("release_checkpoint", "Release checkpoint"),
-         ("dnssec_validation", "DNSSEC"), ("previous_tree_size", "Previous size"), ("rekor_skew", "Rekor skew"))
+         ("dnssec_validation", "DNSSEC"), ("release_dnssec", "Release CAs by DNSSEC"),
+         ("previous_tree_size", "Previous size"), ("rekor_skew", "Rekor skew"))
 
 
 def escape(text: str) -> str:

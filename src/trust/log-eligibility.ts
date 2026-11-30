@@ -71,7 +71,11 @@ export interface EligibilityResult {
   reason?: string;
   status: LogStatus;
   successfulVerifications: number;
-  /** Entries a client needs to re-check the decision: every status event and the latest successful check. */
+  /**
+   * Entries a client needs to re-check the decision: every status event, and the
+   * latest successful check of each target (so each domain's DNSSEC status can
+   * be checked against its evidence).
+   */
   evidence: LogEntryRow[];
 }
 
@@ -129,8 +133,9 @@ export async function evaluateEligibility(
   const checks = sorted.filter(e => e.check_type === 'dns' || e.check_type === 'whois');
   const successes = checks.filter(isSuccess);
   const latestSuccess = successes[successes.length - 1];
-  const evidence = latestSuccess ? [...statusEvents, latestSuccess].sort((a, b) => a.tree_position - b.tree_position)
-                                 : statusEvents;
+  const latestPerTarget = new Map<string, LogEntryRow>();
+  for (const e of successes) latestPerTarget.set(`${e.check_type} ${e.target}`, e);
+  const evidence = [...statusEvents, ...latestPerTarget.values()].sort((a, b) => a.tree_position - b.tree_position);
   const result = (eligible: boolean, status: LogStatus, reason?: string): EligibilityResult =>
     ({ eligible, reason, status, successfulVerifications: successes.length, evidence });
 
