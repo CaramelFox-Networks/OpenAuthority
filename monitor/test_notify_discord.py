@@ -124,9 +124,12 @@ class Delivery(unittest.TestCase):
 
     def test_batches_ten_embeds_per_message_with_no_mentions(self):
         open_, calls = self.opener(None)
-        N.post("https://hook", [{"title": str(i)} for i in range(13)], open_)
+        N.post("https://hook", [{"title": str(i), "url": "https://run"} for i in range(13)], open_)
         self.assertEqual([len(c["embeds"]) for c in calls], [10, 3])
         self.assertEqual(calls[0]["allowed_mentions"], {"parse": []})
+        # One shared url would make Discord merge the embeds into one card
+        self.assertEqual([["url" in e for e in c["embeds"]] for c in calls],
+                         [[True] + [False] * 9, [True, False, False]])
 
     def test_rate_limit_waits_and_retries_once(self):
         sleeps = []
@@ -183,7 +186,7 @@ class CommandLine(unittest.TestCase):
                             lambda req, timeout: sent.append(req) or mock.MagicMock())
         self.assertEqual((rc, len(sent)), (0, 1))
         self.assertEqual(sent[0].get_header("User-agent"), N.USER_AGENT)
-        self.assertIn("posted 2 message(s)", out)          # the failure and the daily summary
+        self.assertIn("posted 2 alert(s)", out)          # the failure and the daily summary
         self.assertEqual(self.memory_now()["status"], "fail")
 
     def test_nothing_new(self):
