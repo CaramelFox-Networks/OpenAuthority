@@ -99,9 +99,34 @@ curl -o openauthority.pem "https://openauthority.dev/api/export?format=pem"    #
 curl "https://openauthority.dev/api/export?format=json"                        # the signed release with its evidence
 ```
 
-Other formats: `zip` (each certificate, the signed manifest, the evidence and a README on verifying them),
+**What each CA is trusted for.** TLS server and client authentication only. S/MIME only for a CA with permitted
+email constraints, which must each fall under a verified domain, so it can't sign for anyone else's mailbox. Never
+code signing. The release records this per CA (`trust_purposes`); these formats make the trust store enforce it:
+
+```bash
+curl -o openauthority-trusted.pem "https://openauthority.dev/api/export?format=openssl"   # OpenSSL TRUSTED CERTIFICATEs
+curl -o openauthority.p11-kit "https://openauthority.dev/api/export?format=p11-kit"       # Fedora, RHEL, Arch (p11-kit)
+sudo cp openauthority.p11-kit /etc/pki/ca-trust/source/ && sudo update-ca-trust
+```
+
+A plain `pem` bundle, the `.crt` files in the `zip`, and the Apple `mobileconfig` (which can't express it) trust each CA
+for everything; use them only where you restrict purposes yourself.
+
+**How strict.** By default an export holds only CAs that can't sign for unverified IP addresses: their `ip_scope` is
+`permitted` (IP ranges permitted, each RDAP-verified) or `excluded` (all of IPv4 and IPv6 excluded). Options:
+
+| Parameter | Values |
+|---|---|
+| `ip_scope` | `bounded` (default), or `any` for every CA in the release |
+| `dnssec` | `any` (default), or `proven` for only CAs whose every domain is DNSSEC-proven |
+| `purpose` | `any` (default), or `email` for only CAs trusted for S/MIME |
+
+For example `?format=pem&ip_scope=any` is every CA. The signed release always covers every CA; an export is a subset
+of it (`X-Export-Certificates: 2 of 3`, and `selection` in the JSON).
+
+Other formats: `zip` (each certificate, both restricted formats, the signed manifest, the evidence and a README),
 `mobileconfig` (Apple devices; signed when the operator configures a signing certificate), and `bundle` (the same as
-`pem`). Every response carries `X-Release-Id`, `X-Checkpoint-Id` and `X-Tree-Root` headers.
+`pem`). Every response carries `X-Release-Id`, `X-Checkpoint-Id`, `X-Tree-Root` and `X-Export-Filter` headers.
 
 To verify a release before using it:
 

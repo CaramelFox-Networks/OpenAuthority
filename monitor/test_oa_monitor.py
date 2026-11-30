@@ -311,9 +311,11 @@ class Deployment:
                           "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(M.jcs(doc).encode()).hexdigest(),
                           "dnssec": {"status": "proven" if domains and proven == len(domains) else
                                      "partial" if proven else "none", "domains": domains}})
-        bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n{d['pem']}"
+            certs[-1]["ip_scope"], certs[-1]["trust_purposes"] = M.certificate_scope_and_purposes(M.pem_to_der(ca["pem"]))
+        bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n"
+                               f"# Trust: {', '.join(x['trust_purposes'])} (never code signing)\n{d['pem']}"
                                for x, d in zip(certs, docs))
-        manifest = {"type": "openauthority-trust-store-release", "release_format": 3, "version": "1.0.0",
+        manifest = {"type": "openauthority-trust-store-release", "release_format": 4, "version": "1.0.0",
                     "generatedAt": c["timestamp"],
                     "checkpoint": {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",
                                                      "previous_checkpoint_hash", "checkpoint_hash", "signature")},
@@ -557,8 +559,18 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(failed(rep), [], rep.text())
         self.assertTrue(any("Every CA the log makes eligible" in c.label for c in rep.warnings()))
 
+    def test_releases_before_format_4_carry_no_scope_to_check(self):
+        dep = self.release_deployment()
+        dep.release_ca_ids = {10, 11}
+        dep.release_mutator = lambda r: r["manifest"].__setitem__("release_format", 3)
+        rep, _ = run(dep)
+        self.assertFalse(any("IP scope or trust purposes" in c.detail or "IP scope or trust purposes" in c.label
+                             for c in rep.failures()))
+
     def test_release_tampering(self):
         cases = {
+            "IP scope or trust purposes are not what its certificate says":
+                lambda r: r["manifest"]["certificates"][0].__setitem__("trust_purposes", ["serverAuth", "clientAuth", "codeSigning"]),
             "Manifest signature verifies": lambda r: r["manifest"]["certificates"][0].__setitem__("subject", "CN=Evil"),
             "evidence entry is not proven": lambda r: r["evidence"][0]["entries"][0]["inclusion_proof"]["path"].__setitem__(0, "ab" * 32),
             "PEM does not match": lambda r: r["evidence"][0].__setitem__("pem", r["evidence"][1]["pem"]),

@@ -35,6 +35,17 @@
 - RDAP checks ask the registry IANA's bootstrap registry (RFC 9224) names for the range, instead of five RIRs in turn.
 - Compatibility date 2026-11-24.
 
+### Exports: trust purposes and strictness
+- **CAs are trusted for TLS only**, plus S/MIME for a CA with permitted email constraints (which must fall under
+  a verified domain); never code signing. Release format 4 records each CA's `trust_purposes` and `ip_scope`;
+  `verifyRelease()` and the monitor check both against the certificate.
+- New formats that make trust stores enforce the purposes: `format=openssl` (TRUSTED CERTIFICATEs with trusted and
+  rejected uses) and `format=p11-kit` (an extended key usage stapled to each CA, for `update-ca-trust`). Both are also
+  in the `zip`. The PEM bundle lists each CA's purposes. Apple profiles can't restrict purposes and say so
+  (`X-Trust-Purposes-Enforced: false`).
+- **Exports are strict by default**: only CAs whose IP scope is `permitted` or `excluded`. `ip_scope=any` includes
+  every CA; `dnssec=proven` and `purpose=email` narrow further. The signed release still covers every CA.
+
 ### Certificate API
 - `/api/certificates` and `/api/certificate/<id>` now include `name_constraints_email`: the permitted email
   (rfc822Name) constraints, read from the certificate. They were checked at upload but not shown.

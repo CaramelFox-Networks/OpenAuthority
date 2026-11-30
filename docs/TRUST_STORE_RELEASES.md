@@ -49,7 +49,7 @@ run, 30 minutes).
   "id": 12,
   "manifest": {                       // signed; see below
     "type": "openauthority-trust-store-release",
-    "release_format": 3,
+    "release_format": 4,
     "version": "1.0.0",
     "generatedAt": "<checkpoint timestamp>",
     "checkpoint": { "id", "tree_size", "root_hash", "timestamp", "previous_checkpoint_hash", "checkpoint_hash", "signature" },
@@ -57,7 +57,9 @@ run, 30 minutes).
     "certificateCount": 2,
     "certificates": [
       { "ca_id", "fingerprint_sha256", "fingerprint_sha512", "subject", "not_after", "evidence_sha256",
-        "dnssec": { "status": "proven" | "partial" | "none", "domains": [{ "domain", "status" }] } }
+        "dnssec": { "status": "proven" | "partial" | "none", "domains": [{ "domain", "status" }] },
+        "ip_scope": "permitted" | "excluded" | "unconstrained",
+        "trust_purposes": ["serverAuth", "clientAuth", "emailProtection"?] }
     ],                                // sorted by fingerprint_sha256
     "contentHash": "<SHA-256 of the PEM bundle>",
     "canonicalization": "RFC8785-JCS"
@@ -93,6 +95,19 @@ A relying party can prefer, or require, CAs whose status is `proven`: their doma
 down, so neither the operator nor a resolver could have produced them. The check entries are in the evidence, so the
 claim can be verified: fetch each one's evidence (`/api/evidence/<sha256>`) and validate its DNSSEC chain. The
 monitor does this on every run.
+
+## IP scope and trust purposes
+
+Since release format 4, each certificate carries two things read from its Name Constraints:
+
+- `ip_scope`: `permitted` if it permits IP ranges (each RDAP-verified), `excluded` if it permits none and excludes
+  all of IPv4 and IPv6 (`0.0.0.0/0` and `::/0`), `unconstrained` otherwise. An unconstrained CA can sign for IP
+  addresses nothing verifies; exports leave it out unless asked for `ip_scope=any`.
+- `trust_purposes`: always `serverAuth` and `clientAuth`; `emailProtection` too only if the CA has permitted email
+  (rfc822Name) constraints. Never code signing. The `openssl` and `p11-kit` exports make trust stores enforce it, and
+  the PEM bundle (and so `contentHash`) lists each CA's purposes in a `# Trust:` line.
+
+Both can be checked against the certificate in the evidence; `verifyRelease()` and the monitor do.
 
 ## Verifying a release
 

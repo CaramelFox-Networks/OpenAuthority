@@ -23,6 +23,8 @@ import {
 } from "./log-eligibility";
 import { ensureSchema } from "../db/schema";
 import { getEvidence } from "../services/evidence";
+import { certificateProfile, CertificateProfile } from "../certificate";
+import { IpScope } from "../types";
 
 // ============================================================
 // TRUST STORE RELEASES
@@ -42,7 +44,7 @@ import { getEvidence } from "../services/evidence";
 // CA in a release is there because of entries in the signed, anchored log —
 // and a monitor holding the whole log can recompute the release exactly.
 
-export const RELEASE_FORMAT = 3;
+export const RELEASE_FORMAT = 4;
 
 export interface ReleaseCheckpoint {
   id: number;
@@ -71,8 +73,12 @@ export interface ReleaseManifest {
     evidence_sha256: string;
     /** Since release format 3: what DNSSEC proves about this CA's domains (dnssecSummary) */
     dnssec: DnssecSummary;
+    /** Since release format 4: whether IP addresses are verified, all excluded, or left open */
+    ip_scope?: IpScope;
+    /** Since release format 4: what the CA may be trusted for (trustPurposes) */
+    trust_purposes?: TrustPurpose[];
   }>;
-  /** SHA-256 of the PEM bundle served by /api/export?format=pem */
+  /** SHA-256 of the PEM bundle of every certificate (buildPemBundle; /api/export?format=pem&ip_scope=any) */
   contentHash: string;
   canonicalization: "RFC8785-JCS";
 }
@@ -148,11 +154,28 @@ async function sha512Hex(data: Uint8Array): Promise<string> {
 }
 
 /** The PEM bundle format served by /api/export?format=pem (sorted by fingerprint). */
-export function buildPemBundle(certs: Array<{ subject: string; fingerprint_sha256: string; pem: string }>): string {
+export function buildPemBundle(
+  certs: Array<{ subject: string; fingerprint_sha256: string; pem: string; trust_purposes?: TrustPurpose[] }>
+): string {
   return [...certs]
     .sort((a, b) => a.fingerprint_sha256.localeCompare(b.fingerprint_sha256))
-    .map(c => `# Subject: ${c.subject}\n# Fingerprint: ${c.fingerprint_sha256}\n${c.pem}`)
+    .map(c => `# Subject: ${c.subject}\n# Fingerprint: ${c.fingerprint_sha256}\n` +
+              (c.trust_purposes ? `# Trust: ${c.trust_purposes.join(", ")} (never code signing)\n` : "") + c.pem)
     .join("\n\n");
+}
+
+/**
+ * What a CA may be trusted for. Always TLS server and client authentication;
+ * S/MIME (emailProtection) only when the CA has permitted email (rfc822Name)
+ * constraints, which must each fall under a verified domain, so it can't sign
+ * for anyone else's mailbox. Never code signing or anything else.
+ */
+export type TrustPurpose = "serverAuth" | "clientAuth" | "emailProtection";
+
+export function trustPurposes(profile: CertificateProfile): TrustPurpose[] {
+  return profile.emailConstraints.length > 0
+    ? ["serverAuth", "clientAuth", "emailProtection"]
+    : ["serverAuth", "clientAuth"];
 }
 
 async function signCanonical(env: Env, canonical: string): Promise<string | null> {
@@ -260,6 +283,7 @@ export async function buildRelease(
     }
 
     const doc: EvidenceDocument = { fingerprint_sha256: ca.fingerprint_sha256, pem: ca.pem_data, entries: proved };
+    const profile = certificateProfile(ca.pem_data);
     evidence.push(doc);
     included.push({
       ca_id: ca.id,
@@ -268,11 +292,15 @@ export async function buildRelease(
       subject: ca.subject,
       not_after: ca.not_after,
       evidence_sha256: await sha256Hex(canonicalizeJSON(doc)),
-      dnssec: await dnssecSummary(env, proved)
+      dnssec: await dnssecSummary(env, proved),
+      ip_scope: profile.ipScope,
+      trust_purposes: trustPurposes(profile)
     });
   }
 
-  const bundle = buildPemBundle(evidence.map((d, i) => ({ subject: included[i].subject, fingerprint_sha256: d.fingerprint_sha256, pem: d.pem })));
+  const bundle = buildPemBundle(evidence.map((d, i) => ({
+    subject: included[i].subject, fingerprint_sha256: d.fingerprint_sha256, pem: d.pem, trust_purposes: included[i].trust_purposes
+  })));
 
   const manifest: ReleaseManifest = {
     type: "openauthority-trust-store-release",
@@ -538,6 +566,14 @@ export async function verifyRelease(
     const der = pemToDer(doc.pem);
     if (await sha256Hex(der) !== c.fingerprint_sha256) errors.push(`${label}: PEM does not match SHA-256 fingerprint`);
     if (await sha512Hex(der) !== c.fingerprint_sha512) errors.push(`${label}: PEM does not match SHA-512 fingerprint`);
+    if (m.release_format >= 4) {
+      // The IP scope and trust purposes must be what the certificate itself says
+      const profile = certificateProfile(doc.pem);
+      if (c.ip_scope !== profile.ipScope) errors.push(`${label}: ip_scope ${c.ip_scope} is not the certificate's (${profile.ipScope})`);
+      if (JSON.stringify(c.trust_purposes) !== JSON.stringify(trustPurposes(profile))) {
+        errors.push(`${label}: trust_purposes are not what the certificate's constraints allow`);
+      }
+    }
     for (const e of doc.entries) {
       if (e.ca_id !== c.ca_id) errors.push(`${label}: evidence entry ${e.tree_position} is for another CA`);
       if (await computeLeafHash(canonicalEntry(e)) !== e.leaf_hash) {
@@ -556,7 +592,8 @@ export async function verifyRelease(
   }
 
   const bundle = buildPemBundle(m.certificates.map(c => ({
-    subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: docs.get(c.fingerprint_sha256)?.pem ?? ""
+    subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: docs.get(c.fingerprint_sha256)?.pem ?? "",
+    trust_purposes: c.trust_purposes
   })));
   if (await sha256Hex(bundle) !== m.contentHash) errors.push("contentHash does not match the PEM bundle");
 

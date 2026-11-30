@@ -714,5 +714,36 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(cm.exception.code, 0)
 
 
+class ScopeAndPurposes(unittest.TestCase):
+    """Release format 4: the IP scope and trust purposes the monitor derives from a certificate."""
+
+    def cert(self, permitted=None, excluded=None, constrained=True):
+        import ipaddress
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "T")])
+        b = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+             .serial_number(1).not_valid_before(datetime(2026, 1, 1)).not_valid_after(datetime(2027, 1, 1)))
+        if constrained:
+            conv = lambda xs: [x509.IPAddress(ipaddress.ip_network(x)) if "/" in x else
+                               x509.RFC822Name(x[6:]) if x.startswith("email:") else x509.DNSName(x) for x in xs]
+            b = b.add_extension(x509.NameConstraints(conv(permitted) or None, conv(excluded) or None), critical=True)
+        from cryptography.hazmat.primitives import hashes, serialization
+        return b.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+    def test_each_scope(self):
+        tls, mail = ["serverAuth", "clientAuth"], ["serverAuth", "clientAuth", "emailProtection"]
+        cases = [
+            (dict(permitted=["a.test", "192.0.2.0/24"], excluded=["::/0"]), ("permitted", tls)),
+            (dict(permitted=["a.test", "email:a.test"], excluded=["0.0.0.0/0", "::/0"]), ("excluded", mail)),
+            (dict(permitted=["a.test"], excluded=["0.0.0.0/0"]), ("unconstrained", tls)),
+            (dict(permitted=["a.test"], excluded=[]), ("unconstrained", tls)),
+            (dict(constrained=False), ("unconstrained", tls)),
+        ]
+        for kw, want in cases:
+            self.assertEqual(M.certificate_scope_and_purposes(self.cert(**kw)), want, kw)
+
+
 if __name__ == "__main__":
     unittest.main()

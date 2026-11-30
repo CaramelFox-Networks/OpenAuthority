@@ -1479,6 +1479,29 @@ def _pem_der(pem: str) -> bytes:
     return pem_to_der(pem)
 
 
+def certificate_scope_and_purposes(der: bytes) -> tuple[str, list[str]]:
+    """Release format 4, from the certificate itself (as src/certificate.ts and src/trust/release.ts):
+    ip_scope "permitted" (permitted IP ranges), "excluded" (none permitted, 0.0.0.0/0 and ::/0
+    excluded) or "unconstrained"; trusted for TLS server and client, plus S/MIME only with
+    permitted email constraints."""
+    import ipaddress
+    from cryptography import x509
+    try:
+        nc = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.NameConstraints).value
+        permitted, excluded = list(nc.permitted_subtrees or []), list(nc.excluded_subtrees or [])
+    except (ValueError, x509.ExtensionNotFound):
+        permitted, excluded = [], []
+    ips = lambda names: {n.value for n in names if isinstance(n, x509.IPAddress)}
+    if ips(permitted):
+        scope = "permitted"
+    elif {ipaddress.ip_network("0.0.0.0/0"), ipaddress.ip_network("::/0")} <= ips(excluded):
+        scope = "excluded"
+    else:
+        scope = "unconstrained"
+    email = any(isinstance(n, x509.RFC822Name) for n in permitted)
+    return scope, ["serverAuth", "clientAuth"] + (["emailProtection"] if email else [])
+
+
 def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Report) -> None:
     S = "Trust store release"
     if snap.release is None:
@@ -1521,7 +1544,12 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         der = _pem_der(doc["pem"])
         if hashlib.sha256(der).hexdigest() != fp or hashlib.sha512(der).hexdigest() != c["fingerprint_sha512"]:
             fail("PEM does not match its fingerprints")
-        bundle_parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {fp}\n{doc['pem']}")
+        trust_line = f"# Trust: {', '.join(c['trust_purposes'])} (never code signing)\n" if "trust_purposes" in c else ""
+        bundle_parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {fp}\n{trust_line}{doc['pem']}")
+        if m.get("release_format", 0) >= 4:
+            scope, purposes = certificate_scope_and_purposes(der)
+            if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
+                fail("IP scope or trust purposes are not what its certificate says")
         for e in doc["entries"]:
             pos = e["tree_position"]
             if e["ca_id"] != c["ca_id"] or pos >= size or by_pos[pos]["leaf_hash"] != e["leaf_hash"]:
@@ -1537,6 +1565,7 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
                                          [bytes.fromhex(h) for h in p["path"]], root):
                 fail("evidence entry is not proven in the checkpoint")
     for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
+                  "IP scope or trust purposes are not what its certificate says",
                   "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
                   "evidence entry is not proven in the checkpoint"]:
         ids = bad.get(label, [])
