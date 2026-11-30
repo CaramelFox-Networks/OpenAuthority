@@ -82,6 +82,9 @@ DEFAULT_API = "https://openauthority.dev/api"
 REKOR = "https://rekor.sigstore.dev"
 TUF = "https://tuf-repo-cdn.sigstore.dev"
 MAX_ANCHOR_SKEW_SECONDS = 120
+# The Worker retries an anchor that failed (Rekor or the timestamp service was down). A checkpoint
+# younger than this missing an anchor is a warning (retry pending); older, a failure.
+ANCHOR_PENDING_SECONDS = 24 * 3600
 STATE_VERSION = 1
 
 # ======================================================================
@@ -693,14 +696,20 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
     verified = state.setdefault("verified_anchors", {})
     S = "Rekor anchors"
     fails: dict[str, list] = {}
+    late: list[str] = []      # anchored after a retry: proven to exist only from the anchor's time
+    pending: list = []        # recent checkpoints whose anchor is still being retried
     skews: list[float] = []
     checked = 0
     for c in cps:
         def bad(label, extra=None):
             fails.setdefault(label, []).append(c["id"] if extra is None else f"{c['id']} ({extra})")
+        age = snap.taken_at - parse_iso(c["timestamp"]).timestamp()
         uuid = c.get("rekor_entry_uuid")
         if not uuid:
-            bad("no Rekor entry recorded")
+            if age < ANCHOR_PENDING_SECONDS:
+                pending.append(f"{c['id']} (Rekor)")
+            else:
+                bad("no Rekor entry recorded")
             continue
         if not full and verified.get(str(c["id"])) == [c["checkpoint_hash"], uuid]:
             continue
@@ -760,16 +769,20 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
                 bad("Rekor tree head does not match or verify"); ok = False
         skew = (datetime.fromtimestamp(e["integratedTime"], tz=timezone.utc) - parse_iso(c["timestamp"])).total_seconds()
         skews.append(skew)
-        if not -5 <= skew <= MAX_ANCHOR_SKEW_SECONDS:
-            bad(f"integrated more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time", f"{skew:+.0f}s"); ok = False
+        if skew < -5:
+            bad("integrated before the checkpoint time", f"{skew:+.0f}s"); ok = False
+        elif skew > MAX_ANCHOR_SKEW_SECONDS:
+            late.append(f"{c['id']} (Rekor {skew / 3600:+.1f}h)"); ok = False   # re-checked, so it stays visible
 
         rfc_ok = True
         tokens = [a for a in as_obj(c.get("external_anchors")) or [] if a.get("type") == "rfc3161"]
         if not tokens:
-            if require_rfc3161:
+            if age < ANCHOR_PENDING_SECONDS:
+                pending.append(f"{c['id']} (RFC 3161)"); rfc_ok = False
+            elif require_rfc3161:
                 bad("no RFC 3161 token"); rfc_ok = False
         else:
-            rfc_ok = _check_rfc3161(c, tokens[0]["proof"], bad)
+            rfc_ok = _check_rfc3161(c, tokens[0]["proof"], bad, late)
         if ok and rfc_ok:
             verified[str(c["id"])] = [c["checkpoint_hash"], uuid]
 
@@ -788,16 +801,23 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
         ("SignedEntryTimestamp does not verify", "Rekor SignedEntryTimestamp verifies"),
         ("Rekor inclusion proof does not verify", "Rekor inclusion proof verifies"),
         ("Rekor tree head does not match or verify", "Rekor tree head matches and verifies"),
-        (f"integrated more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time",
-         f"Rekor integrated each checkpoint within {MAX_ANCHOR_SKEW_SECONDS}s of its timestamp"),
+        ("integrated before the checkpoint time", "No Rekor entry predates its checkpoint"),
     ]:
         ids = fails.pop(label, [])
         R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+    if pending:
+        R.add(S, "Every checkpoint is anchored", False,
+              f"anchor missing, retry pending (under {ANCHOR_PENDING_SECONDS // 3600}h old): {_ids(pending)}",
+              warn_only=True)
+    if late:
+        R.add(S, "Every anchor was made when its checkpoint was", False,
+              f"anchored late, after a retry; these are proven to exist only from the anchor's time: {_ids(late)}",
+              warn_only=True)
     S = "RFC 3161 timestamps"
     for label, ids in sorted(fails.items()):
         R.add(S, "RFC 3161 token check", False, f"{label}: {_ids(ids)}")
     if not any(c.section == S for c in R.checks):
-        R.add(S, f"Every token verifies (OpenSSL) and is within {MAX_ANCHOR_SKEW_SECONDS}s of its checkpoint", True)
+        R.add(S, "Every token verifies (OpenSSL) and none predates its checkpoint", True)
     if skews:
         s = sorted(skews)
         R.facts["rekor_skew"] = f"median {s[len(s) // 2]:+.1f}s, max {s[-1]:+.1f}s"
@@ -844,7 +864,7 @@ def check_anchors(snap: Snapshot, sig: Sigstore, key_der: bytes, key_pub, epochs
           warn_only=True)
 
 
-def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
+def _check_rfc3161(c: dict, token_b64: str, bad: Callable, late: Optional[list] = None) -> bool:
     if not shutil.which("openssl"):
         bad("RFC 3161 token not checked (openssl not installed)")
         return False
@@ -868,8 +888,11 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable) -> bool:
             return False
         gen = datetime.strptime(m.group(1).strip().replace(" GMT", ""), "%b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc)
         skew = (gen - parse_iso(c["timestamp"])).total_seconds()
-        if not -5 <= skew <= MAX_ANCHOR_SKEW_SECONDS:
-            bad(f"RFC 3161 time more than {MAX_ANCHOR_SKEW_SECONDS}s from the checkpoint time", f"{skew:+.0f}s")
+        if skew < -5:
+            bad("RFC 3161 time is before the checkpoint time", f"{skew:+.0f}s")
+            return False
+        if skew > MAX_ANCHOR_SKEW_SECONDS:
+            (late if late is not None else []).append(f"{c['id']} (RFC 3161 {skew / 3600:+.1f}h)")
             return False
         return True
     finally:

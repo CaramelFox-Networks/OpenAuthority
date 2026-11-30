@@ -3,9 +3,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { appendAt, insertCA, signingKeys, HOUR } from "../helpers/log";
 import {
-  createCheckpoint, createSignedTreeHead, getLatestTreeHead, checkpointAsTreeHead, shouldCreateCheckpoint
+  createCheckpoint, createSignedTreeHead, getLatestTreeHead, checkpointAsTreeHead, shouldCreateCheckpoint,
+  retryMissingAnchors, ANCHOR_RETRY_WINDOW_HOURS
 } from "../../src/merkle/checkpoints";
-import { runCheckpointMaintenance } from "../../src/jobs/checkpoints";
+import { runCheckpointMaintenance, runAnchorRetry } from "../../src/jobs/checkpoints";
 import { createIncrementalMerkleTree } from "../../src/merkle/incremental";
 import { getInclusionProofForEntry, verifyInclusionProof, generateInclusionProof } from "../../src/merkle/inclusion";
 import { buildMerkleTree } from "../../src/merkle/tree";
@@ -94,6 +95,76 @@ describe("createCheckpoint", () => {
     expect(anchors.map((a: any) => a.type)).toEqual(["rekor", "rfc3161"]);
     expect(anchors[0]).toMatchObject({ timestamp: new Date(1_800_000_000_000).toISOString(), submitted_body: "body" });
     expect(JSON.parse(anchors[0].proof)).toMatchObject({ uuid: "u1", logIndex: 42 });
+  });
+});
+
+describe("retrying missing anchors", () => {
+  const rekor = { uuid: "late", logIndex: 7, integratedTime: 1_800_000_000, inclusionProof: { hashes: [] }, submittedBody: "b" } as any;
+  const token = { type: "rfc3161", timestamp: "t", proof: "p" } as any;
+
+  it("adds what a recent checkpoint is missing, over the same checkpoint data", async () => {
+    await entries(2);
+    const cp = (await createCheckpoint(env))!;          // both services down
+    expect(cp.rekor_entry_uuid).toBeNull();
+    vi.mocked(submitToRekor).mockResolvedValue(rekor);
+    vi.mocked(createRFC3161Timestamp).mockResolvedValue(token);
+    expect(await retryMissingAnchors(env)).toBe(2);
+    const [row] = checkpoints();
+    expect([row.rekor_entry_uuid, row.rekor_log_index]).toEqual(["late", 7]);
+    expect(JSON.parse(row.external_anchors).map((a: any) => a.type)).toEqual(["rekor", "rfc3161"]);
+    // Rekor signs exactly the data createCheckpoint anchored
+    const [, hash, data] = vi.mocked(submitToRekor).mock.calls[0];
+    expect(hash).toBe(cp.checkpoint_hash);
+    expect(JSON.parse(data as string)).toEqual({
+      tree_size: 2, root_hash: cp.root_hash, timestamp: cp.timestamp, previous_checkpoint_hash: "GENESIS"
+    });
+    // Nothing left to do
+    vi.mocked(submitToRekor).mockClear();
+    expect(await retryMissingAnchors(env)).toBe(0);
+    expect(submitToRekor).not.toHaveBeenCalled();
+  });
+
+  it("asks only for the missing anchor and keeps the ones recorded", async () => {
+    vi.mocked(submitToRekor).mockResolvedValue({ ...rekor, uuid: "first" });
+    await entries(1);
+    await createCheckpoint(env);                         // Rekor ok, timestamp service down
+    vi.mocked(submitToRekor).mockClear();
+    vi.mocked(createRFC3161Timestamp).mockResolvedValue(token);
+    await runAnchorRetry(env);
+    expect(submitToRekor).not.toHaveBeenCalled();
+    const [row] = checkpoints();
+    expect(row.rekor_entry_uuid).toBe("first");
+    expect(JSON.parse(row.external_anchors).map((a: any) => a.type)).toEqual(["rekor", "rfc3161"]);
+  });
+
+  it("leaves a checkpoint alone while the services stay down, and old checkpoints entirely", async () => {
+    await entries(1);
+    await createCheckpoint(env);
+    expect(await retryMissingAnchors(env)).toBe(0);
+    expect(checkpoints()[0].external_anchors).toBe("[]");
+    db.raw.prepare("UPDATE transparency_checkpoints SET timestamp = ?, external_anchors = 'not json'")
+      .run(new Date(Date.now() - (ANCHOR_RETRY_WINDOW_HOURS + 1) * 3600e3).toISOString());
+    vi.mocked(createRFC3161Timestamp).mockResolvedValue(token);
+    expect(await retryMissingAnchors(env)).toBe(0);
+    db.raw.prepare("UPDATE transparency_checkpoints SET timestamp = ?").run(new Date().toISOString());
+    expect(await retryMissingAnchors(env)).toBe(1);      // unreadable anchors are rebuilt
+    expect(JSON.parse(checkpoints()[0].external_anchors)).toEqual([token]);
+    db.raw.prepare("UPDATE transparency_checkpoints SET external_anchors = '{}'").run();
+    await retryMissingAnchors(env);
+    expect(JSON.parse(checkpoints()[0].external_anchors)).toEqual([token]);
+  });
+
+  it("adds only a Rekor entry when the token is there, and reads a NULL anchor list", async () => {
+    vi.mocked(createRFC3161Timestamp).mockResolvedValue(token);
+    await entries(1);
+    await createCheckpoint(env);                         // timestamp ok, Rekor down
+    vi.mocked(createRFC3161Timestamp).mockClear();
+    vi.mocked(submitToRekor).mockResolvedValue(rekor);
+    expect(await retryMissingAnchors(env)).toBe(1);
+    expect(createRFC3161Timestamp).not.toHaveBeenCalled();
+    expect(JSON.parse(checkpoints()[0].external_anchors).map((a: any) => a.type)).toEqual(["rfc3161", "rekor"]);
+    db.raw.prepare("UPDATE transparency_checkpoints SET external_anchors = NULL").run();
+    expect(await retryMissingAnchors(env)).toBe(1);
   });
 });
 

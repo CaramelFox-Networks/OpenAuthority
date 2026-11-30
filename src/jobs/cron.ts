@@ -8,7 +8,7 @@
 import { Env } from "../types";
 import { backfillConsistencyProofs } from "./backfill-consistency-proofs";
 import { promoteEligibleCertificates } from "./ca-promotion";
-import { runCheckpointMaintenance } from "./checkpoints";
+import { runCheckpointMaintenance, runAnchorRetry } from "./checkpoints";
 import { runValidator } from "./validator";
 import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
@@ -40,6 +40,9 @@ export async function runCron(env: Env): Promise<void> {
 
   // 4. Checkpoint everything logged above (sign, anchor in Rekor, timestamp).
   await step("checkpoint", () => runCheckpointMaintenance(env));
+
+  // 4b. Retry anchors that failed earlier (Rekor or the timestamp service was down).
+  await step("retry anchors", () => runAnchorRetry(env));
 
   // 5. Publish the trust store release for the latest checkpoint.
   await step("publish release", () => publishLatestRelease(env));

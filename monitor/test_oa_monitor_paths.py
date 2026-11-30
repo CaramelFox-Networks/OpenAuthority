@@ -313,6 +313,21 @@ class Anchors(unittest.TestCase):
         dep.checkpoints[1]["rekor_entry_uuid"] = None
         self.assertAnchorFailure(dep, "no Rekor entry recorded")
 
+    def test_a_recent_checkpoint_missing_an_anchor_is_pending(self):
+        dep = Deployment()
+        last = dep.checkpoints[-1]
+        assert dep.rekor_entries[-1]["uuid"] == last["rekor_entry_uuid"]
+        dep.rekor_entries.pop()                     # Rekor was down: no entry anywhere
+        last["rekor_entry_uuid"] = last["rekor_log_index"] = None
+        http = dep.transport()
+        with mock.patch.object(M, "ANCHOR_PENDING_SECONDS", 10 ** 12):     # every checkpoint counts as recent
+            rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {},
+                        full=True, seed=1, live_dns=False)
+        self.assertEqual(failed(rep), [], rep.text())
+        pending = [c.detail for c in rep.warnings() if c.label == "Every checkpoint is anchored"][0]
+        self.assertIn(f"{last['id']} (Rekor)", pending)
+        self.assertIn("1 (RFC 3161)", pending)        # no tokens in the synthetic deployment, also pending
+
     def test_rekor_entry_not_retrievable(self):
         dep = Deployment()
         dep.checkpoints[1]["rekor_entry_uuid"] = "ff" * 40
@@ -426,7 +441,7 @@ class RFC3161Paths(unittest.TestCase):
     def test_failures_are_reported(self):
         dep = Deployment()
         dep.checkpoints[0]["external_anchors"] = json.dumps([{"type": "rfc3161", "proof": "AA=="}])
-        def fake(c, token, bad):
+        def fake(c, token, bad, late=None):
             bad("RFC 3161 token does not verify")
             return False
         with mock.patch.object(M, "_check_rfc3161", side_effect=fake):
