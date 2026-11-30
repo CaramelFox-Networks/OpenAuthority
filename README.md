@@ -17,19 +17,23 @@ OpenAuthority explores an alternative trust distribution model where certificate
 
 This project is intentionally experimental and research-oriented.
 
+A live instance runs at [openauthority.dev](https://openauthority.dev). The design is described in the
+[whitepaper](<OpenAuthority Whitepaper.pdf>).
+
 ---
 
 ## Features
 
 - Constrained certificate authority trust model (mandatory, critical X.509 Name Constraints)
-- Continuous DNS TXT ownership verification across multiple resolvers; for DNSSEC-signed zones the answer and its
-  chain to the root are recorded, and the monitor validates them
+- Continuous DNS TXT ownership verification: two independent public resolvers (of Cloudflare, Google and Quad9) must
+  agree; for DNSSEC-signed zones the answer and its chain to the root are recorded, and the monitor validates them
 - RDAP verification of permitted IP ranges
 - Append-only RFC 6962 transparency log with inclusion and consistency proofs
 - Signed checkpoints anchored in Sigstore Rekor and RFC 3161
 - Trust store releases derived from the log: signed, reproducible, with per-CA evidence and inclusion proofs
 - Raw DNS / RDAP evidence for every check
-- An independent monitor
+- An independent monitor: re-verifies the whole log, every anchor and the evidence, including DNSSEC to the root, and
+  posts failures to Discord
 - Cloudflare Workers + D1 deployment model
 
 ---
@@ -60,6 +64,9 @@ This project exists to explore constrained trust distribution and transparency m
 ## Architecture Overview
 
 Certificate authorities are verified using DNS TXT proofs (and RDAP for IP ranges) and periodically re-validated.
+A DNS check passes only when two independent public resolvers (Cloudflare, Google, Quad9) return the record. The
+operator's own resolver is queried as a witness and recorded, but never counts, so the operator cannot make a check
+pass.
 Every verification and status change is recorded in an append-only RFC 6962 audit log protected by:
 - signed, chained checkpoints anchored in Rekor and RFC 3161,
 - Merkle tree inclusion and consistency proofs.
@@ -81,10 +88,82 @@ old, and is revoked after 3 consecutive failed checks.
 
 ---
 
+## Using the trust store
+
+The current release is public, and everything in it can be checked:
+
+```bash
+curl -o openauthority.pem "https://openauthority.dev/api/export?format=pem"    # the CA bundle
+curl "https://openauthority.dev/api/export?format=json"                        # the signed release with its evidence
+```
+
+Other formats: `zip` (each certificate, the signed manifest, the evidence and a README on verifying them),
+`mobileconfig` (Apple devices), and `bundle` (the same as `pem`). Every response carries `X-Release-Id`, `X-Checkpoint-Id` and `X-Tree-Root` headers.
+
+To verify a release before using it:
+
+1. Check the manifest signature with the log key, pinned in [`monitor/known-epochs.json`](monitor/known-epochs.json).
+2. Check that its checkpoint is signed, chained and anchored in Rekor.
+3. Check each CA's log entries against the checkpoint root with their inclusion proofs.
+
+[`docs/TRUST_STORE_RELEASES.md`](docs/TRUST_STORE_RELEASES.md) has the exact steps and format.
+`POST /api/transparency/verify-snapshot` runs them for you, but doing it yourself, or running the
+[monitor](monitor/README.md), is what makes it independent.
+
+---
+
+## Submitting a CA
+
+1. Issue a CA certificate with a **critical** Name Constraints extension listing the domains (and IP ranges) it may
+   issue for. See [Architecture Overview](#architecture-overview) for the rules.
+2. Compute its fingerprint, SHA-512 of the DER certificate in lowercase hex:
+
+   ```bash
+   openssl x509 -in ca.pem -outform DER | sha512sum
+   ```
+
+3. For each permitted domain, publish a TXT record `openauthority-ca-sha512=<fingerprint>` at
+   `_openauthority.<domain>`. For each IP range, put the same text in the remarks of the range's RDAP registration.
+4. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
+   check fails:
+
+   ```bash
+   curl -F certificate=@ca.pem https://openauthority.dev/api/upload
+   ```
+
+5. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
+   checks. Keep the records in place. A CA whose records disappear drops out of releases, and is revoked after 3
+   failed checks in a row.
+
+Progress is public at `/api/certificate/<id>` and `/api/certificate/<id>/audit`.
+
+---
+
+## Public API
+
+All under `https://openauthority.dev/api`. Only upload changes anything.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /export?format=pem\|json\|zip\|bundle\|mobileconfig` | The current trust store release |
+| `GET /transparency/snapshot` | The current release with its evidence and anchors |
+| `GET /transparency/tree-head` | The latest signed tree head and checkpoint |
+| `GET /transparency/checkpoints`, `GET /transparency/checkpoint/<id>` | Signed checkpoints and their Rekor and RFC 3161 anchors |
+| `GET /transparency/proof/<entry id>` | An inclusion proof for one log entry |
+| `GET /transparency/consistency?oldSize=&newSize=` | A consistency proof between two tree sizes |
+| `GET /transparency/public-key` | The log's signing key |
+| `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
+| `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs, one CA, one CA's log entries |
+| `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
+| `POST /transparency/verify-snapshot` | Verifies a submitted release |
+| `POST /upload` | Submits a CA (multipart field `certificate`) |
+
+---
+
 ## Security Notes
 
 This project includes:
-- explicit threat model documentation,
+- explicit threat model documentation ([`THREAT_MODEL.md`](THREAT_MODEL.md)),
 - defensive ASN.1 parsing,
 - hardened DNS packet parsing,
 - resource exhaustion protections,
@@ -96,6 +175,8 @@ That said:
 
 Do not rely on it for production-critical trust decisions without independent evaluation.
 
+To report a vulnerability, see [`SECURITY.md`](SECURITY.md). Please don't open a public issue.
+
 ---
 
 ## Independent Monitoring
@@ -104,6 +185,8 @@ The transparency log can be checked by anyone. [`monitor/`](monitor/README.md) c
 re-derives every leaf, root, checkpoint and proof from the public API, verifies every Rekor and RFC 3161 anchor, and
 detects rewritten history between runs. It runs on a schedule in this repository, but its value comes from people
 other than the operator running it.
+[`openauthority-log-archive`](https://github.com/CaramelFox-Networks/openauthority-log-archive) keeps an independently
+verified copy of the full log, every checkpoint and all evidence, and can be forked to keep your own.
 
 The log was reset once, before the current history began; see [`docs/LOG_EPOCHS.md`](docs/LOG_EPOCHS.md).
 
@@ -175,6 +258,15 @@ wrangler deploy
 
 `e2e/` runs the deployable bundle end to end against a local database, including an upgrade of a copy of
 production; see `e2e/README.md`.
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Before opening a pull request, run the checks CI runs: `npm run typecheck`,
+`npm run test:coverage` (it enforces coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
+branch coverage (see [`monitor/README.md`](monitor/README.md#tests)). The monitor uses only the Python standard
+library plus `cryptography`, and shares no code with the service; keep it that way.
 
 ---
 
