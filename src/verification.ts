@@ -10,9 +10,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry } from "./types";
+import { VerificationResult, ResolverResult, RDAPProof, DnssecChainEntry, DnssecStatus } from "./types";
 import { IPRange, parseCIDR, parseIP, formatIP, rangeCovers } from "./utils/ip";
 import { errorMessage } from "./utils/errors";
+import { DnssecValidator, dnsRecords, show, T_RRSIG, T_TXT } from "./dnssec";
 
 // Multi-resolver DNS validators.
 //
@@ -445,15 +446,15 @@ export async function verifyDNSTXT(
       };
     }
     if (label.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
-               ...await chainIfSigned(txtRecordDomain, label.resolverResults) };
+      return withDnssec({ success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all },
+                        await assessDnssec(txtRecordDomain, label.resolverResults, expectedHash));
     }
 
     const apex = await queryDNSTXTMultiResolver(domain);
     all.push(...apex.resolverResults);
     if (apex.records.some(r => recordMatches(r, expectedHash))) {
-      return { success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all,
-               ...await chainIfSigned(domain, apex.resolverResults) };
+      return withDnssec({ success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all },
+                        await assessDnssec(domain, apex.resolverResults, expectedHash));
     }
 
     return {
@@ -512,9 +513,97 @@ export async function captureDnssecChain(qname: string): Promise<DnssecChainEntr
   return Promise.all(queries);
 }
 
-async function chainIfSigned(qname: string, results: ResolverResult[]): Promise<{ dnssecChain?: DnssecChainEntry[] }> {
-  if (!results.some(r => r.success && Number(r.signatures) > 0)) return {};
-  return { dnssecChain: await captureDnssecChain(qname) };
+// ============================================================================
+// DNSSEC VALIDATION AT CHECK TIME
+// ============================================================================
+//
+// The record was found by two independent resolvers. For a DNSSEC-signed zone
+// that isn't enough: a signed answer must also validate from the IANA root
+// down (src/dnssec.ts), which a resolver or a network path can't fake. The
+// rules:
+//   * an independent resolver's answer carries signatures: one such answer
+//     must validate, or the check fails;
+//   * no answer is signed, but a zone holding the name is proven signed by
+//     the chain: the signatures were stripped, and the check fails;
+//   * otherwise the zone is unsigned, and resolver agreement is all there is.
+// Signatures only in algorithms WebCrypto lacks (Ed448) aren't checked
+// (RFC 4035 §5.2 treats them as unsigned). The chain is recorded in the
+// evidence whenever the zone is signed, so the monitor can check again.
+
+async function assessDnssec(
+  qname: string, results: ResolverResult[], expectedHash: string
+): Promise<{ dnssec: DnssecStatus; dnssecChain?: DnssecChainEntry[] }> {
+  const chain = await captureDnssecChain(qname);
+  const chainMessages = chain.filter(e => e.response).map(e => base64Bytes(e.response!));
+  const at = Math.floor(Date.now() / 1000);
+  const name = qname.toLowerCase().replace(/\.$/, "");
+
+  // Independent resolvers' answers that hold the record and carry RRSIGs for it
+  const signed: Uint8Array[] = [];
+  for (const r of results) {
+    // (a successful result always has records)
+    if (!r.success || r.witness || !r.response || !r.records!.some(x => recordMatches(x, expectedHash))) continue;
+    try {
+      const raw = base64Bytes(r.response);
+      if (dnsRecords(raw).some(rr => rr.type === T_RRSIG && rr.name === name)) signed.push(raw);
+    } catch {
+      // unparseable: not usable as a signed answer
+    }
+  }
+
+  // The deepest zone holding the name whose keys validate from the root: then
+  // its answers must validate too, whatever signatures they carry.
+  let zone: string | null = null;
+  try {
+    zone = await new DnssecValidator(chainMessages, at).signedZoneOf(name);
+  } catch {
+    // an unparseable chain proves nothing either way
+  }
+
+  if (signed.length > 0) {
+    const reasons: string[] = [];
+    let checkable = false;
+    for (const answer of signed) {
+      try {
+        const v = new DnssecValidator([answer, ...chainMessages], at);
+        if (!v.hasSupportedSignature(name, T_TXT)) continue;
+        const signer = await v.validate(name, T_TXT);
+        return { dnssec: { status: "proven", detail: `${name} signed by ${show(signer)}` }, dnssecChain: chain };
+      } catch (e) {
+        checkable = true;      // a signature that fails, or is malformed, never counts as "unsupported"
+        reasons.push(errorMessage(e));
+      }
+    }
+    if (checkable || zone !== null) {
+      return { dnssec: { status: "invalid", detail: reasons[0] ?? `${zone} is signed with keys that can't be used for its answer` }, dnssecChain: chain };
+    }
+    return { dnssec: { status: "unsupported", detail: "signed only with algorithms that can't be checked here" }, dnssecChain: chain };
+  }
+
+  if (zone !== null) {
+    return {
+      dnssec: { status: "invalid", detail: `${zone} is DNSSEC-signed, but no resolver's answer carried signatures` },
+      dnssecChain: chain
+    };
+  }
+  return { dnssec: { status: "unsigned" } };
+}
+
+/** A matching record only passes if DNSSEC doesn't contradict it. */
+function withDnssec(
+  result: VerificationResult, d: { dnssec: DnssecStatus; dnssecChain?: DnssecChainEntry[] }
+): VerificationResult {
+  const out: VerificationResult = { ...result, dnssec: d.dnssec, ...(d.dnssecChain ? { dnssecChain: d.dnssecChain } : {}) };
+  if (d.dnssec.status === "invalid") {
+    out.success = false;
+    out.error = `DNSSEC validation failed: ${d.dnssec.detail}`;
+    delete out.foundHash;
+  }
+  return out;
+}
+
+function base64Bytes(b64: string): Uint8Array {
+  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 }
 
 async function computeHash(text: string): Promise<string> {
@@ -528,47 +617,103 @@ async function computeHash(text: string): Promise<string> {
 
 const RDAP_FETCH_TIMEOUT_MS = 10000;
 
+/** Used when the IANA bootstrap registry can't be fetched or doesn't cover a range. */
+const FALLBACK_RDAP_SERVERS = [
+  "https://rdap.arin.net/registry/",
+  "https://rdap.db.ripe.net/",
+  "https://rdap.apnic.net/",
+  "https://rdap.lacnic.net/rdap/",
+  "https://rdap.afrinic.net/rdap/"
+];
+
+const RIR_NAMES: Record<string, string> = {
+  "rdap.arin.net": "ARIN", "rdap.db.ripe.net": "RIPE", "rdap.apnic.net": "APNIC",
+  "rdap.lacnic.net": "LACNIC", "rdap.afrinic.net": "AFRINIC"
+};
+
+const IANA_RDAP_BOOTSTRAP = { 4: "https://data.iana.org/rdap/ipv4.json", 6: "https://data.iana.org/rdap/ipv6.json" };
+const BOOTSTRAP_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface BootstrapEntry { range: IPRange; servers: string[] }
+const bootstrapCache = new Map<4 | 6, { fetchedAt: number; entries: BootstrapEntry[] }>();
+
+/** For tests: forget the cached bootstrap registries. */
+export function clearRdapBootstrapCache(): void {
+  bootstrapCache.clear();
+}
+
+async function fetchJSON(url: string, accept: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), RDAP_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { headers: { "Accept": accept }, signal: controller.signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/** The IANA RDAP bootstrap registry for one IP version (RFC 9224), cached for a day. */
+async function bootstrapFor(version: 4 | 6): Promise<BootstrapEntry[]> {
+  const cached = bootstrapCache.get(version);
+  if (cached && Date.now() - cached.fetchedAt < BOOTSTRAP_TTL_MS) return cached.entries;
+  const data = await fetchJSON(IANA_RDAP_BOOTSTRAP[version], "application/json") as { services?: unknown };
+  if (!Array.isArray(data?.services)) throw new Error("bootstrap registry has no services");
+  const entries: BootstrapEntry[] = [];
+  for (const service of data.services) {
+    if (!Array.isArray(service) || !Array.isArray(service[0]) || !Array.isArray(service[1])) continue;
+    const servers = service[1].filter((u: unknown): u is string => typeof u === "string" && u.startsWith("https://"));
+    if (servers.length === 0) continue;
+    for (const cidr of service[0]) {
+      try {
+        entries.push({ range: parseCIDR(String(cidr)), servers });
+      } catch {
+        // skip an entry we can't parse
+      }
+    }
+  }
+  bootstrapCache.set(version, { fetchedAt: Date.now(), entries });
+  return entries;
+}
+
+/**
+ * The RDAP servers to ask about a range: the registry IANA's bootstrap names
+ * for it (the most specific entry covering the whole range), or, if the
+ * bootstrap is unavailable or doesn't cover it, each RIR in turn.
+ */
+async function rdapServersFor(range: IPRange): Promise<string[]> {
+  try {
+    const covering = (await bootstrapFor(range.version))
+      .filter(e => rangeCovers(e.range, range))
+      .sort((a, b) => b.range.prefixLength - a.range.prefixLength);
+    if (covering.length > 0) return covering[0].servers;
+  } catch {
+    // fall through to the fixed list
+  }
+  return FALLBACK_RDAP_SERVERS;
+}
+
 async function queryRDAPWithProof(range: IPRange): Promise<RDAPProof> {
   // RFC 9082 §3.1.1: query by CIDR so the registry returns the most specific
   // network that contains the ENTIRE constrained range, not just its first
   // address.
-  const query = range.cidr;
-  const rdapEndpoints = [
-    { name: "ARIN", url: `https://rdap.arin.net/registry/ip/${query}` },
-    { name: "RIPE", url: `https://rdap.db.ripe.net/ip/${query}` },
-    { name: "APNIC", url: `https://rdap.apnic.net/ip/${query}` },
-    { name: "LACNIC", url: `https://rdap.lacnic.net/rdap/ip/${query}` },
-    { name: "AFRINIC", url: `https://rdap.afrinic.net/rdap/ip/${query}` }
-  ];
-
-  for (const endpoint of rdapEndpoints) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), RDAP_FETCH_TIMEOUT_MS);
+  for (const base of await rdapServersFor(range)) {
+    const url = `${base.endsWith("/") ? base : base + "/"}ip/${range.cidr}`;
     try {
       const queryTimestamp = new Date().toISOString();
-      const response = await fetch(endpoint.url, {
-        headers: { "Accept": "application/rdap+json" },
-        signal: controller.signal
-      });
-
-      if (response.ok) {
-        const rdapData = await response.json();
-        const responseText = JSON.stringify(rdapData);
-        const responseHash = await computeHash(responseText);
-
-        return {
-          ip: range.cidr,
-          rdapServer: endpoint.name,
-          queryTimestamp,
-          responseHash,
-          matchLocation: 'not_found',
-          fullResponse: rdapData
-        };
-      }
+      const rdapData = await fetchJSON(url, "application/rdap+json");
+      const host = new URL(url).host;
+      return {
+        ip: range.cidr,
+        rdapServer: RIR_NAMES[host] ?? host,
+        queryTimestamp,
+        responseHash: await computeHash(JSON.stringify(rdapData)),
+        matchLocation: 'not_found',
+        fullResponse: rdapData
+      };
     } catch {
       continue;
-    } finally {
-      clearTimeout(timeoutId);
     }
   }
 

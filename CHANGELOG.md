@@ -9,6 +9,30 @@
   RSA, ECDSA, EdDSA), failing on signatures that don't validate, and warns when unsigned evidence is for a zone that is
   signed today (`--no-dns` to skip its own lookups).
 - Fix: the monitor's own DNS queries now set the EDNS0 DNSSEC OK flag correctly.
+- **The Worker validates DNSSEC at check time** (`src/dnssec.ts`; RSA, ECDSA, Ed25519). For a signed zone, a check
+  passes only if a signed answer validates to the root; a forged answer, or one with its signatures stripped, fails
+  the check at once. The outcome is recorded in the evidence (`dnssec.status`). Tested against zones signed by
+  dnspython with the outcomes the monitor's own validator gives (`tests/dnssec/vectors.json`), and against the live
+  zones.
+
+### Reliability
+- Anchoring is retried: a checkpoint from the last 7 days missing its Rekor entry or RFC 3161 token (the service was
+  down) is anchored on a later cron run. The monitor treats a missing anchor as a warning for its first 24 hours, and
+  an anchor made later than 120 s after its checkpoint as a lasting warning (the checkpoint is proven only from then)
+  instead of a failure.
+- Each cron step's outcome is recorded (`cron_status`, migration 0005, also created at runtime); a step that starts
+  failing or recovers is posted to Discord, as are log entries left over 2 hours without a checkpoint. `/api/health`
+  lists each step and reports `degraded` while one fails.
+- Per-CA checks run on a Cloudflare Queue (`VERIFY_QUEUE`), each in its own invocation, so the number of CAs isn't
+  bounded by one invocation's subrequest limit. **Create the queue before deploying:**
+  `wrangler queues create openauthority-verify`. Without the binding, 20 CAs are checked inline per run, as before.
+- RDAP checks ask the registry IANA's bootstrap registry (RFC 9224) names for the range, instead of five RIRs in turn.
+- Compatibility date 2026-11-24.
+
+### Apple profile
+- The `mobileconfig` export is CMS-signed when `MOBILECONFIG_SIGNING_KEY` and `MOBILECONFIG_SIGNING_CERT` are set
+  (RSA or ECDSA P-256/P-384), so devices can show it as verified.
+- Fix: CA names were inserted into the profile's XML unescaped.
 
 ### Resolver independence
 - The operator's own resolver (CaramelFox) is now a witness: queried and recorded in the evidence (`"witness": true`),

@@ -46,6 +46,20 @@ describe("export formats", () => {
     }
   });
 
+  it("signs the profile when a signing key and certificate are set", async () => {
+    const x509 = await import("@peculiar/x509");
+    x509.cryptoProvider.set(globalThis.crypto as Crypto);
+    const alg = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+    const keys = await crypto.subtle.generateKey(alg, true, ["sign", "verify"]) as CryptoKeyPair;
+    const cert = await x509.X509CertificateGenerator.createSelfSigned({ serialNumber: "01", name: "CN=Signer", keys, signingAlgorithm: alg });
+    const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", keys.privateKey)).toString("base64");
+    const res = await handleExport({ ...env, MOBILECONFIG_SIGNING_KEY: pkcs8, MOBILECONFIG_SIGNING_CERT: cert.toString("pem") }, "mobileconfig", {});
+    expect(res.headers.get("Content-Type")).toBe("application/x-apple-aspen-config");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes[0]).toBe(0x30);                                  // DER, not XML
+    expect(new TextDecoder("latin1").decode(bytes)).toContain("<key>PayloadContent</key>");   // the profile, inside
+  });
+
   it("serves the PEM bundle as 'bundle' too", async () => {
     const res = await handleExport(env, "bundle", {});
     expect(res.headers.get("Content-Type")).toBe("application/x-pem-file");

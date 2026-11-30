@@ -691,10 +691,21 @@ class EndToEnd(unittest.TestCase):
         rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), ep, {}, require_rfc3161=False, seed=1)
         self.assertIn("Log key: Published key equals the pinned key in known-epochs.json", failed(rep))
 
-    def test_late_anchor(self):
+    def test_late_anchor_is_a_warning_that_stays(self):
+        # A retried anchor: proven to exist only from the anchor's time, and reported every run
         dep = Deployment()
         dep.rekor_entries[1]["integratedTime"] += 86400
-        self.assertDetects(dep, "Rekor integrated each checkpoint within")
+        rep, state = run(dep)
+        self.assertEqual(failed(rep), [], rep.text())
+        late = [c for c in rep.warnings() if c.label == "Every anchor was made when its checkpoint was"]
+        self.assertIn("(Rekor +24.0h)", late[0].detail)
+        rep, _ = run(dep, state)
+        self.assertTrue(any(c.label == "Every anchor was made when its checkpoint was" for c in rep.warnings()))
+
+    def test_anchor_before_the_checkpoint(self):
+        dep = Deployment()
+        dep.rekor_entries[1]["integratedTime"] -= 3600
+        self.assertDetects(dep, "No Rekor entry predates its checkpoint")
 
     def test_untrusted_rekor_key(self):
         dep = Deployment()
@@ -781,10 +792,19 @@ class RFC3161(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("RFC 3161 token does not verify", problems)
 
-    def test_wrong_time_fails(self):
-        ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": "2026-01-01T00:00:00.000Z"})
+    def test_a_token_from_before_the_checkpoint_fails(self):
+        ts = (M.parse_iso(self.fx["timestamp"]) + M.timedelta(hours=1)).isoformat()
+        ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": ts})
         self.assertFalse(ok)
-        self.assertTrue(any(p.startswith("RFC 3161 time more than") for p in problems), problems)
+        self.assertIn("RFC 3161 time is before the checkpoint time", problems)
+
+    def test_a_late_token_is_reported_as_late(self):
+        late, problems = [], []
+        c = {"id": 9, "checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": "2026-01-01T00:00:00.000Z"}
+        self.assertFalse(M._check_rfc3161(c, self.fx["token"], lambda label, extra=None: problems.append(label), late))
+        self.assertEqual(problems, [])
+        self.assertTrue(late[0].startswith("9 (RFC 3161 +"), late)
+        self.assertFalse(self.check(c)[0])      # without a list to report to, still not verified
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import { Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION } from '../types';
 import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
 import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
+import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
 import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError } from '../trust';
 
 
@@ -146,7 +147,17 @@ For more information: https://openauthority.dev
   }
 
   if (format === "mobileconfig") {
-    return new Response(generateMobileConfig(certs), {
+    const profile = generateMobileConfig(certs);
+    if (profileSigningConfigured(env)) {
+      return new Response(await signProfile(env, new TextEncoder().encode(profile)), {
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-apple-aspen-config",
+          "Content-Disposition": "attachment; filename=openauthority-trust-store.mobileconfig"
+        }
+      });
+    }
+    return new Response(profile, {
       headers: {
         ...headers,
         "Content-Type": "application/x-apple-aspen-config",

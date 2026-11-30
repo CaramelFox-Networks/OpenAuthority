@@ -56,7 +56,7 @@ exit status; what wasn't delivered is tried again next run. The scheduled workfl
 | Checkpoints | A signed checkpoint doesn't match the log, the chain is broken, or a signature is wrong. |
 | Stored / live consistency proofs, inclusion proofs | The service is serving proofs that don't verify or aren't the canonical RFC 6962 proofs. |
 | History since last run | **The log was rewritten**: a previously verified root no longer matches, or a checkpoint changed or vanished. |
-| Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or was anchored at a different time than it states. |
+| Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or its anchor predates it. A missing anchor is a *warning* for the first 24 hours while the service retries it (Rekor or the timestamp service was down), then a failure. An anchor made more than 120 s after its checkpoint is a *warning* that stays: that checkpoint is only proven to exist from the anchor's time. |
 | Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
 | Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), or an eligible CA left out (warning). |
 | Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two independent public resolvers returning the record (the operator's own resolver never counts); or its DNSSEC signatures don't validate to the root trust anchor. A *warning* that unsigned evidence is for a zone signed today means the zone was signed later, or signatures were left out. |

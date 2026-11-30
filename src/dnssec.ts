@@ -1,0 +1,325 @@
+/*
+ * OpenAuthority
+ * Copyright (C) 2026 CaramelFox Networks LLC
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+// ============================================================
+// DNSSEC VALIDATION (RFC 4033-4035, RFC 6840, RFC 8624)
+// ============================================================
+//
+// Validates an RRset from raw DNS responses (the answer plus the DNSKEY and DS
+// answers for every name up to the root) against the IANA root trust anchor,
+// as of a given time. No resolver is trusted: everything is checked from the
+// root down. The monitor (monitor/oa_monitor.py) has its own implementation of
+// the same rules and checks the same evidence again later.
+//
+// Signature algorithms: RSA/SHA-1 (5, 7), RSA/SHA-256 (8), RSA/SHA-512 (10),
+// ECDSA P-256 (13) and P-384 (14), Ed25519 (15). Ed448 (16) is not available
+// in WebCrypto; an answer signed only with it is reported as unsupported.
+
+/** IANA root zone KSKs as DS data: KSK-2017 and KSK-2024 (data.iana.org/root-anchors). */
+export const ROOT_TRUST_ANCHORS: readonly TrustAnchor[] = [
+  { keyTag: 20326, algorithm: 8, digestType: 2, digest: "e06d44b80b8f1d39a95c0b0d7c65d08458e880409bbc683457104237c7f8ec8d" },
+  { keyTag: 38696, algorithm: 8, digestType: 2, digest: "683d2d0acb8c9b712a1948b27f741219298d0a450d612c483af444a4c0fb2b16" }
+];
+
+export interface TrustAnchor { keyTag: number; algorithm: number; digestType: number; digest: string }
+
+export const T_TXT = 16, T_DS = 43, T_RRSIG = 46, T_DNSKEY = 48;
+const T_OPT = 41;
+const DNSKEY_ZONE = 0x0100, DNSKEY_REVOKE = 0x0080;
+const SUPPORTED_ALGORITHMS = new Set([5, 7, 8, 10, 13, 14, 15]);
+
+export class DnssecError extends Error {}
+
+interface RR {
+  name: string;         // lower case, no trailing dot; "" is the root
+  type: number;
+  class: number;
+  rdata: Uint8Array;
+  msg: Uint8Array;      // the whole message, for names inside RDATA
+  rdataOff: number;
+}
+
+interface RRSIG {
+  covered: number;
+  algorithm: number;
+  labels: number;
+  originalTtl: number;
+  expiration: number;
+  inception: number;
+  keyTag: number;
+  signer: string;
+  signature: Uint8Array;
+  /** RDATA up to the signature, with the signer name in canonical form */
+  signedPrefix: Uint8Array;
+}
+
+const u16 = (b: Uint8Array, o: number) => (b[o] << 8) | b[o + 1];
+const u32 = (b: Uint8Array, o: number) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return out;
+}
+
+/** Read a (possibly compressed) name; returns it lower case without the trailing dot, and the offset after it. */
+function readName(msg: Uint8Array, offset: number): [string, number] {
+  const labels: string[] = [];
+  let off = offset, end = -1, jumps = 0;
+  for (;;) {
+    if (off >= msg.length) throw new DnssecError("malformed name");
+    const len = msg[off];
+    if (len === 0) { off++; break; }
+    if ((len & 0xc0) === 0xc0) {
+      if (off + 1 >= msg.length || ++jumps > 20) throw new DnssecError("malformed name");
+      if (end < 0) end = off + 2;
+      off = ((len & 0x3f) << 8) | msg[off + 1];
+      continue;
+    }
+    if (len > 63 || off + 1 + len > msg.length) throw new DnssecError("malformed name");
+    labels.push(String.fromCharCode(...msg.subarray(off + 1, off + 1 + len)).toLowerCase());
+    off += 1 + len;
+  }
+  return [labels.join("."), end < 0 ? off : end];
+}
+
+/** Every record in a response (answer, authority, additional), except OPT. */
+export function dnsRecords(msg: Uint8Array): RR[] {
+  if (msg.length < 12) throw new DnssecError("short DNS message");
+  let off = 12;
+  for (let i = 0; i < u16(msg, 4); i++) off = readName(msg, off)[1] + 4;
+  const count = u16(msg, 6) + u16(msg, 8) + u16(msg, 10);
+  const out: RR[] = [];
+  for (let i = 0; i < count; i++) {
+    const [name, next] = readName(msg, off);
+    off = next;
+    if (off + 10 > msg.length) throw new DnssecError("truncated record");
+    const type = u16(msg, off), cls = u16(msg, off + 2), rdlen = u16(msg, off + 8);
+    if (off + 10 + rdlen > msg.length) throw new DnssecError("truncated RDATA");
+    if (type !== T_OPT) out.push({ name, type, class: cls, rdata: msg.subarray(off + 10, off + 10 + rdlen), msg, rdataOff: off + 10 });
+    off += 10 + rdlen;
+  }
+  return out;
+}
+
+/** Canonical (RFC 4034 §6.2) wire form: lower case, uncompressed. */
+export function nameWire(name: string): Uint8Array {
+  const parts: number[] = [];
+  for (const label of name.toLowerCase().split(".").filter(l => l)) {
+    parts.push(label.length, ...Array.from(label, c => c.charCodeAt(0)));
+  }
+  parts.push(0);
+  return Uint8Array.from(parts);
+}
+
+const labelsOf = (name: string) => name.split(".").filter(l => l);
+/** A name for messages: the root is "." */
+export const show = (name: string) => name || ".";
+
+/** Byte-wise order, shorter first on a tie (canonical RDATA order, RFC 4034 §6.3). */
+export function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+const inZone = (name: string, zone: string) => zone === "" || name === zone || name.endsWith("." + zone);
+
+function parseRRSIG(rr: RR): RRSIG {
+  const d = rr.rdata;
+  if (d.length < 19) throw new DnssecError("short RRSIG");
+  const [signer, end] = readName(rr.msg, rr.rdataOff + 18);
+  return {
+    covered: u16(d, 0), algorithm: d[2], labels: d[3], originalTtl: u32(d, 4), expiration: u32(d, 8),
+    inception: u32(d, 12), keyTag: u16(d, 16), signer,
+    signature: rr.msg.slice(end, rr.rdataOff + d.length),
+    signedPrefix: concat([d.subarray(0, 18), nameWire(signer)])
+  };
+}
+
+/** RFC 4034 Appendix B. */
+export function keyTag(rdata: Uint8Array): number {
+  let acc = 0;
+  for (let i = 0; i < rdata.length; i++) acc += i % 2 === 0 ? rdata[i] << 8 : rdata[i];
+  return (acc + (acc >>> 16)) & 0xffff;
+}
+
+export async function dsDigest(owner: string, rdata: Uint8Array, digestType: number): Promise<string | null> {
+  const algo = ({ 1: "SHA-1", 2: "SHA-256", 4: "SHA-384" } as Record<number, string>)[digestType];
+  if (!algo) return null;
+  return hex(new Uint8Array(await crypto.subtle.digest(algo, concat([nameWire(owner), rdata]))));
+}
+
+/** a <= b in RFC 1982 serial arithmetic (32 bit), as RRSIG times are. */
+const serialLE = (a: number, b: number) => ((b - a) >>> 0) < 0x80000000;
+
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** RFC 8624 algorithms. Returns false for a bad signature or key, never throws. */
+export async function verifyDnssecSignature(algorithm: number, key: Uint8Array, sig: Uint8Array, data: Uint8Array): Promise<boolean> {
+  try {
+    if (algorithm === 5 || algorithm === 7 || algorithm === 8 || algorithm === 10) {
+      const [elen, rest] = key[0] === 0 ? [u16(key, 1), key.subarray(3)] : [key[0], key.subarray(1)];
+      if (elen === 0 || rest.length <= elen) return false;
+      const hash = algorithm === 8 ? "SHA-256" : algorithm === 10 ? "SHA-512" : "SHA-1";
+      const pub = await crypto.subtle.importKey("jwk",
+        { kty: "RSA", e: b64url(rest.subarray(0, elen)), n: b64url(rest.subarray(elen)), ext: true },
+        { name: "RSASSA-PKCS1-v1_5", hash }, false, ["verify"]);
+      return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", pub, sig, data);
+    }
+    if (algorithm === 13 || algorithm === 14) {
+      const size = algorithm === 13 ? 32 : 48;
+      if (sig.length !== 2 * size || key.length !== 2 * size) return false;
+      const pub = await crypto.subtle.importKey("raw", concat([Uint8Array.of(4), key]),
+        { name: "ECDSA", namedCurve: algorithm === 13 ? "P-256" : "P-384" }, false, ["verify"]);
+      return await crypto.subtle.verify({ name: "ECDSA", hash: algorithm === 13 ? "SHA-256" : "SHA-384" }, pub, sig, data);
+    }
+    if (algorithm === 15) {
+      const pub = await crypto.subtle.importKey("raw", key, { name: "Ed25519" }, false, ["verify"]);
+      return await crypto.subtle.verify({ name: "Ed25519" }, pub, sig, data);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** RFC 4034 §3.1.8.1 / §6: what an RRSIG signs (the RDATA of these types holds no names). */
+function signedData(sig: RRSIG, owner: string, type: number, cls: number, rdatas: Uint8Array[]): Uint8Array {
+  const labels = labelsOf(owner);
+  if (sig.labels < labels.length) owner = ["*", ...labels.slice(labels.length - sig.labels)].join(".");   // wildcard
+  const head = concat([nameWire(owner), Uint8Array.of(type >> 8, type & 0xff, cls >> 8, cls & 0xff,
+    sig.originalTtl >>> 24, (sig.originalTtl >>> 16) & 0xff, (sig.originalTtl >>> 8) & 0xff, sig.originalTtl & 0xff)]);
+  const unique = [...new Map(rdatas.map(r => [hex(r), r])).values()].sort(compareBytes);
+  return concat([sig.signedPrefix, ...unique.flatMap(rd => [head, Uint8Array.of(rd.length >> 8, rd.length & 0xff), rd])]);
+}
+
+interface RRset { class: number; rdatas: Uint8Array[]; sigs: RRSIG[] }
+
+/** Validates RRsets from a set of DNS responses against the root trust anchor, as of time `at` (Unix seconds). */
+export class DnssecValidator {
+  private pool = new Map<string, RRset>();
+  private keys = new Map<string, Uint8Array[]>();
+
+  constructor(messages: Uint8Array[], private at: number, private anchors: readonly TrustAnchor[] = ROOT_TRUST_ANCHORS) {
+    for (const m of messages) {
+      for (const rr of dnsRecords(m)) {
+        if (rr.type === T_RRSIG) {
+          const sig = parseRRSIG(rr);
+          this.set(rr.name, sig.covered, rr.class).sigs.push(sig);
+        } else {
+          const s = this.set(rr.name, rr.type, rr.class);
+          if (!s.rdatas.some(r => hex(r) === hex(rr.rdata))) s.rdatas.push(rr.rdata);
+        }
+      }
+    }
+  }
+
+  private set(name: string, type: number, cls: number): RRset {
+    const k = `${name}/${type}`;
+    let s = this.pool.get(k);
+    if (!s) this.pool.set(k, s = { class: cls, rdatas: [], sigs: [] });
+    return s;
+  }
+
+  rrset(name: string, type: number): RRset {
+    return this.pool.get(`${name}/${type}`) ?? { class: 1, rdatas: [], sigs: [] };
+  }
+
+  /** Whether any signature over the RRset uses an algorithm this implementation can check. */
+  hasSupportedSignature(name: string, type: number): boolean {
+    return this.rrset(name, type).sigs.some(s => SUPPORTED_ALGORITHMS.has(s.algorithm));
+  }
+
+  /** Check the RRset with one of `keys` (or the signer zone's keys); returns the signer, or throws why not. */
+  private async verify(name: string, type: number, keys: Uint8Array[] | null, signerZone: string | null): Promise<string> {
+    const rs = this.rrset(name, type);
+    if (rs.rdatas.length === 0) throw new DnssecError(`no ${type} records for ${show(name)}`);
+    const reasons = new Set<string>();
+    for (const sig of rs.sigs) {
+      if (signerZone !== null && sig.signer !== signerZone) continue;
+      if (!inZone(name, sig.signer) || sig.labels > labelsOf(name).length) { reasons.add("signer does not cover the name"); continue; }
+      if (!(serialLE(sig.inception, this.at) && serialLE(this.at, sig.expiration))) {
+        reasons.add("signature not valid at the check time"); continue;
+      }
+      const data = signedData(sig, name, type, rs.class, rs.rdatas);
+      for (const k of keys ?? await this.zoneKeys(sig.signer)) {
+        if (k[3] === sig.algorithm && keyTag(k) === sig.keyTag &&
+            await verifyDnssecSignature(sig.algorithm, k.subarray(4), sig.signature, data)) {
+          return sig.signer;
+        }
+      }
+      reasons.add(`no key of ${show(sig.signer)} verifies the signature (alg ${sig.algorithm})`);
+    }
+    throw new DnssecError(`${show(name)} type ${type}: ${reasons.size ? [...reasons].sort().join("; ") : "unsigned"}`);
+  }
+
+  /** Validate an RRset; returns the signing zone. */
+  validate(name: string, type: number): Promise<string> {
+    return this.verify(name, type, null, null);
+  }
+
+  /** The zone's validated DNSKEYs that may sign its data. */
+  async zoneKeys(zone: string, depth = 0): Promise<Uint8Array[]> {
+    const cached = this.keys.get(zone);
+    if (cached) return cached;
+    if (depth > 30) throw new DnssecError("chain too deep");
+    const dnskeys = this.rrset(zone, T_DNSKEY).rdatas.filter(k => k.length > 4 && k[2] === 3);
+    if (dnskeys.length === 0) throw new DnssecError(`no DNSKEY for ${show(zone)} in the chain`);
+    const trusted: Uint8Array[] = [];
+    if (zone === "") {
+      for (const k of dnskeys) {
+        for (const a of this.anchors) {
+          if (keyTag(k) === a.keyTag && k[3] === a.algorithm && await dsDigest("", k, a.digestType) === a.digest) trusted.push(k);
+        }
+      }
+      if (trusted.length === 0) throw new DnssecError("no root DNSKEY matches the trust anchor");
+    } else {
+      const ds = this.rrset(zone, T_DS);
+      if (ds.rdatas.length === 0) throw new DnssecError(`no DS for ${zone} in the chain`);
+      const parent = await this.verifyDS(zone, depth);
+      for (const d of ds.rdatas) {
+        for (const k of dnskeys) {
+          if (keyTag(k) === u16(d, 0) && k[3] === d[2] && await dsDigest(zone, k, d[3]) === hex(d.subarray(4))) trusted.push(k);
+        }
+      }
+      if (trusted.length === 0) throw new DnssecError(`no DNSKEY of ${zone} matches its DS in ${show(parent)}`);
+    }
+    await this.verify(zone, T_DNSKEY, trusted, zone);
+    const flags = (k: Uint8Array) => u16(k, 0);
+    const keys = dnskeys.filter(k => (flags(k) & DNSKEY_ZONE) && !(flags(k) & DNSKEY_REVOKE));
+    this.keys.set(zone, keys);
+    return keys;
+  }
+
+  /** A DS RRset is signed by an ancestor zone (the parent side of the cut). */
+  private async verifyDS(zone: string, depth: number): Promise<string> {
+    // The closest ancestor that signed it
+    const signers = new Set(this.rrset(zone, T_DS).sigs.map(s => s.signer));
+    let parent = zone;
+    do {
+      parent = parent.includes(".") ? parent.slice(parent.indexOf(".") + 1) : "";
+    } while (parent !== "" && !signers.has(parent));
+    if (!signers.has(parent)) throw new DnssecError(`DS for ${zone} is not signed by a parent zone`);
+    return this.verify(zone, T_DS, await this.zoneKeys(parent, depth + 1), parent);
+  }
+
+  /** The deepest zone below the TLD that holds `name` and is proven signed, or null. */
+  async signedZoneOf(name: string): Promise<string | null> {
+    const labels = labelsOf(name);
+    for (let i = 0; i < labels.length - 1; i++) {
+      const zone = labels.slice(i).join(".");
+      try {
+        await this.zoneKeys(zone);
+        return zone;
+      } catch {
+        // not a signed zone cut (or not provable): try the parent
+      }
+    }
+    return null;
+  }
+}

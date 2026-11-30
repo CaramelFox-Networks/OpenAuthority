@@ -62,7 +62,7 @@ describe("jobs", () => {
     const env = { DB: { prepare: () => { throw new Error("db down"); }, batch: () => { throw new Error("db down"); } } } as any;
     await expect(runCron(env)).resolves.toBeUndefined();
     const failed = vi.mocked(console.error).mock.calls.map(c => String(c[0]));
-    expect(failed.filter(m => m.startsWith("Cron step")).length).toBe(7);
+    expect(failed.filter(m => m.startsWith("Cron step")).length).toBe(9);
   });
 
   it("regenerates a stored consistency proof it can't read", async () => {

@@ -11,7 +11,7 @@
  */
 
 import { Env, ExternalAnchor } from "../types";
-import { SignedTreeHead, TransparencyCheckpoint } from "./types";
+import { SignedTreeHead, TransparencyCheckpoint, RekorEntry } from "./types";
 import { MERKLE_TREE_VERSION, CHECKPOINT_INTERVAL_ENTRIES, CHECKPOINT_INTERVAL_HOURS, CONSISTENCY_PROOF_VERSION } from "../config/";
 import { createMerkleStore } from "./store";
 import { canonicalizeJSON, sha256 } from "../utils";
@@ -163,25 +163,7 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
     }
   }
 
-  const externalAnchors: ExternalAnchor[] = [];
-
-  const rekorEntry = await submitToRekor(env, checkpointHash, checkpointData);
-  if (rekorEntry) {
-    externalAnchors.push({
-      type: 'rekor',
-      timestamp: new Date(rekorEntry.integratedTime * 1000).toISOString(),
-      proof: JSON.stringify({
-        uuid: rekorEntry.uuid,
-        logIndex: rekorEntry.logIndex,
-        inclusionProof: rekorEntry.inclusionProof
-      }),
-      submitted_body: rekorEntry.submittedBody,
-      serviceUrl: 'https://rekor.sigstore.dev'
-    });
-  }
-
-  const rfc3161 = await createRFC3161Timestamp(env, checkpointHash);
-  if (rfc3161) externalAnchors.push(rfc3161);
+  const { anchors: externalAnchors, rekorEntry } = await anchor(env, checkpointHash, checkpointData, true, true);
 
   await env.DB.prepare(`
     INSERT INTO transparency_checkpoints (
@@ -200,6 +182,84 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   return await env.DB.prepare(`
     SELECT * FROM transparency_checkpoints WHERE checkpoint_hash = ?
   `).bind(checkpointHash).first<TransparencyCheckpoint>();
+}
+
+/**
+ * Anchor a checkpoint externally: a Rekor entry (needs the signing key) and an
+ * RFC 3161 timestamp. Either can fail (the service is down); the checkpoint is
+ * saved without it and retryMissingAnchors() tries again on later cron runs.
+ */
+async function anchor(
+  env: Env, checkpointHash: string, checkpointData: string, rekor: boolean, rfc3161: boolean
+): Promise<{ anchors: ExternalAnchor[]; rekorEntry: RekorEntry | null }> {
+  const anchors: ExternalAnchor[] = [];
+  const rekorEntry = rekor ? await submitToRekor(env, checkpointHash, checkpointData) : null;
+  if (rekorEntry) {
+    anchors.push({
+      type: 'rekor',
+      timestamp: new Date(rekorEntry.integratedTime * 1000).toISOString(),
+      proof: JSON.stringify({
+        uuid: rekorEntry.uuid,
+        logIndex: rekorEntry.logIndex,
+        inclusionProof: rekorEntry.inclusionProof
+      }),
+      submitted_body: rekorEntry.submittedBody,
+      serviceUrl: 'https://rekor.sigstore.dev'
+    });
+  }
+  const token = rfc3161 ? await createRFC3161Timestamp(env, checkpointHash) : null;
+  if (token) anchors.push(token);
+  return { anchors, rekorEntry };
+}
+
+/** Checkpoints younger than this are re-anchored when an anchor is missing. */
+export const ANCHOR_RETRY_WINDOW_HOURS = 7 * 24;
+
+/**
+ * Retry the anchors a recent checkpoint is missing because Rekor or the
+ * timestamp service was unavailable when it was created. A late anchor proves
+ * the checkpoint existed from the anchor's time, not from its own timestamp;
+ * the monitor reports the delay. Returns how many anchors were added.
+ */
+export async function retryMissingAnchors(env: Env, limit = 3): Promise<number> {
+  const since = new Date(Date.now() - ANCHOR_RETRY_WINDOW_HOURS * 3600 * 1000).toISOString();
+  const { results } = await env.DB.prepare(`
+    SELECT * FROM transparency_checkpoints
+    WHERE timestamp >= ?
+      AND (rekor_entry_uuid IS NULL OR external_anchors IS NULL OR external_anchors NOT LIKE '%"rfc3161"%')
+    ORDER BY id DESC LIMIT ?
+  `).bind(since, limit).all<TransparencyCheckpoint>();
+
+  let added = 0;
+  for (const cp of results) {
+    let existing: ExternalAnchor[] = [];
+    try { existing = cp.external_anchors ? JSON.parse(cp.external_anchors) : []; } catch { /* rebuilt below */ }
+    if (!Array.isArray(existing)) existing = [];
+    const checkpointData = canonicalizeJSON({
+      tree_size: cp.tree_size,
+      root_hash: cp.root_hash,
+      timestamp: cp.timestamp,
+      previous_checkpoint_hash: cp.previous_checkpoint_hash
+    });
+    const { anchors, rekorEntry } = await anchor(
+      env, cp.checkpoint_hash, checkpointData,
+      !cp.rekor_entry_uuid, !existing.some(a => a?.type === 'rfc3161')
+    );
+    if (anchors.length === 0) continue;
+    // COALESCE: never replace an entry that is already recorded.
+    await env.DB.prepare(`
+      UPDATE transparency_checkpoints
+      SET external_anchors = ?,
+          rekor_entry_uuid = COALESCE(rekor_entry_uuid, ?),
+          rekor_log_index = COALESCE(rekor_log_index, ?)
+      WHERE id = ?
+    `).bind(
+      JSON.stringify([...existing, ...anchors]), rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null, cp.id
+    ).run();
+    added += anchors.length;
+    console.log(`Checkpoint ${cp.id}: added late anchor(s): ${anchors.map(a => a.type).join(", ")}`);
+  }
+  return added;
 }
 
 export async function shouldCreateCheckpoint(env: Env): Promise<boolean> {

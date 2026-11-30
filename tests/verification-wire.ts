@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { verifyDNSTXT, verifyWHOIS, extractBaseDomain, buildDNSQuery, dnssecChainNames, captureDnssecChain } from "../src/verification";
+import { verifyDNSTXT, verifyWHOIS, clearRdapBootstrapCache, extractBaseDomain, buildDNSQuery, dnssecChainNames, captureDnssecChain } from "../src/verification";
 import { dnsEvidence } from "../src/services/evidence";
 
 // The DNS wire-format parser and the DoH / RDAP transport, through the public
@@ -8,7 +8,7 @@ import { dnsEvidence } from "../src/services/evidence";
 const HASH = "ab".repeat(64);
 const TXT = `openauthority-ca-sha512=${HASH}`;
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); clearRdapBootstrapCache(); });
 
 function decodeQuery(url: string): Uint8Array {
   const b64 = new URL(url).searchParams.get("dns")!.replace(/-/g, "+").replace(/_/g, "/");
@@ -184,7 +184,9 @@ describe("DNSSEC chain capture", () => {
       if (qtype(q) !== 16) seen.push(`${qname(q)}/${qtype(q)}`);
       return packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] });
     });
-    expect(r.success).toBe(true);
+    // The stub RRSIG is malformed, so the check fails; the chain is kept as evidence of why
+    expect(r.success).toBe(false);
+    expect(r.error).toBe("DNSSEC validation failed: short RRSIG");
     expect(r.dnssecChain!.map(e => `${e.name}/${e.type}`)).toEqual([
       "_openauthority.example.com/DNSKEY", "_openauthority.example.com/DS",
       "example.com/DNSKEY", "example.com/DS", "com/DNSKEY", "com/DS", "./DNSKEY"
@@ -206,7 +208,7 @@ describe("DNSSEC chain capture", () => {
     const r = await resolve(q => qname(q).startsWith("_openauthority")
       ? packet(q, { an: 0, answers: [] })
       : packet(q, { an: 2, answers: [...txtAnswer(q), ...rrsig] }));
-    expect(r.success).toBe(true);
+    expect(r.dnssec!.status).toBe("invalid");
     expect(r.dnssecChain![0].name).toBe("example.com");
   });
 
@@ -236,9 +238,14 @@ describe("RDAP transport and response checks", () => {
     objectClassName: "ip network", handle: "NET-1", startAddress: "192.0.2.0", endAddress: "192.0.2.255",
     remarks: [{ description: [TXT] }], ...o
   });
-  function rdap(responses: Array<Response | Error | unknown>) {
+  // Registry queries get `responses` in turn; IANA's bootstrap registry gets
+  // `bootstrap` (unavailable by default, so the fixed list is used).
+  function rdap(responses: Array<Response | Error | unknown>, bootstrap: unknown = new Response("", { status: 404 })) {
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).startsWith("https://data.iana.org/")) {
+        return bootstrap instanceof Response ? bootstrap.clone() : new Response(JSON.stringify(bootstrap));
+      }
       urls.push(String(url));
       const r = responses[Math.min(urls.length - 1, responses.length - 1)];
       if (r instanceof Error) throw r;
@@ -255,6 +262,53 @@ describe("RDAP transport and response checks", () => {
     expect(urls.map(u => new URL(u).host)).toEqual(["rdap.arin.net", "rdap.db.ripe.net", "rdap.apnic.net"]);
   });
 
+  const IANA = {
+    services: [
+      [["192.0.0.0/8"], ["http://rdap.arin.net/registry/", "https://rdap.arin.net/registry/"]],
+      [["192.0.2.0/23", "not a cidr"], ["https://rdap.example.net"]],      // more specific; no trailing slash
+      [["10.0.0.0/8"], ["http://plain.example/"]],                        // no https server: ignored
+      "not a service", [["198.51.100.0/24"]]
+    ]
+  };
+
+  it("asks only the registry IANA's bootstrap names, the most specific one", async () => {
+    const urls = rdap([network()], IANA);
+    const r = await verifyWHOIS("192.0.2.0/24", HASH);
+    expect(r.success).toBe(true);
+    expect(urls).toEqual(["https://rdap.example.net/ip/192.0.2.0/24"]);
+    expect(r.rdapProof!.rdapServer).toBe("rdap.example.net");
+  });
+
+  it("names the RIR, and doesn't fall back when the named registry fails", async () => {
+    let urls = rdap([network()], IANA);
+    expect((await verifyWHOIS("192.0.4.0/24", HASH)).rdapProof!.rdapServer).toBe("ARIN");
+    expect(urls).toEqual(["https://rdap.arin.net/registry/ip/192.0.4.0/24"]);
+    urls = rdap([new Response("", { status: 503 })], IANA);
+    expect((await verifyWHOIS("192.0.4.0/24", HASH)).error).toMatch(/from any RIR/);
+    expect(urls).toHaveLength(1);
+  });
+
+  it("caches the bootstrap registry for a day", async () => {
+    vi.useFakeTimers();
+    const fetches = () => (fetch as any).mock.calls.filter((c: any[]) => String(c[0]).includes("iana")).length;
+    rdap([network()], IANA);
+    await verifyWHOIS("192.0.2.0/24", HASH);
+    await verifyWHOIS("192.0.2.0/24", HASH);
+    expect(fetches()).toBe(1);
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    await verifyWHOIS("192.0.2.0/24", HASH);
+    expect(fetches()).toBe(2);
+  });
+
+  it("falls back to every RIR when the bootstrap doesn't cover the range or is malformed", async () => {
+    const urls = rdap([network({ startAddress: "10.0.0.0", endAddress: "10.255.255.255" })], IANA);
+    await verifyWHOIS("10.0.0.0/8", HASH);
+    expect(new URL(urls[0]).host).toBe("rdap.arin.net");
+    clearRdapBootstrapCache();
+    rdap([network()], { nothing: true });
+    expect((await verifyWHOIS("192.0.2.0/24", HASH)).rdapProof!.rdapServer).toBe("ARIN");
+  });
+
   it("fails when no registry answers", async () => {
     rdap([new Response("", { status: 500 })]);
     const r = await verifyWHOIS("192.0.2.0/24", HASH);
@@ -264,7 +318,8 @@ describe("RDAP transport and response checks", () => {
   it("gives up on a registry that doesn't answer in time", async () => {
     vi.useFakeTimers();
     let calls = 0;
-    vi.stubGlobal("fetch", vi.fn((_u: string, init: RequestInit) => {
+    vi.stubGlobal("fetch", vi.fn((u: string, init: RequestInit) => {
+      if (String(u).startsWith("https://data.iana.org/")) return Promise.resolve(new Response("", { status: 404 }));
       if (++calls > 1) return Promise.resolve(new Response(JSON.stringify(network())));
       return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("aborted"))));
     }));

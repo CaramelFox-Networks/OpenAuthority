@@ -10,13 +10,19 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { D1Database } from "@cloudflare/workers-types/experimental";
+import { D1Database, Queue } from "@cloudflare/workers-types/experimental";
 
 export interface Env {
   DB: D1Database;
+  /** Optional: per-CA checks are queued here and run in their own invocations (src/jobs/validator.ts) */
+  VERIFY_QUEUE?: Queue<{ caId: number }>;
   DISCORD_WEBHOOK_URL?: string;
   /** "changes": post only failed checks and status changes (default: everything) */
   DISCORD_NOTIFY?: string;
+  /** PKCS#8 key (PEM or base64) for signing the mobileconfig export; needs MOBILECONFIG_SIGNING_CERT */
+  MOBILECONFIG_SIGNING_KEY?: string;
+  /** PEM: the profile signing certificate first, then any intermediates */
+  MOBILECONFIG_SIGNING_CERT?: string;
   /** Base URL for links in notifications (default https://openauthority.dev/api) */
   PUBLIC_API_URL?: string;
   SIGNING_PRIVATE_KEY?: string;
@@ -88,7 +94,17 @@ export interface VerificationResult {
   resolverResults?: ResolverResult[];
   /** DNSKEY / DS answers from the zone up to the root, for offline DNSSEC validation */
   dnssecChain?: DnssecChainEntry[];
+  /** What DNSSEC validation at check time found (src/dnssec.ts) */
+  dnssec?: DnssecStatus;
 }
+
+/**
+ * proven: a resolver's signed answer validated to the IANA root.
+ * unsigned: no answer was signed, and no zone holding the name is proven signed.
+ * unsupported: signed only with algorithms WebCrypto lacks (Ed448), so not checked.
+ * invalid: a signed zone, but no answer validated (the check fails).
+ */
+export interface DnssecStatus { status: "proven" | "unsigned" | "unsupported" | "invalid"; detail?: string }
 
 /** One DNSKEY or DS answer of a DNSSEC chain, as a resolver returned it. */
 export interface DnssecChainEntry {

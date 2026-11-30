@@ -120,8 +120,8 @@ describe("migrations and the runtime schema", () => {
     expect(readFileSync(resolve(__dirname, "../../schema.sql"), "utf8")).not.toMatch(/--|\/\*/);
   });
 
-  it("the runtime schema is exactly migrations 0002 to 0004", () => {
-    const fromFiles = ["0002_trust_store_releases.sql", "0003_verification_evidence.sql", "0004_rate_limits.sql"]
+  it("the runtime schema is exactly migrations 0002 to 0005", () => {
+    const fromFiles = ["0002_trust_store_releases.sql", "0003_verification_evidence.sql", "0004_rate_limits.sql", "0005_cron_status.sql"]
       .flatMap(f => readFileSync(resolve(dir, f), "utf8").split(";").map(norm).filter(Boolean));
     expect(RUNTIME_SCHEMA.map(norm)).toEqual(fromFiles);
   });
