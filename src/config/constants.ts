@@ -23,7 +23,7 @@ export const MAX_CERT_SIZE = 64 * 1024;
 export const RATE_LIMIT_WINDOW_SECONDS = 3600;
 export const RATE_LIMIT_MAX_REQUESTS = 5;
 export const MAX_CONSECUTIVE_FAILURES = 3;
-export const VALID_EXPORT_FORMATS = ["pem", "bundle", "zip", "mobileconfig", "json"] as const;
+export const VALID_EXPORT_FORMATS = ["pem", "bundle", "zip", "mobileconfig", "json", "openssl", "p11-kit"] as const;
 
 // Security constants for eligibility verification
 export const MIN_SUCCESSFUL_VERIFICATIONS = 28;

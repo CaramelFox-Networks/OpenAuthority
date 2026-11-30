@@ -6,7 +6,7 @@
 import "reflect-metadata";
 import * as x509 from "@peculiar/x509";
 import { createTestD1 } from "./d1";
-import { makeCA, V4_ALL, V6_ALL } from "./certs";
+import { makeCA, V4_ALL, V6_ALL, Name } from "./certs";
 import { buildEntry } from "../../src/services/audit-service";
 import { computeLeafHash } from "../../src/merkle/tree";
 import { createMerkleStore, appendLeafStatements } from "../../src/merkle/store";
@@ -63,9 +63,12 @@ export interface TestCA {
 /** Insert a real CA certificate row. */
 export async function insertCA(db: TestDB, opts: {
   dns?: string; serial?: string; status?: string; notAfter?: Date;
+  /** Name constraints beyond the DNS name (default: no others permitted, all IP addresses excluded) */
+  permitted?: Name[]; excluded?: Name[];
 } = {}): Promise<TestCA> {
   const dns = opts.dns ?? "example.com";
-  const pem = await makeCA([{ dns }], [V4_ALL, V6_ALL], { serialNumber: opts.serial ?? "01" });
+  const pem = await makeCA([{ dns }, ...(opts.permitted ?? [])], opts.excluded ?? [V4_ALL, V6_ALL],
+                           { serialNumber: opts.serial ?? "01" });
   const cert = new x509.X509Certificate(pem);
   const hex = async (alg: string) => Buffer.from(await crypto.subtle.digest(alg, cert.rawData)).toString("hex");
   const ca = {

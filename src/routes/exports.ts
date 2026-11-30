@@ -15,7 +15,9 @@ import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
 import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
 import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
-import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError } from '../trust';
+import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError, ReleaseManifest, trustPurposes } from '../trust';
+import { buildOpenSSLTrusted, buildP11Kit } from '../trust/trust-formats';
+import { certificateProfile } from '../certificate';
 
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -60,7 +62,71 @@ const VERIFICATION_PROCEDURE = [
   "6. A monitor holding the whole log can recompute the release exactly; see monitor/README.md."
 ];
 
-export async function handleExport(env: Env, format: string, corsHeaders: Record<string, string>): Promise<Response> {
+// ============================================
+// EXPORT FILTERS
+// ============================================
+//
+// A release holds every CA the log makes eligible. An export can be stricter:
+//   ip_scope=bounded (default)  only CAs whose IP scope is "permitted" or
+//                               "excluded": no IP address they can sign for
+//                               goes unverified
+//   ip_scope=any                every CA, whatever its IP scope
+//   dnssec=proven               only CAs whose every domain is DNSSEC-proven
+//   dnssec=any (default)
+//   purpose=email               only CAs trusted for S/MIME
+//   purpose=any (default)
+// The signed release (and its contentHash) always covers every CA; the
+// exported certificates are a subset of it, each still verifiable.
+
+export interface ExportFilter {
+  ip_scope: "bounded" | "any";
+  dnssec: "proven" | "any";
+  purpose: "email" | "any";
+}
+
+export const DEFAULT_EXPORT_FILTER: ExportFilter = { ip_scope: "bounded", dnssec: "any", purpose: "any" };
+
+const FILTER_VALUES: { [K in keyof ExportFilter]: readonly ExportFilter[K][] } = {
+  ip_scope: ["bounded", "any"], dnssec: ["proven", "any"], purpose: ["email", "any"]
+};
+
+/** The filter a request asks for, or an error message for a value that isn't allowed. */
+export function parseExportFilter(params: URLSearchParams): ExportFilter | string {
+  const filter = { ...DEFAULT_EXPORT_FILTER };
+  for (const key of Object.keys(FILTER_VALUES) as Array<keyof ExportFilter>) {
+    const value = params.get(key);
+    if (value === null) continue;
+    if (!(FILTER_VALUES[key] as readonly string[]).includes(value)) {
+      return `Invalid ${key} '${value}'. Allowed: ${FILTER_VALUES[key].join(", ")}`;
+    }
+    (filter as Record<string, string>)[key] = value;
+  }
+  return filter;
+}
+
+const filterLabel = (f: ExportFilter) => `ip_scope=${f.ip_scope}; dnssec=${f.dnssec}; purpose=${f.purpose}`;
+
+/** A release certificate with its scope and purposes (computed for releases before format 4). */
+function describe(c: ReleaseManifest["certificates"][number], pem: string) {
+  const profile = c.ip_scope && c.trust_purposes ? null : certificateProfile(pem);
+  return {
+    ...c,
+    pem,
+    ip_scope: c.ip_scope ?? profile!.ipScope,
+    trust_purposes: c.trust_purposes ?? trustPurposes(profile!)
+  };
+}
+
+function selected(c: ReturnType<typeof describe>, f: ExportFilter): boolean {
+  if (f.ip_scope === "bounded" && c.ip_scope === "unconstrained") return false;
+  if (f.dnssec === "proven" && c.dnssec?.status !== "proven") return false;
+  if (f.purpose === "email" && !c.trust_purposes.includes("emailProtection")) return false;
+  return true;
+}
+
+export async function handleExport(
+  env: Env, format: string, corsHeaders: Record<string, string>, filter: ExportFilter = DEFAULT_EXPORT_FILTER
+): Promise<Response> {
   if (!VALID_EXPORT_FORMATS.includes(format as any)) {
     return new Response(
       JSON.stringify({
@@ -81,15 +147,49 @@ export async function handleExport(env: Env, format: string, corsHeaders: Record
 
   const m = release.manifest;
   const docs = new Map(release.evidence.map(d => [d.fingerprint_sha256, d]));
-  const certs = m.certificates.map(c => ({
+  const all = m.certificates.map(c => describe(c, docs.get(c.fingerprint_sha256)!.pem));
+  const chosen = all.filter(c => selected(c, filter));
+  const certs = chosen.map(c => ({
     subject: c.subject,
     fingerprint_sha256: c.fingerprint_sha256,
-    pem_data: docs.get(c.fingerprint_sha256)!.pem
+    pem_data: c.pem,
+    ip_scope: c.ip_scope,
+    trust_purposes: c.trust_purposes,
+    dnssec: c.dnssec
   }));
-  const headers = { ...corsHeaders, ...releaseHeaders(release) };
+  const headers: Record<string, string> = {
+    ...corsHeaders,
+    ...releaseHeaders(release),
+    "X-Export-Filter": filterLabel(filter),
+    "X-Export-Certificates": `${chosen.length} of ${all.length}`,
+    "ETag": `"${release.manifestSha256}-${format}-${filter.ip_scope}-${filter.dnssec}-${filter.purpose}"`
+  };
+  const purposeCerts = chosen.map(c => ({ subject: c.subject, pem: c.pem, trust_purposes: c.trust_purposes }));
+
+  if (format === "openssl") {
+    return new Response(buildOpenSSLTrusted(purposeCerts), {
+      headers: {
+        ...headers,
+        "Content-Type": "application/x-pem-file",
+        "Content-Disposition": "attachment; filename=openauthority-trusted.pem"
+      }
+    });
+  }
+
+  if (format === "p11-kit") {
+    return new Response(buildP11Kit(purposeCerts), {
+      headers: {
+        ...headers,
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Disposition": "attachment; filename=openauthority.p11-kit"
+      }
+    });
+  }
 
   if (format === "pem" || format === "bundle") {
-    const bundle = buildPemBundle(certs.map(c => ({ subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: c.pem_data })));
+    const bundle = buildPemBundle(chosen.map(c => ({
+      subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: c.pem, trust_purposes: c.trust_purposes
+    })));
     return new Response(bundle, {
       headers: {
         ...headers,
@@ -105,8 +205,14 @@ export async function handleExport(env: Env, format: string, corsHeaders: Record
     const readme = `OpenAuthority Trust Store
 ========================
 
-Release ${release.id}: ${m.certificateCount} CA certificate(s), as of checkpoint ${m.checkpoint.id}
-(tree size ${m.checkpoint.tree_size}, ${m.checkpoint.timestamp}).
+Release ${release.id}: ${chosen.length} of its ${m.certificateCount} CA certificate(s) (${filterLabel(filter)}),
+as of checkpoint ${m.checkpoint.id} (tree size ${m.checkpoint.tree_size}, ${m.checkpoint.timestamp}).
+
+Each CA may be trusted for TLS server and client authentication only, and for
+S/MIME only if it has permitted email constraints; never for code signing.
+openauthority-trusted.pem (OpenSSL) and openauthority.p11-kit (Fedora, RHEL
+and other p11-kit systems) enforce that. The .crt files and the Windows,
+macOS and Android steps below trust them for everything.
 
 Manifest SHA-256:  ${release.manifestSha256}
 PEM bundle SHA-256: ${m.contentHash}
@@ -122,7 +228,8 @@ ${VERIFICATION_PROCEDURE.map(l => "  " + l).join("\n")}
 Installation:
 - Windows: Double-click each .crt -> Install Certificate -> Local Machine -> Trusted Root CAs
 - macOS: sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain <file>.crt
-- Linux: Copy to /usr/local/share/ca-certificates/ and run update-ca-certificates
+- Linux (p11-kit: Fedora, RHEL, Arch): copy openauthority.p11-kit to /etc/pki/ca-trust/source/ and run update-ca-trust
+- Linux (Debian, Ubuntu): copy the .crt files to /usr/local/share/ca-certificates/ and run update-ca-certificates
 - Android: Settings -> Security -> Install certificates -> CA certificate
 
 For more information: https://openauthority.dev
@@ -131,6 +238,8 @@ For more information: https://openauthority.dev
     const signed = { manifest: m, signature: release.signature, signatureAlgorithm: release.signatureAlgorithm, manifestSha256: release.manifestSha256 };
     files.push({ name: 'manifest.json', data: encoder.encode(JSON.stringify({ ...signed, verification: VERIFICATION_PROCEDURE }, null, 2)) });
     files.push({ name: 'manifest.canonical.json', data: encoder.encode(canonicalizeJSON(m)) });
+    files.push({ name: 'openauthority-trusted.pem', data: encoder.encode(buildOpenSSLTrusted(purposeCerts)) });
+    files.push({ name: 'openauthority.p11-kit', data: encoder.encode(buildP11Kit(purposeCerts)) });
     for (const c of certs) {
       const safeName = extractCN(c.subject).replace(/[^a-zA-Z0-9.-]/g, '_').substring(0, 50);
       const base = `${safeName}-${c.fingerprint_sha256.substring(0, 8)}`;
@@ -147,6 +256,8 @@ For more information: https://openauthority.dev
   }
 
   if (format === "mobileconfig") {
+    // Apple root payloads trust a CA for every purpose; they can't express "TLS only".
+    headers["X-Trust-Purposes-Enforced"] = "false";
     const profile = generateMobileConfig(certs);
     if (profileSigningConfigured(env)) {
       return new Response(await signProfile(env, new TextEncoder().encode(profile)), {
@@ -183,6 +294,12 @@ For more information: https://openauthority.dev
         evidence: release.evidence
       },
       certificates: certs,
+      selection: {
+        filter,
+        certificateCount: chosen.length,
+        releaseCertificateCount: all.length,
+        note: "The signed release covers every CA; certificates lists those this filter selects."
+      },
       transparency: {
         checkpointId: m.checkpoint.id,
         treeRoot: m.checkpoint.root_hash,
@@ -289,11 +406,16 @@ export async function handleExportRoutes(
   ) {
     const format =
       url.searchParams.get('format') ?? 'json';
+    const filter = parseExportFilter(url.searchParams);
+    if (typeof filter === "string") {
+      return new Response(JSON.stringify({ error: filter }), { status: 400, headers: { ...headers, ...JSON_HEADERS } });
+    }
 
     return handleExport(
       env,
       format,
-      headers
+      headers,
+      filter
     );
   }
 
