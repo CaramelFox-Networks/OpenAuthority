@@ -137,7 +137,11 @@ def plan(report: Optional[dict], code: int, memory: dict, today: str, daily_summ
 def post(webhook: str, embeds: list[dict], opener: Callable = urllib.request.urlopen,
          sleep: Callable = time.sleep) -> None:
     for i in range(0, len(embeds), 10):
-        body = json.dumps({"embeds": embeds[i:i + 10], "allowed_mentions": {"parse": []}}).encode()
+        # Discord merges embeds of one message that share a url into a single card,
+        # so only the first embed of each message links to the run.
+        chunk = [e if j == 0 else {k: v for k, v in e.items() if k != "url"}
+                 for j, e in enumerate(embeds[i:i + 10])]
+        body = json.dumps({"embeds": chunk, "allowed_mentions": {"parse": []}}).encode()
         req = urllib.request.Request(webhook, data=body, method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
         try:
@@ -186,7 +190,7 @@ def main(argv: Optional[list[str]] = None, opener: Callable = urllib.request.url
     elif embeds:
         try:
             post(webhook, embeds, opener)
-            print(f"posted {len(embeds)} message(s) to Discord")
+            print(f"posted {len(embeds)} alert(s) to Discord")
         except (urllib.error.URLError, OSError) as e:
             print(f"::warning::Discord notification failed: {e}", file=sys.stderr)
             return 0   # don't record what wasn't delivered; the next run tries again
