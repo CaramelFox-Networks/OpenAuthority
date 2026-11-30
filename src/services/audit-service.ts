@@ -14,7 +14,7 @@ import { Env, AuditEventType } from "../types";
 import { MAX_AUDIT_LOG_ENTRY_SIZE } from "../config"
 import { computeLeafHash, createMerkleStore, appendLeavesStatements } from "../merkle";
 import { canonicalizeJSON, generateNonce, errorMessage } from "../utils";
-import { sendDiscordNotification } from "../notifications"
+import { sendDiscordNotifications } from "../notifications"
 
 // ============================================================
 // AUDIT LOG APPEND
@@ -157,9 +157,10 @@ export async function appendAuditEntries(env: Env, plan: AppendPlan): Promise<Ap
       throw e;
     }
 
-    for (const b of built) {
-      await sendDiscordNotification(env, b.f.checkType, b.f.target, b.f.success, b.entry.details);
-    }
+    await sendDiscordNotifications(env, built.map(b => ({
+      caId: b.f.caId, checkType: b.f.checkType, target: b.f.target, success: b.f.success,
+      details: b.entry.details, treePosition: b.treePosition
+    })));
     return built.map(b => ({ treePosition: b.treePosition, leafHash: b.leafHash, checkedAt }));
   }
 

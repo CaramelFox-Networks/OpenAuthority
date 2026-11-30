@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { sendDiscordNotification } from "../../src/notifications";
+import { sendDiscordNotifications, escapeMarkdown, NotificationEvent } from "../../src/notifications";
 import { cachedResponse } from "../../src/utils/edge-cache";
 import { errorMessage } from "../../src/utils/errors";
 
@@ -17,45 +17,131 @@ describe("Discord notifications", () => {
   beforeEach(() => {
     fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
-  });
-  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-
-  const sent = () => JSON.parse((fetchMock.mock.calls[0] as any)[1].body).embeds[0];
-
-  it("does nothing without a webhook", async () => {
-    await sendDiscordNotification({} as any, "dns", "CN=A", true, "ok");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("skips events that aren't posted", async () => {
-    await sendDiscordNotification({ DISCORD_WEBHOOK_URL: "https://hook" } as any, "certificate_expired", "CN=A", false, "x");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("posts an embed with the CN, status and truncated details", async () => {
-    await sendDiscordNotification({ DISCORD_WEBHOOK_URL: "https://hook" } as any, "certificate_added", "O=X, CN=Root CA", true, "d".repeat(2000));
-    expect(fetchMock).toHaveBeenCalledWith("https://hook", expect.objectContaining({ method: "POST" }));
-    const e = sent();
-    expect(e.title).toBe("🆕 Certificate Created");
-    expect(e.fields[0].value).toBe("Root CA");
-    expect(e.fields[1].value).toBe("Success");
-    expect(e.fields[2].value).toHaveLength(1024);
-  });
-
-  it("marks failed checks and handles subjects without a CN", async () => {
-    await sendDiscordNotification({ DISCORD_WEBHOOK_URL: "https://hook" } as any, "whois", "", false, "no match");
-    const e = sent();
-    expect(e.title).toBe("⚠️ WHOIS Validation");
-    expect(e.fields[0].value).toBe("N/A");
-    expect(e.fields[1].value).toBe("Failed");
-  });
-
-  it("never throws if the webhook is down", async () => {
-    fetchMock.mockRejectedValue(new Error("down"));
     vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(sendDiscordNotification({ DISCORD_WEBHOOK_URL: "https://hook" } as any, "dns", "CN=A", true, "ok"))
-      .resolves.toBeUndefined();
-    expect(console.error).toHaveBeenCalled();
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  const HOOK = { DISCORD_WEBHOOK_URL: "https://hook" } as any;
+  const ev = (o: Partial<NotificationEvent> = {}): NotificationEvent =>
+    ({ caId: 1, checkType: "dns", target: "example.com", success: true, details: "Verified", treePosition: 7, ...o });
+  const body = (call = 0) => JSON.parse((fetchMock.mock.calls[call] as any)[1].body);
+  const embeds = (call = 0) => body(call).embeds;
+  const field = (e: any, name: string) => e.fields.find((f: any) => f.name === name)?.value;
+
+  it("does nothing without a webhook, or with nothing to post", async () => {
+    await sendDiscordNotifications({} as any, [ev()]);
+    await sendDiscordNotifications(HOOK, [ev({ checkType: "external_anchor" })]);
+    await sendDiscordNotifications(HOOK, []);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("posts every status change, including reinstatement, re-evaluation and expiry", async () => {
+    const types = ["certificate_added", "certificate_promoted", "certificate_revoked", "certificate_reinstated",
+                   "constraints_reevaluated", "certificate_expired"] as const;
+    await sendDiscordNotifications(HOOK, types.map(t => ev({ checkType: t, target: "O=X, CN=Root CA" })));
+    expect(embeds().map((e: any) => e.title)).toEqual([
+      "🆕 CA submitted (probationary)", "⬆️ CA promoted to active", "🚫 CA revoked", "♻️ CA reinstated",
+      "🔁 Constraints corrected: CA back on probation", "⌛ CA expired"
+    ]);
+    expect(field(embeds()[0], "Certificate")).toBe("Root CA");
+  });
+
+  it("labels checks by what was checked and links the CA and the evidence", async () => {
+    const hash = "ab".repeat(32);
+    await sendDiscordNotifications({ ...HOOK, PUBLIC_API_URL: "https://oa.test/api/" }, [
+      ev({ details: `Verified [evidence sha256:${hash}]` }),
+      ev({ checkType: "whois", target: "192.0.2.0/24", success: false, details: "no hash in remarks", caId: 2, treePosition: 8 })
+    ]);
+    const [dns, rdap] = embeds();
+    expect(dns.title).toBe("✅ DNS check passed");
+    expect(field(dns, "Domain")).toBe("example.com");
+    expect(field(dns, "Details")).toBe("Verified");
+    expect(field(dns, "Links")).toBe(`[CA 1](https://oa.test/api/certificate/1) · log position 7 · [evidence](https://oa.test/api/evidence/${hash})`);
+    expect(rdap.title).toBe("⚠️ RDAP check failed");
+    expect(field(rdap, "IP range")).toBe("192.0.2.0/24");
+    expect(field(rdap, "Result")).toBe("Failed");
+    expect(field(rdap, "Links")).toBe("[CA 2](https://oa.test/api/certificate/2) · log position 8");
+  });
+
+  it("escapes Markdown and allows no mentions", async () => {
+    await sendDiscordNotifications(HOOK, [ev({ checkType: "certificate_added", target: "CN=[Verify](https://evil.example) @everyone" })]);
+    expect(body().allowed_mentions).toEqual({ parse: [] });
+    const v = field(embeds()[0], "Certificate");
+    expect(v).toBe("\\[Verify\\]\\(https\\://evil.example\\) \\@everyone");
+    expect(escapeMarkdown("a*b_c")).toBe("a\\*b\\_c");
+  });
+
+  it("titles passed RDAP checks, and shows a subject without a CN as it is", async () => {
+    await sendDiscordNotifications(HOOK, [ev({ checkType: "whois", target: "192.0.2.0/24" }),
+                                          ev({ checkType: "certificate_added", target: "O=No CN" })]);
+    expect(embeds()[0].title).toBe("✅ RDAP check passed");
+    expect(field(embeds()[1], "Certificate")).toBe("O=No CN");
+  });
+
+  it("never sends an empty or oversized field", async () => {
+    await sendDiscordNotifications(HOOK, [ev({ details: "" }), ev({ details: "d".repeat(2000) })]);
+    expect(field(embeds()[0], "Details")).toBe("—");
+    expect(field(embeds()[1], "Details")).toHaveLength(1024);
+  });
+
+  it("can leave out routine successful checks", async () => {
+    await sendDiscordNotifications({ ...HOOK, DISCORD_NOTIFY: "changes" },
+      [ev(), ev({ success: false }), ev({ checkType: "certificate_revoked" })]);
+    expect(embeds().map((e: any) => e.title)).toEqual(["⚠️ DNS check failed", "🚫 CA revoked"]);
+  });
+
+  it("batches up to ten embeds per message", async () => {
+    await sendDiscordNotifications(HOOK, Array.from({ length: 23 }, (_, i) => ev({ treePosition: i })));
+    expect(fetchMock.mock.calls.map((_, i) => embeds(i).length)).toEqual([10, 10, 3]);
+  });
+
+  it("waits and retries once when rate limited", async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ retry_after: 0.5 }), { status: 429 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const p = sendDiscordNotifications(HOOK, [ev()]);
+    await vi.advanceTimersByTimeAsync(500);
+    await p;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("waits at most 5 seconds, a second by default, and gives up after one retry", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ retry_after: 60 }), { status: 429 }));
+    const p = sendDiscordNotifications(HOOK, [ev()]);
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(console.error).toHaveBeenCalledWith("Discord notification failed:", expect.objectContaining({ message: "Discord answered HTTP 429" }));
+
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce(new Response("not json", { status: 429 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const q = sendDiscordNotifications(HOOK, [ev()]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await q;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs other errors and never throws", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("bad", { status: 400 }));
+    await expect(sendDiscordNotifications(HOOK, [ev()])).resolves.toBeUndefined();
+    expect(console.error).toHaveBeenCalledWith("Discord notification failed:", expect.objectContaining({ message: "Discord answered HTTP 400" }));
+    fetchMock.mockRejectedValueOnce(new Error("down"));
+    await expect(sendDiscordNotifications(HOOK, [ev()])).resolves.toBeUndefined();
+  });
+
+  it("gives up on a webhook that doesn't answer in 5 seconds", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_u: string, init: RequestInit) => new Promise((_, reject) =>
+      init.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
+    const p = sendDiscordNotifications(HOOK, [ev()]);
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(console.error).toHaveBeenCalledWith("Discord notification failed:", expect.objectContaining({ message: "aborted" }));
   });
 });
 

@@ -29,6 +29,24 @@ Exit status: `0` every check passed, `1` a check failed, `2` the data could not 
 
 A first run takes about two minutes, mostly fetching one Rekor entry per checkpoint; later runs only fetch what is new.
 
+## Discord alerts
+
+`notify_discord.py` posts a run's result to a Discord webhook, read from the `DISCORD_WEBHOOK_URL` environment
+variable (never a command-line argument, so it stays out of logs):
+
+```bash
+python3 monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json; code=$?
+DISCORD_WEBHOOK_URL=... python3 monitor/notify_discord.py --report monitor-report.json --exit-code $code \
+  --memory monitor-notify.json --daily-summary
+```
+
+It posts every run with a failed check (listing the failures), a fetch error (exit `2`) once until it clears, new
+warnings (a persisting warning isn't repeated), recovery after a failure or fetch error, and with `--daily-summary` one
+summary a day, which doubles as a sign that the monitor is still running. `--memory` remembers what was posted.
+Report text is escaped and mentions are disabled. A delivery problem is printed as a warning and never changes the
+exit status; what wasn't delivered is tried again next run. The scheduled workflow in this repository posts when the
+`DISCORD_WEBHOOK_URL` repository secret is set.
+
 ## What a failure means
 
 | Section | Failure means |
@@ -80,7 +98,7 @@ python3 -m unittest discover -s monitor -v
 
 # with coverage, as CI runs it (every line and branch must be covered)
 pip install -r monitor/requirements-dev.txt
-python3 -m coverage run --branch --include=monitor/oa_monitor.py -m unittest discover -s monitor
+python3 -m coverage run --branch --include=monitor/oa_monitor.py,monitor/notify_discord.py -m unittest discover -s monitor
 python3 -m coverage report -m --fail-under=100
 ```
 

@@ -15,6 +15,17 @@
   but never counted toward the two agreeing resolvers. Only Cloudflare, Google and Quad9 can decide a check. The
   monitor enforces the same rule by the host each response names (`INDEPENDENT_DOH_HOSTS`).
 
+### Discord
+- The transparency monitor posts to Discord when the `DISCORD_WEBHOOK_URL` repository secret is set
+  (`monitor/notify_discord.py`): every failing run with its failed checks, fetch errors and new warnings once,
+  recovery, and a daily summary.
+- Worker notifications are one message per log append (up to 10 embeds) instead of one request per event, which hit
+  Discord's rate limit during cron runs. They cover every status change (reinstated, constraints re-evaluated and
+  expired were missing), name what was checked, and link the certificate and the stored evidence. Text from
+  certificates is escaped and mentions are disabled. A rate limit is retried once and a slow webhook times out after
+  5 seconds; a failure is logged and never affects logging.
+- `DISCORD_NOTIFY = "changes"` leaves out successful routine checks; `PUBLIC_API_URL` sets the link base.
+
 ### Fixes
 - Quad9 is queried at its standard DoH endpoint (`https://dns.quad9.net/dns-query`); requests to port 5053 timed out
   from Workers on every check, leaving only two resolvers answering.

@@ -132,7 +132,10 @@ wrangler secret put SIGNING_PUBLIC_KEY
 ```
 
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
-`CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change.
+`CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
+`DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each
+successful check), and `PUBLIC_API_URL` sets the base of the links in each message (default
+`https://openauthority.dev/api`). The transparency monitor posts its own alerts; see `monitor/README.md`.
 
 Create the database schema (new installs):
 
