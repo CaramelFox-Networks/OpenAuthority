@@ -21,7 +21,7 @@ import {
 import * as asn1js from "asn1js";
 import { ParsedCertificate, NameConstraints, BasicConstraints, KeyInfo, IpScope } from "./types";
 import { MAX_NAME_CONSTRAINTS } from "./config/constants";
-import { ipRangeFromConstraintBytes } from "./utils/ip";
+import { ipRangeFromConstraintBytes, parseCIDR, rangeCovers } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
 
 // OID for Name Constraints extension
@@ -481,4 +481,72 @@ export function certificateProfile(pem: string): CertificateProfile {
   } catch {
     return { emailConstraints: [], ipScope: "unconstrained", key: null };
   }
+}
+
+// ============================================================
+// RE-ENROLLMENT: NARROWING ONLY
+// ============================================================
+//
+// A CA may replace its certificate with one that grants it no more than the
+// old one (src/routes/reenroll.ts). Per name type (dNSName, iPAddress,
+// rfc822Name), RFC 5280 semantics:
+//   - permitted: if the old certificate permitted names of the type, the new
+//     one must too, and each must fall inside an old one. (Dropping them all
+//     would leave the type unconstrained: a broadening.) If the old one
+//     permitted none, the type was unconstrained, so anything is narrower.
+//   - excluded: every old exclusion must be kept (inside a new exclusion).
+// The monitor applies the same rules (monitor/oa_monitor.py).
+
+/** Every name `inner` permits is permitted by `outer` (dNSName constraints). */
+export function dnsConstraintCovers(outer: string, inner: string): boolean {
+  const o = dnsConstraintSet(outer), i = dnsConstraintSet(inner);
+  if (o.base === "") return true;
+  if (i.base === "") return false;
+  if (i.base === o.base) return o.includesBase || !i.includesBase;
+  return i.base.endsWith(`.${o.base}`);
+}
+
+/** Every mailbox `inner` permits is permitted by `outer` (rfc822Name constraints). */
+export function emailConstraintCovers(outer: string, inner: string): boolean {
+  const o = outer.toLowerCase(), i = inner.toLowerCase();
+  if (o === i) return true;
+  if (o.includes("@")) return false;                       // one mailbox covers only itself
+  const iHost = i.includes("@") ? i.slice(i.lastIndexOf("@") + 1) : i;
+  if (!o.startsWith(".")) return i.includes("@") && iHost === o;   // all mailboxes at exactly o
+  // ".domain": mailboxes at any subdomain of domain
+  const domain = o.slice(1);
+  const host = iHost.startsWith(".") ? iHost.slice(1) : iHost;
+  return iHost.startsWith(".") ? isSubdomainOrSelf(host, domain) : host.endsWith(`.${domain}`);
+}
+
+function ipConstraintCovers(outer: string, inner: string): boolean {
+  return rangeCovers(parseCIDR(outer), parseCIDR(inner));
+}
+
+/** Why `next` grants more than `prev`, or [] if it is the same or narrower. */
+export function constraintBroadenings(prev: NameConstraints, next: NameConstraints): string[] {
+  const out: string[] = [];
+  const kinds: Array<[string, keyof NameConstraints, keyof NameConstraints, (o: string, i: string) => boolean]> = [
+    ["DNS name", "permittedDNS", "excludedDNS", dnsConstraintCovers],
+    ["IP range", "permittedIP", "excludedIP", ipConstraintCovers],
+    ["email", "permittedEmail", "excludedEmail", emailConstraintCovers]
+  ];
+  for (const [kind, permitted, excluded, covers] of kinds) {
+    const prevP = prev[permitted], nextP = next[permitted];
+    if (prevP.length > 0) {
+      if (nextP.length === 0) out.push(`no ${kind} is permitted any more, which permits every ${kind}`);
+      for (const n of nextP) {
+        if (!prevP.some(p => covers(p, n))) out.push(`permitted ${kind} ${JSON.stringify(n)} was not permitted before`);
+      }
+    }
+    for (const p of prev[excluded]) {
+      if (!next[excluded].some(n => covers(n, p))) out.push(`excluded ${kind} ${JSON.stringify(p)} is no longer excluded`);
+    }
+  }
+  return out;
+}
+
+/** The DER of a certificate's SubjectPublicKeyInfo, hex: the key a re-enrollment must keep. */
+export function publicKeyHex(pem: string): string {
+  return bufferToHex(new x509.X509Certificate(pem).publicKey.rawData);
 }

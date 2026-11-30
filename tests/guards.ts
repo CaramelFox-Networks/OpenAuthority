@@ -117,7 +117,7 @@ describe("utils", () => {
   });
 
   it("the rate limiter refuses if the counter can't be read", async () => {
-    const env = { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => ({}) }) }), batch: async () => [] } } as any;
+    const env = { DB: { prepare: () => ({ bind: () => ({ first: async () => null, run: async () => ({}) }), all: async () => ({ results: [] }) }), batch: async () => [] } } as any;
     expect(await checkRateLimit(env, "x")).toEqual({ allowed: false, remaining: 0 });
   });
 });

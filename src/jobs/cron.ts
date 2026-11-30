@@ -13,10 +13,16 @@ import { runValidator } from "./validator";
 import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
 import { pruneRateLimits } from "../utils/rate-limit";
+import { ensureSchema } from "../db/schema";
 import { recordStep, checkCheckpointFreshness } from "./cron-status";
 
 export async function runCron(env: Env): Promise<void> {
   console.log("Executing cron tasks...");
+  try {
+    await ensureSchema(env);   // tables and columns the steps below read
+  } catch (e) {
+    console.error("Could not update the schema:", e);
+  }
 
   /**
    * Run one step. A failure is logged and does not stop the remaining steps;

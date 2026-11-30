@@ -19,7 +19,7 @@ import { canonicalizeJSON } from "../utils/json";
 import { errorMessage } from "../utils/errors";
 import { pemToDer } from "../certificates/parsing";
 import {
-  DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility
+  DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility, REENROLLED_FROM
 } from "./log-eligibility";
 import { ensureSchema } from "../db/schema";
 import { getEvidence } from "../services/evidence";
@@ -203,13 +203,35 @@ export function releaseCheckpoint(cp: TransparencyCheckpoint): ReleaseCheckpoint
 
 /** Log entries for one CA that are covered by a checkpoint of `treeSize`. */
 export async function checkpointedEntries(env: Env, caId: number, treeSize: number): Promise<LogEntryRow[]> {
-  const rows = await env.DB.prepare(`
+  const own = async (id: number) => (await env.DB.prepare(`
     SELECT id, ca_id, check_type, target, success, details, checked_at, nonce, leaf_hash, tree_position
     FROM verification_log
     WHERE ca_id = ? AND tree_position < ?
     ORDER BY tree_position ASC
-  `).bind(caId, treeSize).all<LogEntryRow>();
-  return rows.results;
+  `).bind(id, treeSize).all<LogEntryRow>()).results;
+
+  // A re-enrolled CA's history starts with its predecessors' (see REENROLLED_FROM)
+  const entries = await own(caId);
+  const seen = new Set([caId]);
+  for (let current = entries; ;) {
+    const from = current.find(e => e.check_type === 'certificate_reenrolled');
+    const prev = from ? Number(REENROLLED_FROM.exec(from.details)?.[1]) : NaN;
+    if (!Number.isInteger(prev) || seen.has(prev)) break;
+    seen.add(prev);
+    current = await own(prev);
+    entries.push(...current);
+  }
+  return entries.sort((a, b) => a.tree_position - b.tree_position);
+}
+
+/** The CA ids whose entries make up a release certificate's history: its own and its predecessors'. */
+function historyCaIds(caId: number, entries: LogEntryRow[]): Set<number> {
+  const ids = new Set([caId]);
+  for (const e of entries) {
+    const m = e.check_type === 'certificate_reenrolled' ? REENROLLED_FROM.exec(e.details) : null;
+    if (m && ids.has(e.ca_id)) ids.add(Number(m[1]));
+  }
+  return ids;
 }
 
 /**
@@ -221,6 +243,7 @@ export async function buildRelease(
   cp: TransparencyCheckpoint,
   rules: EligibilityRules = DEFAULT_RULES
 ): Promise<Release> {
+  await ensureSchema(env);   // superseded_by
   const store = createMerkleStore(env);
   if (await store.rootAt(cp.tree_size) !== cp.root_hash) {
     throw new Error(`Stored tree does not reproduce checkpoint ${cp.id}'s root; refusing to build a release`);
@@ -232,7 +255,7 @@ export async function buildRelease(
   const candidates = await env.DB.prepare(`
     SELECT id, fingerprint_sha256, fingerprint_sha512, subject, pem_data, not_after
     FROM certificate_authorities
-    WHERE status = 'active'
+    WHERE status = 'active' AND superseded_by IS NULL
     ORDER BY fingerprint_sha256 ASC
     LIMIT ?
   `).bind(MAX_EXPORT_CERTIFICATES).all<{
@@ -574,8 +597,9 @@ export async function verifyRelease(
         errors.push(`${label}: trust_purposes are not what the certificate's constraints allow`);
       }
     }
+    const historyIds = historyCaIds(c.ca_id, [...doc.entries].reverse());
     for (const e of doc.entries) {
-      if (e.ca_id !== c.ca_id) errors.push(`${label}: evidence entry ${e.tree_position} is for another CA`);
+      if (!historyIds.has(e.ca_id)) errors.push(`${label}: evidence entry ${e.tree_position} is for another CA`);
       if (await computeLeafHash(canonicalEntry(e)) !== e.leaf_hash) {
         errors.push(`${label}: entry ${e.tree_position} does not match its leaf hash`);
       }

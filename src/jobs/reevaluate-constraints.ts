@@ -105,7 +105,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
     SELECT id, subject, status, pem_data, fingerprint_sha512,
            name_constraints_dns, name_constraints_ip
     FROM certificate_authorities
-    WHERE status IN ('active', 'probationary')
+    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL
     ORDER BY id ASC
   `).all<{
     id: number;

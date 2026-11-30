@@ -165,6 +165,26 @@ To verify a release before using it:
 
 Progress is public at `/api/certificate/<id>` and `/api/certificate/<id>/audit`.
 
+### Re-enrolling a CA
+
+A CA can replace its certificate with a reissued one and keep its standing: status, probation progress and check
+history. For example, a CA that left IP addresses unconstrained (`ip_scope: "unconstrained"`, left out of strict
+exports) can reissue its root excluding them. The new certificate must:
+
+- use the **same key** as the one it replaces;
+- grant **no more** than it: every permitted DNS name, IP range and email must be within the old ones, and every
+  old exclusion kept (adding exclusions or narrowing names is fine; anything new needs a fresh enrollment);
+- pass the same checks as an enrollment, so publish the TXT record for the **new** fingerprint first (keep the old
+  one until the re-enrollment is done).
+
+```bash
+curl -F certificate=@reissued-ca.pem -F ca_id=<id> https://openauthority.dev/api/reenroll
+```
+
+The old certificate becomes `superseded` and leaves the next release; the new one takes its place. Both are in the
+log (`certificate_superseded`, `certificate_reenrolled`), and the monitor checks the key and the narrowing from the
+two certificates itself.
+
 ---
 
 ## Public API
@@ -186,6 +206,7 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
 | `POST /upload` | Submits a CA (multipart field `certificate`) |
+| `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
 
 Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject, fingerprints, status and dates:
 
@@ -196,6 +217,7 @@ Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject,
 | `key` | `{ type, bits?, curve?, signature_algorithm }`, e.g. `{ "type": "RSA", "bits": 4096, "signature_algorithm": "sha512WithRSAEncryption" }` or `{ "type": "EC", "curve": "P-256", "signature_algorithm": "ecdsa-with-SHA256" }`. `null` if the stored certificate doesn't parse. |
 | `last_success_at` | The latest successful DNS or RDAP check, or `null` if there has been none. A CA drops out of releases 48 hours after it. (`verified_at` is set only at enrollment; `last_check_at` includes failed checks.) |
 | `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
+| `superseded_by`, `reenrolled_from` | (details only) the re-enrollment that replaced this CA, or that it replaced; a replaced CA's `status` is `superseded` |
 
 `ip_scope`, `key` and `name_constraints_email` are read from the stored certificate itself.
 

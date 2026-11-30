@@ -84,6 +84,8 @@ export interface CertificateAuthority {
   created_at: string;
   consecutive_failures?: number;
   successful_verification_count?: number;
+  /** Set when a re-enrollment replaced this certificate (see src/routes/reenroll.ts) */
+  superseded_by?: number | null;
 }
 
 export interface VerificationResult {
@@ -162,6 +164,8 @@ export type AuditEventType =
   | 'certificate_expired'
   | 'constraints_reevaluated'
   | 'certificate_reinstated'
+  | 'certificate_superseded'
+  | 'certificate_reenrolled'
   | 'external_anchor'; 
 
 /** The CA's public key and signature algorithm, for display. */
@@ -192,6 +196,10 @@ export interface CertificateDetails extends CertificateAuthority {
   key: KeyInfo | null;
   /** The latest successful DNS or RDAP check, or null if there has been none */
   last_success_at: string | null;
+  /** The CA that re-enrolled with a narrower certificate, replacing this one */
+  superseded_by: number | null;
+  /** The CA this one replaced by re-enrolling */
+  reenrolled_from: number | null;
   audit_log: AuditLogEntry[];
   first_seen: string;
   last_verified: string | null;

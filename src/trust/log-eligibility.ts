@@ -59,12 +59,20 @@ export const DEFAULT_RULES: EligibilityRules = {
   verificationStalenessHours: VERIFICATION_STALENESS_HOURS
 };
 
-export type LogStatus = 'none' | 'probationary' | 'active' | 'revoked' | 'expired';
+export type LogStatus = 'none' | 'probationary' | 'active' | 'revoked' | 'expired' | 'superseded';
 
 export const STATUS_EVENTS = [
   'certificate_added', 'certificate_promoted', 'constraints_reevaluated',
-  'certificate_revoked', 'certificate_expired', 'certificate_reinstated'
+  'certificate_revoked', 'certificate_expired', 'certificate_reinstated',
+  'certificate_superseded', 'certificate_reenrolled'
 ] as const;
+
+/**
+ * A re-enrollment entry names the CA it replaces:
+ *   "Re-enrolled from CA 12 (fingerprint sha256 <hex>). Subject: ..., Fingerprint: <hex>"
+ * A CA's history is its predecessors' entries followed by its own.
+ */
+export const REENROLLED_FROM = /^Re-enrolled from CA (\d+) \(fingerprint sha256 ([0-9a-f]{64})\)/;
 
 export interface EligibilityResult {
   eligible: boolean;
@@ -102,11 +110,20 @@ export function addedEntryNamesFingerprint(e: LogEntryRow, fingerprintSha256: st
   return d.includes(`fingerprint: ${fp}`) || d.includes(`fingerprint: ${fp.substring(0, 16)}...`);
 }
 
-/** Replay status events in log order. */
+/**
+ * Replay status events in log order. Over a re-enrolled CA's whole history,
+ * the predecessor's "superseded" is followed by the successor's "reenrolled",
+ * which carries the status on.
+ */
 export function replayStatus(entries: LogEntryRow[]): LogStatus {
   let status: LogStatus = 'none';
+  let beforeSuperseded: LogStatus = 'none';
   for (const e of entries) {
     switch (e.check_type) {
+      case 'certificate_superseded':
+        if (status === 'active' || status === 'probationary') { beforeSuperseded = status; status = 'superseded'; }
+        break;
+      case 'certificate_reenrolled': if (status === 'superseded') status = beforeSuperseded; break;
       case 'certificate_added': status = 'probationary'; break;
       case 'certificate_promoted': if (status !== 'revoked' && status !== 'expired') status = 'active'; break;
       case 'constraints_reevaluated': if (status !== 'revoked' && status !== 'expired') status = 'probationary'; break;
@@ -149,11 +166,12 @@ export async function evaluateEligibility(
     }
   }
 
-  // 2. The log says this certificate was added
+  // 2. The log says this certificate was added, or re-enrolled into
   const added = sorted.find(e => e.check_type === 'certificate_added');
   if (!added) return result(false, 'none', 'No certificate_added entry in the log');
-  if (!addedEntryNamesFingerprint(added, cert.fingerprint_sha256)) {
-    return result(false, 'none', 'certificate_added entry does not name this certificate');
+  const identity = [...sorted].reverse().find(e => e.check_type === 'certificate_added' || e.check_type === 'certificate_reenrolled')!;
+  if (!addedEntryNamesFingerprint(identity, cert.fingerprint_sha256)) {
+    return result(false, 'none', `${identity.check_type} entry does not name this certificate`);
   }
 
   // 3. Status

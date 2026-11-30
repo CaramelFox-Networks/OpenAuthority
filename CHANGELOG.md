@@ -35,6 +35,15 @@
 - RDAP checks ask the registry IANA's bootstrap registry (RFC 9224) names for the range, instead of five RIRs in turn.
 - Compatibility date 2026-11-24.
 
+### Re-enrollment
+- **`POST /api/reenroll`**: a CA replaces its certificate with a reissued one that uses the same key and only narrows
+  its name constraints (for example, excluding IP addresses to qualify for strict exports), after the same checks as
+  an enrollment. It keeps its status, probation progress and check history; the old certificate is `superseded` and
+  leaves the next release. Logged as `certificate_superseded` and `certificate_reenrolled` in one append.
+- Eligibility, release evidence and the monitor follow a CA's history across re-enrollments. The monitor checks each
+  re-enrollment's key and narrowing from both certificates.
+- New column `certificate_authorities.superseded_by`, added by the Worker itself (no migration).
+
 ### Exports: trust purposes and strictness
 - **CAs are trusted for TLS only**, plus S/MIME for a CA with permitted email constraints (which must fall under
   a verified domain); never code signing. Release format 4 records each CA's `trust_purposes` and `ip_scope`;

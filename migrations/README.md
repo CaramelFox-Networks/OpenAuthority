@@ -14,6 +14,10 @@ here instead, and a test keeps the files comment-free.
 | `0005_cron_status.sql` | One row per cron step (`src/jobs/cron.ts`): when it last ran and last succeeded, the last error, and how many runs in a row failed. Shown without the error text at `/api/health`; a step that starts failing or recovers is posted to Discord. |
 | `0006_log_ca_success_index.sql` | An index for each CA's latest successful check (`last_success_at` in the certificate API), so listing CAs doesn't scan the log. |
 
+`certificate_authorities.superseded_by` (re-enrollment) has no migration: SQLite can't add a column only if it is
+missing, so the Worker adds it itself (`RUNTIME_COLUMNS` in `src/db/schema.ts`), and `schema.sql` has it for new
+installs.
+
 The Worker also creates the tables and index from 0002 to 0006 itself if they are missing (`src/db/schema.ts`), so a deploy
 does not depend on these having been applied first. 0001 is not created at runtime, because it needs a human if the
 log already has duplicates.
