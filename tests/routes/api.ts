@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
-import { insertCA, eligibleHistory, signingKeys } from "../helpers/log";
+import { insertCA, eligibleHistory, signingKeys, appendAt, HOUR } from "../helpers/log";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { storeEvidence, dnsEvidence } from "../../src/services/evidence";
 import { handleGetCertificateDetails } from "../../src/routes/certificates";
@@ -148,6 +148,76 @@ describe("certificate routes", () => {
     expect(listed.pem_data).toBeUndefined();               // the list still doesn't carry certificates
     db.raw.prepare("UPDATE certificate_authorities SET pem_data = 'not a certificate' WHERE id = ?").run(caId);
     expect((await json(`/api/certificate/${caId}`)).body.name_constraints_email).toEqual([]);
+  });
+
+  describe("at-a-glance fields", () => {
+    const detail = async (id = caId) => (await json(`/api/certificate/${id}`)).body;
+    const listed = async (id = caId) => (await json("/api/certificates")).body.certificates.find((c: any) => c.id === id);
+    const setPem = (pem: string, id = caId) =>
+      db.raw.prepare("UPDATE certificate_authorities SET pem_data = ? WHERE id = ?").run(pem, id);
+    const PERMITTED_V4 = { ip: [192, 0, 2, 0, 255, 255, 255, 0] };
+
+    it("ip_scope: permitted ranges, everything excluded, or left open", async () => {
+      // The test CA excludes 0.0.0.0/0 and ::/0
+      expect((await detail()).ip_scope).toBe("excluded");
+      expect((await listed()).ip_scope).toBe("excluded");
+      const cases: Array<[any[], any[], string]> = [
+        [[{ dns: "a.example" }, PERMITTED_V4], [V6_ALL], "permitted"],
+        [[{ dns: "a.example" }], [V4_ALL], "unconstrained"],            // only IPv4 excluded
+        [[{ dns: "a.example" }], [V6_ALL], "unconstrained"],            // only IPv6 excluded
+        [[{ dns: "a.example" }], [], "unconstrained"],                  // no IP constraints at all
+      ];
+      for (const [permitted, excluded, scope] of cases) {
+        setPem(await makeCA(permitted, excluded, { serialNumber: "04" }));
+        expect([(await detail()).ip_scope, (await listed()).ip_scope]).toEqual([scope, scope]);
+      }
+    });
+
+    it("key: type, size or curve, and signature algorithm", async () => {
+      const ec = { type: "EC", curve: "P-256", signature_algorithm: "ecdsa-with-SHA256" };
+      expect((await detail()).key).toEqual(ec);
+      expect((await listed()).key).toEqual(ec);
+      setPem(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL], { serialNumber: "05", rsaBits: 2048 }));
+      const rsa = { type: "RSA", bits: 2048, signature_algorithm: "sha512WithRSAEncryption" };
+      expect((await detail()).key).toEqual(rsa);
+      expect((await listed()).key).toEqual(rsa);
+    });
+
+    it("safe defaults when the stored certificate doesn't parse", async () => {
+      setPem("not a certificate");
+      for (const c of [await detail(), await listed()]) {
+        expect(c).toMatchObject({ ip_scope: "unconstrained", key: null, name_constraints_email: [] });
+      }
+    });
+
+    it("last_success_at: the latest successful DNS or RDAP check, ignoring newer failures", async () => {
+      const latestOk = (db.raw.prepare(`SELECT MAX(checked_at) AS t FROM verification_log
+        WHERE ca_id = ? AND success = 1 AND check_type IN ('dns', 'whois')`).get(caId) as any).t;
+      expect(latestOk).toBeTruthy();
+      expect((await detail()).last_success_at).toBe(latestOk);
+      await appendAt(env, { caId, checkType: "dns", target: "example.com", success: false, checkedAt: new Date(), details: "TXT record not found" });
+      expect((await detail()).last_success_at).toBe(latestOk);
+      expect((await listed()).last_success_at).toBe(latestOk);
+      // An RDAP success counts too, and a status event doesn't
+      const whois = new Date(Date.now() + HOUR);
+      await appendAt(env, { caId, checkType: "whois", target: "192.0.2.0/24", checkedAt: whois, details: "Verified" });
+      await appendAt(env, { caId, checkType: "certificate_promoted", target: "x", checkedAt: new Date(Date.now() + 2 * HOUR), details: "promoted" });
+      expect((await listed()).last_success_at).toBe(whois.toISOString());
+
+      // A CA that has never passed a check
+      const fresh = await insertCA(db, { dns: "fresh.example", serial: "06", status: "probationary" });
+      expect((await detail(fresh.id)).last_success_at).toBeNull();
+      expect((await listed(fresh.id)).last_success_at).toBeNull();
+    });
+
+    it("the list carries consecutive_failures, and still no certificates", async () => {
+      db.raw.prepare("UPDATE certificate_authorities SET consecutive_failures = 2 WHERE id = ?").run(caId);
+      const c = await listed();
+      expect(c.consecutive_failures).toBe(2);
+      expect(c.pem_data).toBeUndefined();
+      // existing fields are unchanged
+      expect(c).toMatchObject({ name_constraints_dns: ["example.com"], name_constraints_ip: [], status: "active" });
+    });
   });
 
   it("handles unknown and invalid ids", async () => {

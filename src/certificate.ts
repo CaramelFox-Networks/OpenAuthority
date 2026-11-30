@@ -15,10 +15,11 @@ import * as x509 from "@peculiar/x509";
 import { AsnParser } from "@peculiar/asn1-schema";
 import { 
   BasicConstraints as Asn1BasicConstraints,
-  NameConstraints as Asn1NameConstraints
+  NameConstraints as Asn1NameConstraints,
+  Certificate as Asn1Certificate
 } from "@peculiar/asn1-x509";
 import * as asn1js from "asn1js";
-import { ParsedCertificate, NameConstraints, BasicConstraints } from "./types";
+import { ParsedCertificate, NameConstraints, BasicConstraints, KeyInfo, IpScope } from "./types";
 import { MAX_NAME_CONSTRAINTS } from "./config/constants";
 import { ipRangeFromConstraintBytes } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
@@ -404,4 +405,80 @@ export async function parseCertificate(certData: string | Uint8Array<ArrayBuffer
     basicConstraints,
     isCA: true
   };
+}
+
+// ============================================================
+// CERTIFICATE PROFILE (for the certificate API)
+// ============================================================
+
+export interface CertificateProfile {
+  emailConstraints: string[];
+  ipScope: IpScope;
+  key: KeyInfo | null;
+}
+
+const KEY_TYPES: Record<string, string> = {
+  "1.2.840.113549.1.1.1": "RSA", "1.2.840.113549.1.1.10": "RSA-PSS", "1.2.840.10045.2.1": "EC",
+  "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448"
+};
+const CURVES: Record<string, string> = { "1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384", "1.3.132.0.35": "P-521" };
+const SIGNATURE_ALGORITHMS: Record<string, string> = {
+  "1.2.840.113549.1.1.4": "md5WithRSAEncryption", "1.2.840.113549.1.1.5": "sha1WithRSAEncryption",
+  "1.2.840.113549.1.1.11": "sha256WithRSAEncryption", "1.2.840.113549.1.1.12": "sha384WithRSAEncryption",
+  "1.2.840.113549.1.1.13": "sha512WithRSAEncryption", "1.2.840.113549.1.1.10": "rsassaPss",
+  "1.2.840.10045.4.1": "ecdsa-with-SHA1", "1.2.840.10045.4.3.2": "ecdsa-with-SHA256",
+  "1.2.840.10045.4.3.3": "ecdsa-with-SHA384", "1.2.840.10045.4.3.4": "ecdsa-with-SHA512",
+  "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448"
+};
+
+/** Size in bits of a big-endian unsigned integer (leading zero bytes ignored). */
+function bitLength(bytes: Uint8Array): number {
+  let i = 0;
+  while (i < bytes.length - 1 && bytes[i] === 0) i++;
+  return (bytes.length - i - 1) * 8 + (32 - Math.clz32(bytes[i]));
+}
+
+export function keyInfo(cert: Asn1Certificate): KeyInfo {
+  const spki = cert.tbsCertificate.subjectPublicKeyInfo;
+  const oid = spki.algorithm.algorithm;
+  const info: KeyInfo = {
+    type: KEY_TYPES[oid] ?? oid,
+    signature_algorithm: SIGNATURE_ALGORITHMS[cert.signatureAlgorithm.algorithm] ?? cert.signatureAlgorithm.algorithm
+  };
+  if (info.type === "RSA" || info.type === "RSA-PSS") {
+    // RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }
+    const seq = asn1js.fromBER(spki.subjectPublicKey).result as asn1js.Sequence;
+    info.bits = bitLength((seq.valueBlock.value[0] as asn1js.Integer).valueBlock.valueHexView);
+  } else if (info.type === "EC") {
+    const curve = asn1js.fromBER(spki.algorithm.parameters!).result as asn1js.ObjectIdentifier;
+    const curveOid = curve.valueBlock.toString();
+    info.curve = CURVES[curveOid] ?? curveOid;
+  }
+  return info;
+}
+
+function ipScope(nc: NameConstraints): IpScope {
+  if (nc.permittedIP.length > 0) return "permitted";
+  const all = (prefix: string) => nc.excludedIP.includes(prefix);
+  return all("0.0.0.0/0") && all("::/0") ? "excluded" : "unconstrained";
+}
+
+/**
+ * What the certificate API shows about a stored certificate, from one parse.
+ * A certificate that no longer parses gets safe defaults (no email
+ * constraints, IP scope "unconstrained", key null); the constraint
+ * re-evaluation reports such CAs.
+ */
+export function certificateProfile(pem: string): CertificateProfile {
+  try {
+    const cert = new x509.X509Certificate(pem);
+    const nc = parseNameConstraints(cert);
+    return {
+      emailConstraints: nc.permittedEmail,
+      ipScope: ipScope(nc),
+      key: keyInfo(AsnParser.parse(cert.rawData, Asn1Certificate))
+    };
+  } catch {
+    return { emailConstraints: [], ipScope: "unconstrained", key: null };
+  }
 }
