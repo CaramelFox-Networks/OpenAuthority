@@ -17,6 +17,10 @@ export interface Env {
   DISCORD_WEBHOOK_URL?: string;
   /** "changes": post only failed checks and status changes (default: everything) */
   DISCORD_NOTIFY?: string;
+  /** PKCS#8 key (PEM or base64) for signing the mobileconfig export; needs MOBILECONFIG_SIGNING_CERT */
+  MOBILECONFIG_SIGNING_KEY?: string;
+  /** PEM: the profile signing certificate first, then any intermediates */
+  MOBILECONFIG_SIGNING_CERT?: string;
   /** Base URL for links in notifications (default https://openauthority.dev/api) */
   PUBLIC_API_URL?: string;
   SIGNING_PRIVATE_KEY?: string;

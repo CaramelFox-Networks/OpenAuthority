@@ -98,7 +98,8 @@ curl "https://openauthority.dev/api/export?format=json"                        #
 ```
 
 Other formats: `zip` (each certificate, the signed manifest, the evidence and a README on verifying them),
-`mobileconfig` (Apple devices), and `bundle` (the same as `pem`). Every response carries `X-Release-Id`, `X-Checkpoint-Id` and `X-Tree-Root` headers.
+`mobileconfig` (Apple devices; signed when the operator configures a signing certificate), and `bundle` (the same as
+`pem`). Every response carries `X-Release-Id`, `X-Checkpoint-Id` and `X-Tree-Root` headers.
 
 To verify a release before using it:
 
@@ -224,7 +225,10 @@ Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKO
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
 `DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each
 successful check), and `PUBLIC_API_URL` sets the base of the links in each message (default
-`https://openauthority.dev/api`). A cron step that starts failing, or recovers, is also posted, and so are log
+`https://openauthority.dev/api`). To sign the Apple profile, set `MOBILECONFIG_SIGNING_KEY` (PKCS#8, PEM or base64)
+and `MOBILECONFIG_SIGNING_CERT` (PEM: the signing certificate, then any intermediates) as secrets; RSA and ECDSA
+P-256/P-384 keys are supported, and devices show the profile as verified when the chain leads to a root they trust. A
+cron step that starts failing, or recovers, is also posted, and so are log
 entries left without a checkpoint for over 2 hours. The transparency monitor posts its own alerts; see
 `monitor/README.md`.
 

@@ -13,6 +13,10 @@
 import { generateUUID } from "../utils";
 import { pemToDer, extractCN } from "./parsing";
 
+function escapeXml(text: string): string {
+  return text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!);
+}
+
 export function generateMobileConfig(certificates: Array<{ pem_data: string; subject: string; fingerprint_sha256: string }>): string {
   const profileUUID = generateUUID();
 
@@ -21,7 +25,8 @@ export function generateMobileConfig(certificates: Array<{ pem_data: string; sub
     const base64Data = btoa(String.fromCharCode(...derData));
     const formattedBase64 = base64Data.replace(/(.{52})(?=.)/g, '$1\n');
     const certUUID = generateUUID();
-    const certName = extractCN(cert.subject);
+    // From the certificate: escaped, so a crafted subject can't change the profile's XML.
+    const certName = escapeXml(extractCN(cert.subject));
 
     return `
 		<dict>
