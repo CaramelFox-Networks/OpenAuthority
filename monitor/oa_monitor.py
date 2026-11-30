@@ -465,14 +465,17 @@ class OpenAuthorityAPI:
             page += 1
         evidence = {}
         ids = set(inclusion)
-        for l in logs:
-            if l["id"] in ids and l["check_type"] in ("dns", "whois"):
-                m = EVIDENCE_REF.search(l.get("details") or "")
-                if m and m.group(1) not in evidence:
-                    try:
-                        evidence[m.group(1)] = self.http.get(f"{self.base}/evidence/{m.group(1)}")
-                    except FetchError:
-                        evidence[m.group(1)] = None
+        wanted = [l for l in logs if l["id"] in ids and l["check_type"] in ("dns", "whois")]
+        # ...and the DNS checks behind each release CA's DNSSEC status
+        for doc in (release or {}).get("release", {}).get("evidence", []):
+            wanted += [e for e in doc.get("entries", []) if e.get("check_type") == "dns"]
+        for l in wanted:
+            m = EVIDENCE_REF.search(l.get("details") or "")
+            if m and m.group(1) not in evidence:
+                try:
+                    evidence[m.group(1)] = self.http.get(f"{self.base}/evidence/{m.group(1)}")
+                except FetchError:
+                    evidence[m.group(1)] = None
         return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence)
 
 
@@ -1570,6 +1573,50 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
     R.add(S, f"Release is fresh (checkpoint within {m['rules']['verificationStalenessHours']}h)",
           age <= timedelta(hours=m["rules"]["verificationStalenessHours"]),
           f"checkpoint is {age.total_seconds() / 3600:.1f}h old")
+    check_release_dnssec(snap, m, docs, R)
+
+
+def release_dnssec_claim_problem(c: dict, doc: Optional[dict], evidence: dict) -> Optional[str]:
+    """Why a release CA's DNSSEC summary isn't backed by its evidence, or None if it is."""
+    claim = c["dnssec"]
+    latest: dict[str, dict] = {}
+    for e in sorted((doc or {}).get("entries", []), key=lambda e: e["tree_position"]):
+        if e["check_type"] == "dns" and e["success"]:
+            latest[e["target"]] = e
+    domains = claim.get("domains", [])
+    if sorted(d["domain"] for d in domains) != sorted(latest):
+        return "does not list exactly the domains checked"
+    proven = sum(d["status"] == "proven" for d in domains)
+    overall = "proven" if domains and proven == len(domains) else "partial" if proven else "none"
+    if claim.get("status") != overall:
+        return f"says {claim.get('status')} where its domains make it {overall}"
+    for d in domains:
+        if d["status"] != "proven":
+            continue
+        ref = EVIDENCE_REF.search(latest[d["domain"]].get("details") or "")
+        raw = evidence.get(ref.group(1)) if ref else None
+        if raw is None or hashlib.sha256(raw).hexdigest() != ref.group(1):
+            return f"{d['domain']}: claimed proven, but its evidence is not retrievable"
+        status, detail = validate_dns_evidence(json.loads(raw))
+        if status != "proven":
+            return f"{d['domain']}: claimed proven, but its evidence is {status} {detail}".rstrip()
+    return None
+
+
+def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None:
+    """Release format 3: each CA's DNSSEC status must be what its evidence shows (validated here)."""
+    S = "Trust store release"
+    with_claims = [c for c in m["certificates"] if "dnssec" in c]
+    if not with_claims:
+        return
+    problems = []
+    for c in with_claims:
+        why = release_dnssec_claim_problem(c, docs.get(c["fingerprint_sha256"]), snap.evidence)
+        if why:
+            problems.append(f"CA {c['ca_id']}: {why}")
+    R.add(S, "Every CA's DNSSEC status is backed by its evidence", not problems, "; ".join(problems[:5]))
+    counts = {k: sum(c["dnssec"]["status"] == k for c in with_claims) for k in ("proven", "partial", "none")}
+    R.facts["release_dnssec"] = ", ".join(f"{v} {k}" for k, v in counts.items())
 
 
 def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:

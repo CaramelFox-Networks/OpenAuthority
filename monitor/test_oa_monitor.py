@@ -279,6 +279,12 @@ class Deployment:
             self.rehash(e)
             self.entries.append(e)
 
+    def dnssec_status(self, entry):
+        """What the Worker records: the evidence's dnssec.status, or "not recorded"."""
+        m = M.EVIDENCE_REF.search(entry.get("details") or "")
+        doc = json.loads(self.evidence[m.group(1)]) if m and m.group(1) in self.evidence else {}
+        return (doc.get("dnssec") or {}).get("status", "not recorded")
+
     def release_json(self):
         c = self.checkpoints[-1]
         t, size = self.tree(), c["tree_size"]
@@ -288,7 +294,8 @@ class Deployment:
             mine = [e for e in self.entries[:size] if e["ca_id"] == ca["id"]]
             status = [e for e in mine if e["check_type"] in M.STATUS_EVENTS]
             ok = [e for e in mine if e["check_type"] == "dns" and e["success"]]
-            chosen = sorted(status + ok[-1:], key=lambda e: e["tree_position"])
+            latest = {e["target"]: e for e in ok}          # the latest successful check of each domain
+            chosen = sorted(status + list(latest.values()), key=lambda e: e["tree_position"])
             entries = []
             for e in chosen:
                 d = dict(e)
@@ -297,12 +304,16 @@ class Deployment:
                 entries.append(d)
             doc = {"fingerprint_sha256": ca["fingerprint_sha256"], "pem": ca["pem"], "entries": entries}
             docs.append(doc)
+            domains = [{"domain": d, "status": self.dnssec_status(e)} for d, e in sorted(latest.items())]
+            proven = sum(d["status"] == "proven" for d in domains)
             certs.append({"ca_id": ca["id"], "fingerprint_sha256": ca["fingerprint_sha256"],
                           "fingerprint_sha512": ca["fingerprint_sha512"], "subject": ca["subject"],
-                          "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(M.jcs(doc).encode()).hexdigest()})
+                          "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(M.jcs(doc).encode()).hexdigest(),
+                          "dnssec": {"status": "proven" if domains and proven == len(domains) else
+                                     "partial" if proven else "none", "domains": domains}})
         bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n{d['pem']}"
                                for x, d in zip(certs, docs))
-        manifest = {"type": "openauthority-trust-store-release", "release_format": 2, "version": "1.0.0",
+        manifest = {"type": "openauthority-trust-store-release", "release_format": 3, "version": "1.0.0",
                     "generatedAt": c["timestamp"],
                     "checkpoint": {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",
                                                      "previous_checkpoint_hash", "checkpoint_hash", "signature")},

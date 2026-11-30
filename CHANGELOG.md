@@ -15,6 +15,12 @@
   dnspython with the outcomes the monitor's own validator gives (`tests/dnssec/vectors.json`), and against the live
   zones.
 
+- **Releases show each CA's DNSSEC status** (release format 3): per domain, what its latest successful check's
+  evidence records, and overall `proven`, `partial` or `none`. The release evidence now holds the latest successful
+  check of each domain, and the monitor validates every domain claimed proven itself. Optional
+  `REQUIRE_DNSSEC_FOR_NEW_CAS = "true"` refuses new CAs unless every domain is DNSSEC-proven; upload responses show
+  each domain's DNSSEC status.
+
 ### Reliability
 - Anchoring is retried: a checkpoint from the last 7 days missing its Rekor entry or RFC 3161 token (the service was
   down) is anchored on a later cron run. The monitor treats a missing anchor as a warning for its first 24 hours, and

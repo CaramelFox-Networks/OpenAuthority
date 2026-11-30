@@ -49,14 +49,15 @@ run, 30 minutes).
   "id": 12,
   "manifest": {                       // signed; see below
     "type": "openauthority-trust-store-release",
-    "release_format": 2,
+    "release_format": 3,
     "version": "1.0.0",
     "generatedAt": "<checkpoint timestamp>",
     "checkpoint": { "id", "tree_size", "root_hash", "timestamp", "previous_checkpoint_hash", "checkpoint_hash", "signature" },
     "rules": { "minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48 },
     "certificateCount": 2,
     "certificates": [
-      { "ca_id", "fingerprint_sha256", "fingerprint_sha512", "subject", "not_after", "evidence_sha256" }
+      { "ca_id", "fingerprint_sha256", "fingerprint_sha512", "subject", "not_after", "evidence_sha256",
+        "dnssec": { "status": "proven" | "partial" | "none", "domains": [{ "domain", "status" }] } }
     ],                                // sorted by fingerprint_sha256
     "contentHash": "<SHA-256 of the PEM bundle>",
     "canonicalization": "RFC8785-JCS"
@@ -68,7 +69,7 @@ run, 30 minutes).
     {
       "fingerprint_sha256": "...",
       "pem": "-----BEGIN CERTIFICATE-----...",
-      "entries": [                    // every status event + the latest successful check
+      "entries": [                    // every status event + the latest successful check of each target
         { "id", "ca_id", "check_type", "target", "success", "details", "checked_at", "nonce", "leaf_hash",
           "tree_position", "inclusion_proof": { "leaf_index", "tree_size", "path": ["<hex>", ...] } }
       ]
@@ -80,6 +81,18 @@ run, 30 minutes).
 `evidence_sha256` is `SHA-256(JCS(evidence document))`. The PEM bundle (`format=pem`) is the certificates sorted by
 fingerprint, each as `# Subject: …\n# Fingerprint: …\n<PEM>`, joined by a blank line. Every export response carries
 `X-Release-Id`, `X-Manifest-SHA256`, `X-Checkpoint-Id`, `X-Tree-Size` and `X-Tree-Root` headers.
+
+## DNSSEC status
+
+Since release format 3, each certificate says what DNSSEC proves about its domains. Each domain's `status` is what the
+evidence of its latest successful check records (`proven`, `unsigned`, `unsupported`, or `not recorded` for evidence
+from before December 2026); see [`VERIFICATION_EVIDENCE.md`](VERIFICATION_EVIDENCE.md). The CA's `status` is `proven`
+when every domain is, `partial` when some are, and `none` otherwise (including a CA constrained to IP ranges only).
+
+A relying party can prefer, or require, CAs whose status is `proven`: their domain checks validated from the IANA root
+down, so neither the operator nor a resolver could have produced them. The check entries are in the evidence, so the
+claim can be verified: fetch each one's evidence (`/api/evidence/<sha256>`) and validate its DNSSEC chain. The
+monitor does this on every run.
 
 ## Verifying a release
 
