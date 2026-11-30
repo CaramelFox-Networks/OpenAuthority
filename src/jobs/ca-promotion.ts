@@ -20,7 +20,7 @@ export async function promoteEligibleCertificates(env: Env): Promise<void> {
   const candidates = await env.DB.prepare(`
     SELECT *
     FROM certificate_authorities
-    WHERE status = 'probationary'
+    WHERE status = 'probationary' AND superseded_by IS NULL
       AND successful_verification_count >= ?
       AND COALESCE(consecutive_failures, 0) = 0
   `)

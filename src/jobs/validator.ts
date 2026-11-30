@@ -15,9 +15,10 @@ import { PROBATIONARY_CHECK_HOURS, VERIFICATION_MARGIN_MINUTES, ACTIVE_CHECK_HOU
 import { createAuditLogEntry, recordEvidence, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { safeDNSLookup } from "../utils";
 import { verifyDNSTXT, extractBaseDomain, verifyWHOIS } from "../verification"
+import { ensureSchema } from "../db/schema";
 
 /** SQL: a CA is due for its next check (bind: probationary hours, margin, active hours, margin). */
-const DUE = `(
+const DUE = `superseded_by IS NULL AND (
       (status = 'probationary' AND datetime(last_check_at, ? || ' hours', ? || ' minutes') <= datetime('now'))
       OR
       (status = 'active' AND datetime(last_check_at, ? || ' hours', ? || ' minutes') <= datetime('now'))
@@ -73,6 +74,7 @@ export async function runValidator(env: Env): Promise<void> {
  * not check it twice.
  */
 export async function queueVerification(env: Env, message: VerifyMessage): Promise<void> {
+  await ensureSchema(env);   // superseded_by
   const cert = await env.DB.prepare(`SELECT * FROM certificate_authorities WHERE id = ? AND ${DUE}`)
     .bind(message.caId, ...dueParams()).first<CertificateAuthority>();
   if (!cert) {

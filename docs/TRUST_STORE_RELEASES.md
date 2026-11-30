@@ -40,6 +40,14 @@ release's `excluded` list (shown under `_meta.excluded` in the JSON export).
 Because only checkpointed entries count, a change reaches the trust store at the next checkpoint (within one cron
 run, 30 minutes).
 
+### Re-enrolled CAs
+
+A CA that re-enrolled (`POST /api/reenroll`: same key, narrower constraints) keeps its history. Its entries are its
+predecessors' followed by its own: the predecessor's `certificate_superseded` is followed by the successor's
+`certificate_reenrolled`, which carries the status on, and probation and check counts include the predecessor's. The
+certificate must be the one the latest `certificate_added` or `certificate_reenrolled` entry names. A superseded CA is
+never eligible. The evidence of a re-enrolled CA includes its predecessors' entries.
+
 ## Format
 
 `GET /api/export?format=json` returns `release`:

@@ -1,0 +1,142 @@
+# OpenAuthority
+# Copyright (C) 2026 CaramelFox Networks LLC
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Re-enrollments: the monitor follows a CA's history across them, and checks each keeps the key
+and only narrows the name constraints, from both certificates."""
+
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+import ipaddress
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import oa_monitor as M  # noqa: E402
+from test_oa_monitor import Deployment, run, failed  # noqa: E402
+
+LABEL = "Every re-enrollment keeps the key and only narrows the constraints"
+
+
+class Reenrollment(unittest.TestCase):
+    def deployment(self, **reenroll_kw):
+        dep = Deployment()
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        self.old = dep.add_eligible_ca(now, ca_id=10, permitted=["ca.test"])
+        kw = {"permitted": ["ca.test"], "excluded": ["0.0.0.0/0", "::/0"], **reenroll_kw}
+        self.new = dep.reenroll(now - timedelta(hours=1), self.old, 11, **kw)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        dep.release_ca_ids = [11]
+        return dep
+
+    def result(self, rep):
+        return next(c for c in rep.checks if c.label == LABEL)
+
+    def test_a_narrowing_keeps_the_history_and_passes(self):
+        rep, _ = run(self.deployment(), full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertEqual(self.result(rep).detail, "1 re-enrollment(s)")
+        eligible = next(c for c in rep.checks if c.label.startswith("Every CA in the release is eligible"))
+        self.assertTrue(eligible.ok, eligible.detail)
+
+    def test_a_different_key_fails(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        r = self.result(run(self.deployment(key=ec.generate_private_key(ec.SECP256R1())))[0])
+        self.assertFalse(r.ok)
+        self.assertIn("CA 11: a different key than CA 10", r.detail)
+
+    def test_a_broadening_fails(self):
+        r = self.result(run(self.deployment(permitted=["ca.test", "other.test"], excluded=[]))[0])
+        self.assertFalse(r.ok)
+        self.assertIn("grants more than CA 10: permitted DNS name other.test was not permitted before", r.detail)
+
+    def test_the_log_must_name_both_certificates_and_mark_the_old_one_superseded(self):
+        dep = self.deployment()
+        sup = next(e for e in dep.entries if e["check_type"] == "certificate_superseded")
+        sup["check_type"] = "dns"          # (the leaf no longer matches either; this check reports its own part)
+        self.assertIn("CA 10 has no certificate_superseded entry", self.result(run(dep)[0]).detail)
+
+        dep = self.deployment()
+        re_ = next(e for e in dep.entries if e["check_type"] == "certificate_reenrolled")
+        re_["details"] = "Re-enrolled from somewhere"
+        self.assertIn("CA 11: the entry doesn't name both certificates", self.result(run(dep)[0]).detail)
+
+    def test_the_certificates_must_be_the_ones_named_and_retrievable(self):
+        dep = self.deployment()
+        self.old["pem"] = self.new["pem"]
+        self.assertIn("CA 11: a certificate is not the one the log names", self.result(run(dep)[0]).detail)
+        dep = self.deployment()
+        dep.cas = [c for c in dep.cas if c["id"] != 10]
+        self.assertIn("CA 11: a certificate is not retrievable", self.result(run(dep)[0]).detail)
+
+    def test_a_chain_of_reenrollments_from_an_unconstrained_certificate(self):
+        dep = Deployment()
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        first = dep.add_eligible_ca(now, ca_id=10)                       # no Name Constraints at all
+        mid = dep.reenroll(now - timedelta(hours=1, minutes=30), first, 11, permitted=["ca.test"])
+        dep.reenroll(now - timedelta(hours=1), mid, 12, permitted=["ca.test"], excluded=["0.0.0.0/0", "::/0"])
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        dep.release_ca_ids = [12]
+        rep, _ = run(dep, full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertEqual(self.result(rep).detail, "2 re-enrollment(s)")
+
+    def test_a_log_without_reenrollments_has_nothing_to_check(self):
+        rep, _ = run(Deployment())
+        self.assertFalse(any(c.label == LABEL for c in rep.checks))
+
+
+class Rules(unittest.TestCase):
+    """The same coverage rules as src/certificate.ts (tests/certificates/narrowing.ts)."""
+
+    def test_dns_and_email_coverage(self):
+        self.assertTrue(M.dns_covers("example.com", ".example.com"))
+        self.assertFalse(M.dns_covers(".example.com", "example.com"))
+        self.assertTrue(M.dns_covers(".example.com", ".example.com"))
+        self.assertTrue(M.dns_covers("", "x.test"))
+        self.assertFalse(M.dns_covers("example.com", ""))
+        self.assertFalse(M.dns_covers("example.com", "badexample.com"))
+        self.assertTrue(M.email_covers("example.com", "a@example.com"))
+        self.assertFalse(M.email_covers("example.com", ".example.com"))
+        self.assertFalse(M.email_covers("a@example.com", "b@example.com"))
+        self.assertTrue(M.email_covers(".example.com", ".sub.example.com"))
+        self.assertTrue(M.email_covers(".example.com", ".example.com"))
+        self.assertTrue(M.email_covers(".example.com", "x@sub.example.com"))
+        self.assertFalse(M.email_covers(".example.com", "x@example.com"))
+
+    def test_broadenings(self):
+        nc = lambda **kw: {k: kw.get(k, []) for k in ("permittedDNS", "permittedIP", "permittedEmail",
+                                                       "excludedDNS", "excludedIP", "excludedEmail")}
+        net = ipaddress.ip_network
+        prev = nc(permittedDNS=["example.com"], permittedIP=[net("10.0.0.0/8")], excludedEmail=["bad@example.com"])
+        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["www.example.com"], permittedIP=[net("10.1.0.0/16")],
+                                                          excludedEmail=["bad@example.com"])), [])
+        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["example.com"], permittedIP=[net("::/0")])), [
+            "permitted IP range ::/0 was not permitted before", "excluded email bad@example.com is no longer excluded"])
+        self.assertEqual(M.constraint_broadenings(prev, nc(permittedIP=[net("10.0.0.0/8")],
+                                                          excludedEmail=["bad@example.com"])),
+                         ["no DNS name is permitted any more"])
+
+    def test_status_replay_across_a_reenrollment(self):
+        ev = lambda t: {"check_type": t, "details": ""}
+        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+                                          ev("certificate_superseded")]), "superseded")
+        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+                                          ev("certificate_superseded"), ev("certificate_reenrolled")]), "active")
+        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_revoked"),
+                                          ev("certificate_superseded"), ev("certificate_reenrolled")]), "revoked")
+
+    def test_history_follows_predecessors_once(self):
+        e = lambda ca, pos, t="dns", d="": {"ca_id": ca, "tree_position": pos, "check_type": t, "details": d}
+        fp = "ab" * 32
+        by_ca = {1: [e(1, 0)], 2: [e(2, 1, "certificate_reenrolled", f"Re-enrolled from CA 1 (fingerprint sha256 {fp})")],
+                 3: [e(3, 2, "certificate_reenrolled", f"Re-enrolled from CA 3 (fingerprint sha256 {fp})")]}
+        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 2)], [1, 2])
+        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 3)], [3])        # a loop stops
+        self.assertEqual(M.history_ca_ids(2, by_ca[2] + by_ca[1]), {1, 2})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,29 +20,16 @@ import { ensureSchema } from "../db/schema";
 
 class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
-import { verifyCertificateEligibility } from '../trust';
+import { verifyCertificateEligibility, REENROLLED_FROM } from '../trust';
+import { handleReenroll } from './reenroll';
 
-export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
-  const responseHeaders = { ...corsHeaders, "Content-Type": "application/json" };
-
-  const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
-  const rateLimit = await checkRateLimit(env, clientIP);
-
-  if (!rateLimit.allowed) {
-    return new Response(
-      JSON.stringify({ error: "Rate limit exceeded. Please try again later." }),
-      { 
-        status: 429, 
-        headers: { 
-          ...responseHeaders, 
-          "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS),
-          "X-RateLimit-Remaining": "0"
-        } 
-      }
-    );
-  }
-
-  const formData = await request.formData();
+/**
+ * Read and check the uploaded certificate (form field "certificate", PEM or
+ * DER): size, parse, CA and name constraint rules, validity period.
+ */
+export async function readCertificate(
+  formData: FormData, responseHeaders: Record<string, string>
+): Promise<ParsedCertificate | Response> {
   const certFile = formData.get("certificate");
 
   if (!certFile || !(certFile instanceof File)) {
@@ -88,17 +75,25 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     );
   }
 
-  const existing = await env.DB.prepare(
-    "SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?"
-  ).bind(parsed.fingerprint_sha512).first();
+  return parsed;
+}
 
-  if (existing) {
-    return new Response(
-      JSON.stringify({ error: "Certificate already exists in the trust store" }),
-      { status: 409, headers: responseHeaders }
-    );
-  }
+export interface ConstraintVerifications {
+  dnsVerifications: Array<{ domain: string; success: boolean; error?: string; dnssec?: string }>;
+  dnsResults: Array<Parameters<typeof dnsEvidence>[0]>;
+  ipVerifications: Array<{ ip: string; success: boolean; error?: string }>;
+  ipResults: Array<{ range: string; result: Parameters<typeof rdapEvidence>[0] }>;
+}
 
+/**
+ * Verify every permitted domain (DNS TXT, two independent resolvers, DNSSEC)
+ * and IP range (RDAP) of a certificate. Returns the results, or the error
+ * response for the first that fails. `newCA` applies the
+ * REQUIRE_DNSSEC_FOR_NEW_CAS policy.
+ */
+export async function verifyCertificateConstraints(
+  env: Env, parsed: ParsedCertificate, responseHeaders: Record<string, string>, newCA: boolean
+): Promise<ConstraintVerifications | Response> {
   const uniqueDomains = [...new Set(
     parsed.nameConstraints.permittedDNS.map(dns => extractBaseDomain(dns))
   )];
@@ -140,7 +135,7 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     }
 
     // Optional policy: new CAs only from DNSSEC-signed zones, so every check is provable.
-    if (env.REQUIRE_DNSSEC_FOR_NEW_CAS === "true" && dnssec !== "proven") {
+    if (newCA && env.REQUIRE_DNSSEC_FOR_NEW_CAS === "true" && dnssec !== "proven") {
       return new Response(
         JSON.stringify({
           error: `DNSSEC required: ${domain} is not DNSSEC-proven (${dnssec ?? "not checked"}). ` +
@@ -176,6 +171,49 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
       );
     }
   }
+
+  return { dnsVerifications, dnsResults, ipVerifications, ipResults };
+}
+
+export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
+  const responseHeaders = { ...corsHeaders, "Content-Type": "application/json" };
+
+  const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const rateLimit = await checkRateLimit(env, clientIP);
+
+  if (!rateLimit.allowed) {
+    return new Response(
+      JSON.stringify({ error: "Rate limit exceeded. Please try again later." }),
+      { 
+        status: 429, 
+        headers: { 
+          ...responseHeaders, 
+          "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS),
+          "X-RateLimit-Remaining": "0"
+        } 
+      }
+    );
+  }
+
+  const formData = await request.formData();
+  const read = await readCertificate(formData, responseHeaders);
+  if (read instanceof Response) return read;
+  const parsed = read;
+
+  const existing = await env.DB.prepare(
+    "SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?"
+  ).bind(parsed.fingerprint_sha512).first();
+
+  if (existing) {
+    return new Response(
+      JSON.stringify({ error: "Certificate already exists in the trust store" }),
+      { status: 409, headers: responseHeaders }
+    );
+  }
+
+  const verified = await verifyCertificateConstraints(env, parsed, responseHeaders, true);
+  if (verified instanceof Response) return verified;
+  const { dnsVerifications, dnsResults, ipVerifications, ipResults } = verified;
 
   // The CA row, its evidence and its first log entries are written in one
   // atomic batch, so a CA can never exist without the log history that
@@ -284,7 +322,8 @@ export async function handleListCertificates(
   const { offset, limit: safeLimit, page: safePage } = pagination(page, limit);
   page = safePage;
 
-  let whereClause = "WHERE status IN ('active', 'probationary')";
+  await ensureSchema(env);   // superseded_by
+  let whereClause = "WHERE status IN ('active', 'probationary') AND superseded_by IS NULL";
   const params: any[] = [];
 
   if (search) {
@@ -342,6 +381,13 @@ export async function handleListCertificates(
   );
 }
 
+/** The CA this one was re-enrolled from, if its log says so. */
+function reenrolledFrom(log: Array<{ check_type: string; details: string }>): number | null {
+  const e = log.find(l => l.check_type === 'certificate_reenrolled');
+  const m = e ? REENROLLED_FROM.exec(e.details) : null;
+  return m ? Number(m[1]) : null;
+}
+
 /**
  * The time of a CA's latest successful DNS or RDAP check, as a correlated
  * subquery on certificate_authorities (indexed: idx_log_ca_success).
@@ -364,6 +410,7 @@ export async function handleGetCertificateDetails(
     );
   }
 
+  await ensureSchema(env);   // superseded_by
   const cert = await session.prepare(`
     SELECT *, (${LAST_SUCCESS_SQL}) AS last_success_at FROM certificate_authorities WHERE id = ?
   `).bind(id).first<CertificateAuthority & { last_success_at: string | null }>();
@@ -413,6 +460,10 @@ export async function handleGetCertificateDetails(
     ...cert,
     name_constraints_dns: JSON.parse(cert.name_constraints_dns) as any,
     name_constraints_ip: JSON.parse(cert.name_constraints_ip) as any,
+    // A re-enrolled certificate: replaced by superseded_by, or replacing reenrolled_from
+    status: cert.superseded_by ? 'superseded' as any : cert.status,
+    superseded_by: cert.superseded_by ?? null,
+    reenrolled_from: reenrolledFrom(auditResults.results),
     // Email constraints, IP scope and key are read from the certificate itself (one parse)
     ...(({ emailConstraints, ipScope, key }) => ({ name_constraints_email: emailConstraints, ip_scope: ipScope, key }))(
       certificateProfile(cert.pem_data)),
@@ -467,6 +518,10 @@ export async function handleCertificateRoutes(
       env,
       headers
     );
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/reenroll') {
+    return handleReenroll(request, env, headers);
   }
 
   if (

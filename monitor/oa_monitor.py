@@ -407,6 +407,7 @@ class Snapshot:
     release: Optional[dict] = None          # /api/export?format=json, or None if not published
     certificates: list = field(default_factory=list)  # /api/certificates (active + probationary)
     evidence: dict = field(default_factory=dict)      # sha256 -> exact bytes served by /api/evidence/<sha256>
+    reenrolled_certs: dict = field(default_factory=dict)   # CA id -> PEM, for both sides of each re-enrollment
 
 
 class OpenAuthorityAPI:
@@ -476,7 +477,18 @@ class OpenAuthorityAPI:
                     evidence[m.group(1)] = self.http.get(f"{self.base}/evidence/{m.group(1)}")
                 except FetchError:
                     evidence[m.group(1)] = None
-        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence)
+        # Both certificates of every re-enrollment, to check the key and the narrowing here
+        reenrolled: dict[int, Optional[str]] = {}
+        for l in logs:
+            m = REENROLLED_FROM.match(l.get("details") or "") if l["check_type"] == "certificate_reenrolled" else None
+            for ca_id in ([l["ca_id"], int(m.group(1))] if m else []):
+                if ca_id not in reenrolled:
+                    try:
+                        reenrolled[ca_id] = self.json(f"/certificate/{ca_id}").get("pem_data")
+                    except FetchError:
+                        reenrolled[ca_id] = None
+        return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence,
+                        reenrolled)
 
 
 class Sigstore:
@@ -1422,14 +1434,23 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
 # ======================================================================
 
 STATUS_EVENTS = ("certificate_added", "certificate_promoted", "constraints_reevaluated",
-                 "certificate_revoked", "certificate_expired", "certificate_reinstated")
+                 "certificate_revoked", "certificate_expired", "certificate_reinstated",
+                 "certificate_superseded", "certificate_reenrolled")
 
 
 def replay_status(entries: list[dict]) -> str:
-    status = "none"
+    """Over a re-enrolled CA's whole history, the predecessor's "superseded" is followed by the
+    successor's "reenrolled", which carries the status on."""
+    status, before_superseded = "none", "none"
     for e in entries:
         t = e["check_type"]
-        if t == "certificate_added":
+        if t == "certificate_superseded":
+            if status in ("active", "probationary"):
+                before_superseded, status = status, "superseded"
+        elif t == "certificate_reenrolled":
+            if status == "superseded":
+                status = before_superseded
+        elif t == "certificate_added":
             status = "probationary"
         elif t == "certificate_promoted" and status not in ("revoked", "expired"):
             status = "active"
@@ -1446,6 +1467,34 @@ def replay_status(entries: list[dict]) -> str:
     return status
 
 
+REENROLLED_FROM = re.compile(r"^Re-enrolled from CA (\d+) \(fingerprint sha256 ([0-9a-f]{64})\)")
+
+
+def history(by_ca: dict[int, list], ca_id: int) -> list[dict]:
+    """A CA's entries, preceded by those of the CAs it was re-enrolled from."""
+    out, seen, current = list(by_ca.get(ca_id, [])), {ca_id}, by_ca.get(ca_id, [])
+    while True:
+        m = next((REENROLLED_FROM.match(e.get("details") or "") for e in current
+                  if e["check_type"] == "certificate_reenrolled"), None)
+        prev = int(m.group(1)) if m else None
+        if prev is None or prev in seen:
+            break
+        seen.add(prev)
+        current = by_ca.get(prev, [])
+        out += current
+    return sorted(out, key=lambda e: e["tree_position"])
+
+
+def history_ca_ids(ca_id: int, entries: list[dict]) -> set[int]:
+    """The CA ids whose entries may appear in a release certificate's evidence."""
+    ids = {ca_id}
+    for e in sorted(entries, key=lambda e: -e["tree_position"]):
+        m = REENROLLED_FROM.match(e.get("details") or "") if e["check_type"] == "certificate_reenrolled" else None
+        if m and e["ca_id"] in ids:
+            ids.add(int(m.group(1)))
+    return ids
+
+
 def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_after: Optional[str],
                          as_of: datetime, rules: dict) -> tuple[bool, str]:
     """Independent reimplementation of the eligibility rules (docs/TRUST_STORE_RELEASES.md)."""
@@ -1456,10 +1505,12 @@ def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_af
     added = next((e for e in entries if e["check_type"] == "certificate_added"), None)
     if not added:
         return False, "no certificate_added"
+    # The certificate is the one it was added, or last re-enrolled, as
+    identity = [e for e in entries if e["check_type"] in ("certificate_added", "certificate_reenrolled")][-1]
     if fingerprint is not None:
-        d, fp = (added.get("details") or "").lower(), fingerprint.lower()
+        d, fp = (identity.get("details") or "").lower(), fingerprint.lower()
         if f"fingerprint: {fp}" not in d and f"fingerprint: {fp[:16]}..." not in d:
-            return False, "certificate_added names another certificate"
+            return False, f"{identity['check_type']} names another certificate"
     status = replay_status(entries)
     if status != "active":
         return False, f"log status is {status}"
@@ -1550,9 +1601,10 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
             scope, purposes = certificate_scope_and_purposes(der)
             if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
                 fail("IP scope or trust purposes are not what its certificate says")
+        allowed = history_ca_ids(c["ca_id"], doc["entries"])
         for e in doc["entries"]:
             pos = e["tree_position"]
-            if e["ca_id"] != c["ca_id"] or pos >= size or by_pos[pos]["leaf_hash"] != e["leaf_hash"]:
+            if e["ca_id"] not in allowed or pos >= size or by_pos[pos]["leaf_hash"] != e["leaf_hash"]:
                 fail("evidence entry is not the log entry at its position"); continue
             obj = {k: e[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
             obj["success"] = bool(e["success"])
@@ -1584,9 +1636,9 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         known.setdefault(c["id"], (c["fingerprint_sha256"], c["not_after"]))
     included = {c["ca_id"] for c in m["certificates"]}
     expected, reasons = set(), {}
-    for ca_id, entries in by_ca.items():
+    for ca_id in by_ca:
         fp, na = known.get(ca_id, (None, None))
-        ok, why = evaluate_eligibility(entries, fp, na, as_of, m["rules"])
+        ok, why = evaluate_eligibility(history(by_ca, ca_id), fp, na, as_of, m["rules"])
         if ok:
             expected.add(ca_id)
         reasons[ca_id] = why
@@ -1646,6 +1698,111 @@ def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None
     R.add(S, "Every CA's DNSSEC status is backed by its evidence", not problems, "; ".join(problems[:5]))
     counts = {k: sum(c["dnssec"]["status"] == k for c in with_claims) for k in ("proven", "partial", "none")}
     R.facts["release_dnssec"] = ", ".join(f"{v} {k}" for k, v in counts.items())
+
+
+# ======================================================================
+# Re-enrollments (same key, narrowing only; src/routes/reenroll.ts)
+# ======================================================================
+
+def _dns_set(c: str) -> tuple[str, bool]:
+    c = c.lower().rstrip(".")
+    return (c[1:], False) if c.startswith(".") else (c, True)
+
+
+def dns_covers(outer: str, inner: str) -> bool:
+    """Every name the dNSName constraint `inner` permits is permitted by `outer` (RFC 5280)."""
+    (ob, oself), (ib, iself) = _dns_set(outer), _dns_set(inner)
+    if ob == "":
+        return True
+    if ib == "":
+        return False
+    if ib == ob:
+        return oself or not iself
+    return ib.endswith("." + ob)
+
+
+def email_covers(outer: str, inner: str) -> bool:
+    """Every mailbox the rfc822Name constraint `inner` permits is permitted by `outer`."""
+    o, i = outer.lower(), inner.lower()
+    if o == i:
+        return True
+    if "@" in o:
+        return False
+    host = i.rsplit("@", 1)[1] if "@" in i else i
+    if not o.startswith("."):
+        return "@" in i and host == o
+    domain = o[1:]
+    if host.startswith("."):
+        h = host[1:]
+        return h == domain or h.endswith("." + domain)
+    return host.endswith("." + domain)
+
+
+def name_constraints(der: bytes) -> dict[str, list]:
+    import ipaddress
+    from cryptography import x509
+    try:
+        nc = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.NameConstraints).value
+        lists = {"permitted": list(nc.permitted_subtrees or []), "excluded": list(nc.excluded_subtrees or [])}
+    except (ValueError, x509.ExtensionNotFound):
+        lists = {"permitted": [], "excluded": []}
+    out: dict[str, list] = {}
+    for side, names in lists.items():
+        out[side + "DNS"] = [n.value for n in names if isinstance(n, x509.DNSName)]
+        out[side + "IP"] = [ipaddress.ip_network(n.value) for n in names if isinstance(n, x509.IPAddress)]
+        out[side + "Email"] = [n.value for n in names if isinstance(n, x509.RFC822Name)]
+    return out
+
+
+def constraint_broadenings(prev: dict, nxt: dict) -> list[str]:
+    """Why `nxt` grants more than `prev` (as src/certificate.ts constraintBroadenings), or []."""
+    ip_covers = lambda o, i: o.version == i.version and i.subnet_of(o)
+    out = []
+    for kind, key, covers in (("DNS name", "DNS", dns_covers), ("IP range", "IP", ip_covers), ("email", "Email", email_covers)):
+        pp, np_ = prev["permitted" + key], nxt["permitted" + key]
+        if pp:
+            if not np_:
+                out.append(f"no {kind} is permitted any more")
+            out += [f"permitted {kind} {n} was not permitted before" for n in np_ if not any(covers(p, n) for p in pp)]
+        out += [f"excluded {kind} {p} is no longer excluded" for p in prev["excluded" + key]
+                if not any(covers(n, p) for n in nxt["excluded" + key])]
+    return out
+
+
+def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
+    """Each re-enrollment: the log names both certificates, they have the same key, and the new
+    one grants no more than the old one. Checked from the certificates themselves."""
+    from cryptography import x509
+    S = "Re-enrollments"
+    entries = [e for e in by_pos if e["check_type"] == "certificate_reenrolled"]
+    if not entries:
+        return
+    problems = []
+    for e in entries:
+        m = REENROLLED_FROM.match(e.get("details") or "")
+        new_fp = re.findall(r"Fingerprint: ([0-9a-f]{64})", e.get("details") or "")
+        label = f"CA {e['ca_id']}"
+        if not m or not new_fp:
+            problems.append(f"{label}: the entry doesn't name both certificates"); continue
+        old_id, old_fp = int(m.group(1)), m.group(2)
+        if not any(x["check_type"] == "certificate_superseded" and x["ca_id"] == old_id
+                   and x["tree_position"] < e["tree_position"] for x in by_pos):
+            problems.append(f"{label}: CA {old_id} has no certificate_superseded entry")
+        pems = snap.reenrolled_certs.get(old_id), snap.reenrolled_certs.get(e["ca_id"])
+        if not all(pems):
+            problems.append(f"{label}: a certificate is not retrievable"); continue
+        old_der, new_der = (pem_to_der(p) for p in pems)
+        if hashlib.sha256(old_der).hexdigest() != old_fp or hashlib.sha256(new_der).hexdigest() != new_fp[-1]:
+            problems.append(f"{label}: a certificate is not the one the log names"); continue
+        spki = lambda der: x509.load_der_x509_certificate(der).public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        if spki(old_der) != spki(new_der):
+            problems.append(f"{label}: a different key than CA {old_id}")
+        wider = constraint_broadenings(name_constraints(old_der), name_constraints(new_der))
+        if wider:
+            problems.append(f"{label}: grants more than CA {old_id}: {'; '.join(wider)}")
+    R.add(S, "Every re-enrollment keeps the key and only narrows the constraints", not problems,
+          f"{len(entries)} re-enrollment(s)" if not problems else "; ".join(problems[:5]))
 
 
 def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
@@ -1725,6 +1882,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     check_checkpoints(snap, tree, key_pub, R)
     check_proofs(snap, tree, by_pos, R)
     check_release(snap, tree, by_pos, key_pub, R)
+    check_reenrollments(snap, by_pos, R)
     check_evidence(snap, by_pos, R, LiveDns(api.http) if live_dns else None)
     check_history(snap, tree, state, R)
     if rekor and sig is not None:

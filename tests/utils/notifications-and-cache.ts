@@ -37,11 +37,12 @@ describe("Discord notifications", () => {
 
   it("posts every status change, including reinstatement, re-evaluation and expiry", async () => {
     const types = ["certificate_added", "certificate_promoted", "certificate_revoked", "certificate_reinstated",
-                   "constraints_reevaluated", "certificate_expired"] as const;
+                   "constraints_reevaluated", "certificate_expired", "certificate_reenrolled", "certificate_superseded"] as const;
     await sendDiscordNotifications(HOOK, types.map(t => ev({ checkType: t, target: "O=X, CN=Root CA" })));
     expect(embeds().map((e: any) => e.title)).toEqual([
       "🆕 CA submitted (probationary)", "⬆️ CA promoted to active", "🚫 CA revoked", "♻️ CA reinstated",
-      "🔁 Constraints corrected: CA back on probation", "⌛ CA expired"
+      "🔁 Constraints corrected: CA back on probation", "⌛ CA expired",
+      "🔄 CA re-enrolled (narrower certificate, same key)", "📦 CA superseded by its re-enrolled certificate"
     ]);
     expect(field(embeds()[0], "Certificate")).toBe("Root CA");
   });

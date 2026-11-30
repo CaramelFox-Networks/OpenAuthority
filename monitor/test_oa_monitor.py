@@ -204,23 +204,47 @@ class Deployment:
                                                    "previousSTH": c["previous_checkpoint_hash"]}).encode())
 
     # ---- CAs and releases ----
-    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10):
+    def make_ca(self, now, ca_id, key=None, permitted=None, excluded=None):
+        """A self-signed CA; permitted/excluded: strings like "a.test", "10.0.0.0/8", "email:a.test"."""
+        import ipaddress
         from cryptography import x509
         from cryptography.x509.oid import NameOID
-        key = ec.generate_private_key(ec.SECP256R1())
+        key = key or ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Test CA {ca_id}")])
-        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-                .serial_number(ca_id).not_valid_before(now - timedelta(days=30))
-                .not_valid_after(now + timedelta(days=365))
-                .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-                .sign(key, hashes.SHA256()))
+        b = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+             .serial_number(ca_id).not_valid_before(now - timedelta(days=30))
+             .not_valid_after(now + timedelta(days=365))
+             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True))
+        if permitted is not None or excluded is not None:
+            conv = lambda xs: [x509.IPAddress(ipaddress.ip_network(x)) if "/" in x else
+                               x509.RFC822Name(x[6:]) if x.startswith("email:") else x509.DNSName(x) for x in xs]
+            b = b.add_extension(x509.NameConstraints(conv(permitted or []) or None, conv(excluded or []) or None),
+                                critical=True)
+        cert = b.sign(key, hashes.SHA256())
         der = cert.public_bytes(serialization.Encoding.DER)
         pem = cert.public_bytes(serialization.Encoding.PEM).decode()
-        ca = {"id": ca_id, "pem": pem, "subject": f"CN=Test CA {ca_id}",
+        ca = {"id": ca_id, "pem": pem, "subject": f"CN=Test CA {ca_id}", "key": key,
               "fingerprint_sha256": hashlib.sha256(der).hexdigest(),
               "fingerprint_sha512": hashlib.sha512(der).hexdigest(),
               "not_after": iso(now + timedelta(days=365))}
         self.cas.append(ca)
+        return ca
+
+    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None):
+        """Re-enroll `old` as `ca_id` (the same key unless given), as src/routes/reenroll.ts logs it."""
+        new = self.make_ca(now, ca_id, key or old["key"], permitted, excluded)
+        pending = self.__dict__.setdefault("pending", [])
+        pending.append((now, old["id"], "certificate_superseded",
+                        f"Superseded by CA {ca_id} (Fingerprint: {new['fingerprint_sha256']})", True))
+        pending.append((now + timedelta(seconds=1), ca_id, "certificate_reenrolled",
+                        f"Re-enrolled from CA {old['id']} (fingerprint sha256 {old['fingerprint_sha256']}). "
+                        f"Subject: {new['subject']}, Fingerprint: {new['fingerprint_sha256']}", True))
+        pending.append((now + timedelta(seconds=2), ca_id, "dns",
+                        f"Verified [evidence sha256:{self.make_dns_evidence(new, 'ca.test')}]", True))
+        return new
+
+    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None):
+        ca = self.make_ca(now, ca_id, None, permitted, excluded)
         pending = self.__dict__.setdefault("pending", [])
         def add(check_type, at, details, success=True):
             if check_type == "dns":
@@ -291,7 +315,10 @@ class Deployment:
         rules = {"minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48}
         certs, docs = [], []
         for ca in sorted([x for x in self.cas if x["id"] in self.release_ca_ids], key=lambda x: x["fingerprint_sha256"]):
-            mine = [e for e in self.entries[:size] if e["ca_id"] == ca["id"]]
+            by_ca = {}
+            for e in self.entries[:size]:
+                by_ca.setdefault(e["ca_id"], []).append(e)
+            mine = M.history(by_ca, ca["id"])
             status = [e for e in mine if e["check_type"] in M.STATUS_EVENTS]
             ok = [e for e in mine if e["check_type"] == "dns" and e["success"]]
             latest = {e["target"]: e for e in ok}          # the latest successful check of each domain
@@ -449,6 +476,11 @@ class Deployment:
             return {"certificates": [{"id": c["id"], "fingerprint_sha256": c["fingerprint_sha256"],
                                       "not_after": c["not_after"]} for c in self.cas],
                     "pagination": {"totalPages": 1}}
+        if path.startswith("/certificate/"):
+            ca = next((c for c in self.cas if c["id"] == int(path.rsplit("/", 1)[1])), None)
+            if ca is None:
+                raise M.FetchError(f"{url}: HTTP 404")
+            return {"id": ca["id"], "pem_data": ca["pem"]}
         if path == "/transparency/public-key":
             return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
         if path == "/audit/export":

@@ -51,6 +51,8 @@ function style(e: NotificationEvent): EventStyle | null {
     case "constraints_reevaluated":
       return { title: "Constraints corrected: CA back on probation", color: YELLOW, emoji: "🔁" };
     case "certificate_expired": return { title: "CA expired", color: GREY, emoji: "⌛" };
+    case "certificate_reenrolled": return { title: "CA re-enrolled (narrower certificate, same key)", color: BLURPLE, emoji: "🔄" };
+    case "certificate_superseded": return { title: "CA superseded by its re-enrolled certificate", color: GREY, emoji: "📦" };
     case "dns": return e.success
       ? { title: "DNS check passed", color: GREEN, emoji: "✅" }
       : { title: "DNS check failed", color: YELLOW, emoji: "⚠️" };

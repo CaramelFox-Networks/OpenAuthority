@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS certificate_authorities (
     status TEXT DEFAULT 'probationary' CHECK(status IN ('active', 'probationary', 'revoked', 'expired')),
     consecutive_failures INTEGER DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    successful_verification_count INTEGER DEFAULT 0
+    successful_verification_count INTEGER DEFAULT 0,
+    superseded_by INTEGER REFERENCES certificate_authorities(id)
 );
 
 CREATE TABLE IF NOT EXISTS verification_log (

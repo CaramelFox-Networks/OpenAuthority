@@ -70,9 +70,36 @@ export const RUNTIME_SCHEMA: readonly string[] = [
 
 const ensured = new WeakSet<object>();
 
-/** Create any missing runtime tables. Cheap after the first call per database binding. */
+/**
+ * Columns added to existing tables. SQLite has no "ADD COLUMN IF NOT EXISTS",
+ * so each is added only when reading it fails, and there is no migration
+ * file for them: a migration would fail on a database the Worker had already
+ * updated. schema.sql has them for new installs.
+ */
+export const RUNTIME_COLUMNS: ReadonlyArray<{ table: string; column: string; definition: string }> = [
+  // certificate re-enrollment (src/routes/reenroll.ts): the CA that replaced this one
+  { table: "certificate_authorities", column: "superseded_by", definition: "INTEGER REFERENCES certificate_authorities(id)" }
+];
+
+async function ensureColumns(env: Env): Promise<void> {
+  for (const c of RUNTIME_COLUMNS) {
+    try {
+      await env.DB.prepare(`SELECT ${c.column} FROM ${c.table} LIMIT 0`).all();
+    } catch (e) {
+      if (!/no such column/i.test(String(e))) throw e;
+      try {
+        await env.DB.prepare(`ALTER TABLE ${c.table} ADD COLUMN ${c.column} ${c.definition}`).run();
+      } catch (e2) {
+        if (!/duplicate column/i.test(String(e2))) throw e2;   // added concurrently
+      }
+    }
+  }
+}
+
+/** Create any missing runtime tables and columns. Cheap after the first call per database binding. */
 export async function ensureSchema(env: Env): Promise<void> {
   if (ensured.has(env.DB)) return;
   await env.DB.batch(RUNTIME_SCHEMA.map(sql => env.DB.prepare(sql)));
+  await ensureColumns(env);
   ensured.add(env.DB);
 }

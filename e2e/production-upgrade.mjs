@@ -1,7 +1,7 @@
 // Production upgrade: upgrade a copy of PRODUCTION to this code.
 // Production's current schema + its real log, checkpoints and CAs -> apply
-// migrations 0001-0004 -> run the new cron -> inspect.
-import { writeFileSync, rmSync, mkdirSync } from "node:fs";
+// every migration -> run the new cron -> inspect.
+import { writeFileSync, rmSync, mkdirSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { startWorker, execSqlFile, signingKeys, outboundLog } from "./harness.mjs";
 
@@ -92,7 +92,7 @@ out.loaded = { cas: cas.length, entries: logs.length, checkpoints: cps.length, m
 out.migrations = {};
 // OA_SKIP_MIGRATIONS=0002,0003 reproduces a deploy where those weren't applied.
 const skip = (process.env.OA_SKIP_MIGRATIONS || "").split(",").filter(Boolean);
-const migrations = ["0001_unique_tree_position.sql", "0002_trust_store_releases.sql", "0003_verification_evidence.sql", "0004_rate_limits.sql"]
+const migrations = readdirSync(repo + "migrations").filter(f => f.endsWith(".sql")).sort()
   .filter(m => !skip.some(p => m.startsWith(p)));
 out.skippedMigrations = skip;
 for (const m of migrations) out.migrations[m] = await execSqlFile(db, repo + "migrations/" + m);
