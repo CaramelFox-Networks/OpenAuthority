@@ -68,7 +68,10 @@ describe("re-enrollment", () => {
     const before = await json(`/api/certificate/${old.id}`);
     expect(before).toMatchObject({ status: "superseded", superseded_by: r.body.ca_id });
     const after = await json(`/api/certificate/${r.body.ca_id}`);
-    expect(after).toMatchObject({ status: "active", reenrolled_from: old.id, ip_scope: "excluded" });
+    expect(after).toMatchObject({ status: "active", reenrolled_from: old.id, ip_scope: "excluded",
+                                  history_ca_ids: [r.body.ca_id, old.id] });
+    expect(after.audit_log.some((e: any) => e.ca_id === old.id)).toBe(true);
+    expect(after.inclusion_proof.leafIndex).toBe(log().length - 2);   // its certificate_reenrolled entry
     expect(after.eligibility_status.eligible_for_export).toBe(true);
     const listed = (await json("/api/certificates")).certificates.map((c: any) => c.id);
     expect(listed).toEqual([r.body.ca_id]);
@@ -107,6 +110,7 @@ describe("re-enrollment", () => {
     const rel = (await publishLatestRelease(env))!;
     expect(rel.manifest.certificates.map(c => c.ca_id)).toEqual([second.body.ca_id]);
     expect(new Set(rel.evidence[0].entries.map(e => e.ca_id))).toEqual(new Set([old.id, first.body.ca_id, second.body.ca_id]));
+    expect((await json(`/api/certificate/${second.body.ca_id}`)).history_ca_ids).toEqual([second.body.ca_id, first.body.ca_id, old.id]);
   });
 });
 
@@ -206,6 +210,24 @@ describe("a reissued certificate enrolled as a new CA", () => {
     expect(after).toMatchObject({ status: "active", reenrolled_from: old.id });
     expect(after.eligibility_status.eligible_for_export).toBe(true);
     expect((await json("/api/certificates")).certificates.map((c: any) => c.id)).toEqual([dup]);
+
+    // Its page shows the whole history: the original CA's entries, its first enrollment, all its checks
+    const all = db.raw.prepare("SELECT * FROM verification_log WHERE ca_id IN (?, ?) ORDER BY tree_position DESC").all(dup, old.id) as any[];
+    expect(after.history_ca_ids).toEqual([dup, old.id]);
+    expect(after.audit_log.map((e: any) => e.tree_position)).toEqual(all.map(e => e.tree_position));
+    const originalAdded = all.filter(e => e.check_type === "certificate_added" && e.ca_id === old.id)[0];
+    expect(after.first_seen).toBe(originalAdded.checked_at);
+    expect(after.total_successful_verifications).toBe(all.filter(e => e.check_type === "dns" && e.success === 1).length);
+    expect(after.total_successful_verifications).toBeGreaterThan(28);
+    const reenrolled = all.find(e => e.check_type === "certificate_reenrolled")!;
+    expect(after.inclusion_proof.leafIndex).toBe(reenrolled.tree_position);
+    const audit = await json(`/api/certificate/${dup}/audit`);
+    expect(audit).toMatchObject({ ca_id: dup, history_ca_ids: [dup, old.id], total: all.length });
+    const paged = await json(`/api/audit?ca_id=${dup}&limit=5`);
+    expect(paged.pagination.total).toBe(all.length);
+    expect(paged.logs.map((e: any) => e.tree_position)).toEqual(all.slice(0, 5).map(e => e.tree_position));
+    // The original's page is its own
+    expect((await json(`/api/certificate/${old.id}`)).history_ca_ids).toEqual([old.id]);
     const rel = (await publishLatestRelease(env))!;
     expect(rel.manifest.certificates.map(c => c.ca_id)).toEqual([dup]);
     expect((await verifyRelease(rel, env.SIGNING_PUBLIC_KEY)).valid).toBe(true);

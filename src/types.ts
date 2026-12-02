@@ -200,6 +200,7 @@ export interface CertificateDetails extends CertificateAuthority {
   superseded_by: number | null;
   /** The CA this one replaced by re-enrolling */
   reenrolled_from: number | null;
+  history_ca_ids: number[];
   audit_log: AuditLogEntry[];
   first_seen: string;
   last_verified: string | null;

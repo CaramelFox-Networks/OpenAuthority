@@ -13,6 +13,7 @@
 import { handleTransparencyVerify } from './transparency';
 import { createMerkleStore } from '../merkle'
 import { Env } from '../types';
+import { lineage } from '../trust';
 import { normalizeHeaders, pagination, paginationFromURL, cachedResponse } from '../utils';
 import { getEvidence } from '../services/evidence';
 
@@ -32,16 +33,13 @@ export async function handleAuditLog(
   const params: any[] = [];
 
   if (caId && /^\d+$/.test(caId)) {
-    whereClause = "WHERE vl.ca_id = ?";
-    params.push(parseInt(caId));
+    // A re-enrolled CA's history includes the CAs it was re-enrolled from
+    params.push(...await lineage(session, parseInt(caId)));
+    whereClause = `WHERE vl.ca_id IN (${params.map(() => '?').join(', ')})`;
   }
 
-  const countQuery = caId && /^\d+$/.test(caId)
-    ? `SELECT COUNT(*) as total FROM verification_log vl WHERE vl.ca_id = ?`
-    : `SELECT COUNT(*) as total FROM verification_log`;
-
-  const countResult = await session.prepare(countQuery)
-    .bind(...(caId && /^\d+$/.test(caId) ? [parseInt(caId)] : []))
+  const countResult = await session.prepare(`SELECT COUNT(*) as total FROM verification_log vl ${whereClause}`)
+    .bind(...params)
     .first<{ total: number }>();
 
   const total = countResult?.total || 0;
@@ -84,15 +82,18 @@ async function handleCertificateAuditLog(
     );
   }
 
+  // A re-enrolled CA's history includes the CAs it was re-enrolled from
+  const historyIds = await lineage(env.DB, Number(id));
   const results = await env.DB.prepare(`
-    SELECT * FROM verification_log 
-    WHERE ca_id = ? 
-    ORDER BY id DESC
-  `).bind(id).all<any>();
+    SELECT * FROM verification_log
+    WHERE ca_id IN (${historyIds.map(() => '?').join(', ')})
+    ORDER BY tree_position DESC
+  `).bind(...historyIds).all<any>();
 
   return new Response(
     JSON.stringify({
       ca_id: parseInt(id),
+      history_ca_ids: historyIds,
       logs: results.results.map((log: any) => ({
         ...log,
         success: log.success === 1

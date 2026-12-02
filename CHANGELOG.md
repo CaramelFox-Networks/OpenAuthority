@@ -43,6 +43,10 @@
 - Eligibility, release evidence and the monitor follow a CA's history across re-enrollments. The monitor checks each
   re-enrollment's key and narrowing from both certificates.
 - New column `certificate_authorities.superseded_by`, added by the Worker itself (no migration).
+- A re-enrolled CA's page shows its whole history: `/api/certificate/<id>`, `/api/certificate/<id>/audit` and
+  `/api/audit?ca_id=` include the entries of the CAs it was re-enrolled from (`history_ca_ids`), so `first_seen` and
+  the verification totals count from the original enrollment. Its `inclusion_proof` is for the entry naming its own
+  certificate (its re-enrollment).
 - **`/api/upload` recognizes reissues**: a certificate with the key of an active or probationary CA re-enrolls that
   CA (`reenrolled: true`, `replaces`), so the website's upload form handles reissues with no separate step. A reissue
   that grants more is refused with its `broadenings`; if several CAs share the key, `/api/reenroll` with `ca_id` says
