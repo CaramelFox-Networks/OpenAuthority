@@ -20,7 +20,7 @@ import { ensureSchema } from "../db/schema";
 
 class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
-import { verifyCertificateEligibility, REENROLLED_FROM } from '../trust';
+import { verifyCertificateEligibility, REENROLLED_FROM, lineage } from '../trust';
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
 
 /**
@@ -455,11 +455,13 @@ export async function handleGetCertificateDetails(
     );
   }
 
+  // A re-enrolled CA's history includes the CAs it was re-enrolled from
+  const historyIds = await lineage(session, Number(id));
   const auditResults = await session.prepare(`
-    SELECT * FROM verification_log 
-    WHERE ca_id = ? 
-    ORDER BY id DESC
-  `).bind(id).all<any>();
+    SELECT * FROM verification_log
+    WHERE ca_id IN (${historyIds.map(() => '?').join(', ')})
+    ORDER BY tree_position DESC
+  `).bind(...historyIds).all<any>();
 
   const successfulVerifications = auditResults.results.filter(
     (log: any) => ['dns', 'whois'].includes(log.check_type) && log.success === 1
@@ -469,7 +471,8 @@ export async function handleGetCertificateDetails(
     (log: any) => ['dns', 'whois'].includes(log.check_type) && log.success === 0
   ).length;
 
-  const firstSeenEntry = auditResults.results.find(
+  // The oldest enrollment in the history (not an adopted duplicate's own)
+  const firstSeenEntry = [...auditResults.results].reverse().find(
     (log: any) => log.check_type === 'certificate_added'
   ) || auditResults.results[auditResults.results.length - 1];
 
@@ -483,7 +486,9 @@ export async function handleGetCertificateDetails(
 
   const eligibility = await verifyCertificateEligibility(env, cert);
 
-  const addedEntry = auditResults.results.find((log: any) => log.check_type === 'certificate_added');
+  // The entry that names this certificate: its enrollment, or its re-enrollment
+  const addedEntry = auditResults.results.find((log: any) => log.ca_id === cert.id &&
+    (log.check_type === 'certificate_added' || log.check_type === 'certificate_reenrolled'));
   let inclusionProof: MerkleProof | null = null;
   if (addedEntry) {
     inclusionProof = await getInclusionProofForEntry(env, addedEntry.id);
@@ -496,7 +501,9 @@ export async function handleGetCertificateDetails(
     // A re-enrolled certificate: replaced by superseded_by, or replacing reenrolled_from
     status: cert.superseded_by ? 'superseded' as any : cert.status,
     superseded_by: cert.superseded_by ?? null,
-    reenrolled_from: reenrolledFrom(auditResults.results),
+    reenrolled_from: reenrolledFrom(auditResults.results.filter((log: any) => log.ca_id === cert.id)),
+    // The CAs whose entries make up audit_log and the totals: this one and those it was re-enrolled from
+    history_ca_ids: historyIds,
     // Email constraints, IP scope and key are read from the certificate itself (one parse)
     ...(({ emailConstraints, ipScope, key }) => ({ name_constraints_email: emailConstraints, ip_scope: ipScope, key }))(
       certificateProfile(cert.pem_data)),

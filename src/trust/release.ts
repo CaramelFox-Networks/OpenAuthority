@@ -224,6 +224,24 @@ export async function checkpointedEntries(env: Env, caId: number, treeSize: numb
   return entries.sort((a, b) => a.tree_position - b.tree_position);
 }
 
+/**
+ * A CA's id followed by those of the CAs it was re-enrolled from, newest
+ * first, following each one's certificate_reenrolled entry. Its history in the
+ * log is the entries of all of them.
+ */
+export async function lineage(db: Pick<D1Database, 'prepare'>, caId: number): Promise<number[]> {
+  const ids = [caId];
+  for (let id = caId; ;) {
+    const row = await db.prepare(`SELECT details FROM verification_log
+      WHERE ca_id = ? AND check_type = 'certificate_reenrolled' ORDER BY tree_position DESC LIMIT 1`)
+      .bind(id).first<{ details: string }>();
+    const prev = row ? Number(REENROLLED_FROM.exec(row.details)?.[1]) : NaN;
+    if (!Number.isInteger(prev) || ids.includes(prev)) return ids;
+    ids.push(prev);
+    id = prev;
+  }
+}
+
 /** The CA ids whose entries make up a release certificate's history: its own and its predecessors'. */
 function historyCaIds(caId: number, entries: LogEntryRow[]): Set<number> {
   const ids = new Set([caId]);

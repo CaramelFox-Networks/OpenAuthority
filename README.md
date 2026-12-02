@@ -227,6 +227,7 @@ Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject,
 | `last_success_at` | The latest successful DNS or RDAP check, or `null` if there has been none. A CA drops out of releases 48 hours after it. (`verified_at` is set only at enrollment; `last_check_at` includes failed checks.) |
 | `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
 | `superseded_by`, `reenrolled_from` | (details only) the re-enrollment that replaced this CA, or that it replaced; a replaced CA's `status` is `superseded` |
+| `history_ca_ids` | (details only) this CA and those it was re-enrolled from, whose entries make up `audit_log` and the totals |
 
 `ip_scope`, `key` and `name_constraints_email` are read from the stored certificate itself.
 
