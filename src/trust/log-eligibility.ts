@@ -114,11 +114,22 @@ export function addedEntryNamesFingerprint(e: LogEntryRow, fingerprintSha256: st
  * Replay status events in log order. Over a re-enrolled CA's whole history,
  * the predecessor's "superseded" is followed by the successor's "reenrolled",
  * which carries the status on.
+ *
+ * A successor can be a CA that was first enrolled on its own (the same
+ * certificate uploaded as a new CA by mistake) and then adopted by a
+ * re-enrollment. Its status events from before its "reenrolled" entry (its
+ * own certificate_added) are replaced by the history it adopted, so they are
+ * skipped.
  */
 export function replayStatus(entries: LogEntryRow[]): LogStatus {
   let status: LogStatus = 'none';
   let beforeSuperseded: LogStatus = 'none';
+  const reenrolledAt = new Map<number, number>();
   for (const e of entries) {
+    if (e.check_type === 'certificate_reenrolled' && e.ca_id != null) reenrolledAt.set(e.ca_id, e.tree_position);
+  }
+  for (const e of entries) {
+    if (e.ca_id != null && e.tree_position < (reenrolledAt.get(e.ca_id) ?? -Infinity)) continue;
     switch (e.check_type) {
       case 'certificate_superseded':
         if (status === 'active' || status === 'probationary') { beforeSuperseded = status; status = 'superseded'; }

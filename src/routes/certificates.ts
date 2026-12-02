@@ -13,7 +13,7 @@
 import { Env, ParsedCertificate, CertificateAuthority, CertificateDetails, VerificationResult } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, MAX_CERT_SIZE, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
 import { checkRateLimit, safeDNSLookup, validateDomainStrict, normalizeHeaders, pagination, paginationFromURL, errorMessage } from "../utils";
-import { parseCertificate, certificateProfile } from "../certificate";
+import { parseCertificate, certificateProfile, publicKeyHex } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { ensureSchema } from "../db/schema";
@@ -175,6 +175,16 @@ export async function verifyCertificateConstraints(
   return { dnsVerifications, dnsResults, ipVerifications, ipResults };
 }
 
+/** An active or probationary CA, not yet re-enrolled, whose certificate has this certificate's key. */
+async function sameKeyCA(env: Env, pem: string): Promise<{ id: number; subject: string } | null> {
+  const key = publicKeyHex(pem);
+  const rows = await env.DB.prepare(`SELECT id, subject, pem_data FROM certificate_authorities
+    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL ORDER BY id`)
+    .all<{ id: number; subject: string; pem_data: string }>();
+  const match = rows.results.find(r => publicKeyHex(r.pem_data) === key);
+  return match ? { id: match.id, subject: match.subject } : null;
+}
+
 export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
   const responseHeaders = { ...corsHeaders, "Content-Type": "application/json" };
 
@@ -207,6 +217,22 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   if (existing) {
     return new Response(
       JSON.stringify({ error: "Certificate already exists in the trust store" }),
+      { status: 409, headers: responseHeaders }
+    );
+  }
+
+  // A reissued certificate of a CA already in the store (same key) is a
+  // re-enrollment, not a new CA: uploading it here would start it from zero
+  // and list the CA twice.
+  await ensureSchema(env);   // superseded_by
+  const sameKey = await sameKeyCA(env, parsed.pemData);
+  if (sameKey) {
+    return new Response(
+      JSON.stringify({
+        error: `CA ${sameKey.id} (${sameKey.subject}) already uses this key. To replace its certificate, ` +
+               `re-enroll it instead: POST /api/reenroll with certificate and ca_id=${sameKey.id}`,
+        reenroll_ca_id: sameKey.id
+      }),
       { status: 409, headers: responseHeaders }
     );
   }

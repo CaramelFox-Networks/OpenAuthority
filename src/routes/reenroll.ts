@@ -35,8 +35,30 @@ import { readCertificate, verifyCertificateConstraints } from "./certificates";
 // fingerprint), plus the new certificate's checks. The old CA leaves the next
 // release; the new one's eligibility replays the old one's history first.
 // The monitor re-checks the key and the narrowing from both certificates.
+//
+// Adoption: if the new certificate was already uploaded as a CA of its own
+// (through /api/upload, by mistake), that CA is re-enrolled into instead of a
+// new row: it takes the old CA's status and history the same way. Only a CA
+// that is still a fresh enrollment can be adopted: probationary, not part of a
+// re-enrollment, and with no status event but its certificate_added.
 
 class Conflict extends Error {}
+
+const STATUS_EVENT_SQL = `check_type IN ('certificate_added', 'certificate_promoted', 'constraints_reevaluated',
+  'certificate_revoked', 'certificate_expired', 'certificate_reinstated', 'certificate_superseded', 'certificate_reenrolled')`;
+
+/** Why an existing CA with the new certificate can't be adopted, or null if it can. */
+async function adoptionRefusal(env: Env, ca: CertificateAuthority): Promise<string | null> {
+  if (ca.superseded_by) return `it was itself re-enrolled as CA ${ca.superseded_by}`;
+  if (ca.status !== "probationary") return `it is ${ca.status}, and only a probationary CA can be adopted`;
+  const events = await env.DB.prepare(`SELECT check_type FROM verification_log WHERE ca_id = ? AND ${STATUS_EVENT_SQL}`)
+    .bind(ca.id).all<{ check_type: string }>();
+  const types = events.results.map(e => e.check_type);
+  if (types.length !== 1 || types[0] !== "certificate_added") {
+    return "its log history isn't a single enrollment";
+  }
+  return null;
+}
 
 const json = (body: unknown, status: number, headers: Record<string, string>) =>
   new Response(JSON.stringify(body), { status, headers });
@@ -73,6 +95,14 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
   if (next.fingerprint_sha512 === old.fingerprint_sha512) {
     return json({ error: "This is the certificate the CA already has" }, 409, headers);
   }
+  const existing = await env.DB.prepare("SELECT * FROM certificate_authorities WHERE fingerprint_sha512 = ?")
+    .bind(next.fingerprint_sha512).first<CertificateAuthority>();
+  if (existing) {
+    const why = await adoptionRefusal(env, existing);
+    if (why) {
+      return json({ error: `Certificate already exists in the trust store as CA ${existing.id}, which can't be adopted: ${why}` }, 409, headers);
+    }
+  }
   if (publicKeyHex(next.pemData) !== publicKeyHex(old.pem_data)) {
     return json({ error: "The new certificate must use the same key as the one it replaces" }, 400, headers);
   }
@@ -100,22 +130,28 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
       if (current?.superseded_by || (current?.status !== "active" && current?.status !== "probationary")) {
         throw new Conflict(`CA ${old.id} changed while re-enrolling; try again`);
       }
-      if (await env.DB.prepare("SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?")
-        .bind(next.fingerprint_sha512).first()) {
-        throw new Conflict("Certificate already exists in the trust store");
-      }
-      const row = await env.DB.prepare(`SELECT MAX(m) AS m FROM (
-        SELECT MAX(id) AS m FROM certificate_authorities
-        UNION ALL SELECT MAX(ca_id) FROM verification_log
-        UNION ALL SELECT MAX(ca_id) FROM verification_evidence)`).first<{ m: number | null }>();
-      newId = Number(row!.m) + 1;   // never empty: the old CA is there
       const now = new Date().toISOString();
-      const dnsEv = await Promise.all(dnsDocs.map(d => evidenceStatement(env, newId, d)));
-      const ipEv = await Promise.all(ipDocs.map(d => evidenceStatement(env, newId, d)));
-
-      return {
-        statements: [
-          env.DB.prepare(`
+      const present = await env.DB.prepare("SELECT * FROM certificate_authorities WHERE fingerprint_sha512 = ?")
+        .bind(next.fingerprint_sha512).first<CertificateAuthority>();
+      let successor;
+      if (existing) {
+        // Adopting: it must still be the fresh enrollment it was
+        if (!present || present.id !== existing.id || await adoptionRefusal(env, present)) {
+          throw new Conflict(`CA ${existing.id} changed while re-enrolling; try again`);
+        }
+        newId = existing.id;
+        successor = env.DB.prepare(`UPDATE certificate_authorities
+            SET status = ?, successful_verification_count = COALESCE(successful_verification_count, 0) + COALESCE(?, 0), last_check_at = ?
+            WHERE id = ? AND status = 'probationary' AND superseded_by IS NULL`)
+          .bind(old.status, old.successful_verification_count, now, newId);
+      } else {
+        if (present) throw new Conflict("Certificate already exists in the trust store");
+        const row = await env.DB.prepare(`SELECT MAX(m) AS m FROM (
+          SELECT MAX(id) AS m FROM certificate_authorities
+          UNION ALL SELECT MAX(ca_id) FROM verification_log
+          UNION ALL SELECT MAX(ca_id) FROM verification_evidence)`).first<{ m: number | null }>();
+        newId = Number(row!.m) + 1;   // never empty: the old CA is there
+        successor = env.DB.prepare(`
             INSERT INTO certificate_authorities (
               id, fingerprint_sha512, fingerprint_sha256, subject, issuer, serial_number,
               not_before, not_after, pem_data, name_constraints_dns, name_constraints_ip,
@@ -126,7 +162,14 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
             next.notBefore.toISOString(), next.notAfter.toISOString(), next.pemData,
             JSON.stringify(next.nameConstraints.permittedDNS), JSON.stringify(next.nameConstraints.permittedIP),
             now, now, now, old.status, old.successful_verification_count ?? 0
-          ),
+          );
+      }
+      const dnsEv = await Promise.all(dnsDocs.map(d => evidenceStatement(env, newId, d)));
+      const ipEv = await Promise.all(ipDocs.map(d => evidenceStatement(env, newId, d)));
+
+      return {
+        statements: [
+          successor,
           env.DB.prepare("UPDATE certificate_authorities SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL")
             .bind(newId, old.id),
           ...dnsEv.map(e => e.statement),
@@ -160,11 +203,14 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
 
   return json({
     success: true,
-    message: `CA ${old.id} re-enrolled as CA ${newId}, keeping its status (${old.status}) and history`,
+    message: existing
+      ? `CA ${old.id} re-enrolled into CA ${newId} (already enrolled with this certificate), keeping its status (${old.status}) and history`
+      : `CA ${old.id} re-enrolled as CA ${newId}, keeping its status (${old.status}) and history`,
     ca_id: newId,
     replaces: old.id,
+    adopted: Boolean(existing),
     fingerprint: next.fingerprint_sha512,
     subject: next.subject,
     verifications: { dns: dnsVerifications, ip: ipVerifications }
-  }, 201, { ...headers, "X-RateLimit-Remaining": String(rateLimit.remaining) });
+  }, existing ? 200 : 201, { ...headers, "X-RateLimit-Remaining": String(rateLimit.remaining) });
 }

@@ -185,6 +185,11 @@ The old certificate becomes `superseded` and leaves the next release; the new on
 log (`certificate_superseded`, `certificate_reenrolled`), and the monitor checks the key and the narrowing from the
 two certificates itself.
 
+Don't upload the reissued certificate through `/api/upload`: a certificate with the key of a CA already in the store is
+refused there (409, with `reenroll_ca_id`). If it was uploaded as a new CA before that check existed, re-enroll the
+old CA with the same certificate anyway: as long as the duplicate is still probationary with nothing in the log but
+its enrollment, it is adopted (200, `adopted: true`) and takes the old CA's status and history instead of a new row.
+
 ---
 
 ## Public API
