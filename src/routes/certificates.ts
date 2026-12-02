@@ -21,7 +21,7 @@ import { ensureSchema } from "../db/schema";
 class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility, REENROLLED_FROM } from '../trust';
-import { handleReenroll } from './reenroll';
+import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
 
 /**
  * Read and check the uploaded certificate (form field "certificate", PEM or
@@ -175,14 +175,12 @@ export async function verifyCertificateConstraints(
   return { dnsVerifications, dnsResults, ipVerifications, ipResults };
 }
 
-/** An active or probationary CA, not yet re-enrolled, whose certificate has this certificate's key. */
-async function sameKeyCA(env: Env, pem: string): Promise<{ id: number; subject: string } | null> {
+/** The active or probationary CAs, not yet re-enrolled, whose certificates have this certificate's key. */
+async function sameKeyCAs(env: Env, pem: string): Promise<CertificateAuthority[]> {
   const key = publicKeyHex(pem);
-  const rows = await env.DB.prepare(`SELECT id, subject, pem_data FROM certificate_authorities
-    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL ORDER BY id`)
-    .all<{ id: number; subject: string; pem_data: string }>();
-  const match = rows.results.find(r => publicKeyHex(r.pem_data) === key);
-  return match ? { id: match.id, subject: match.subject } : null;
+  const rows = await env.DB.prepare(`SELECT * FROM certificate_authorities
+    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL ORDER BY id`).all<CertificateAuthority>();
+  return rows.results.filter(r => publicKeyHex(r.pem_data) === key);
 }
 
 export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
@@ -210,31 +208,40 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   if (read instanceof Response) return read;
   const parsed = read;
 
+  await ensureSchema(env);   // superseded_by
   const existing = await env.DB.prepare(
-    "SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?"
-  ).bind(parsed.fingerprint_sha512).first();
+    "SELECT * FROM certificate_authorities WHERE fingerprint_sha512 = ?"
+  ).bind(parsed.fingerprint_sha512).first<CertificateAuthority>();
+  // Active or probationary CAs, not yet re-enrolled, with this certificate's key
+  const sameKey = (await sameKeyCAs(env, parsed.pemData)).filter(c => c.id !== existing?.id);
 
   if (existing) {
+    // A reissued certificate that was enrolled as a CA of its own, before
+    // uploads recognized reissues: uploading it again re-enrolls the CA it
+    // duplicates into it, if it is still a fresh enrollment.
+    const older = sameKey.filter(c => c.id < existing.id);
+    if (older.length === 1 && !(await adoptionRefusal(env, existing))) {
+      return reenrollInto(env, older[0], parsed, existing, responseHeaders, rateLimit.remaining);
+    }
     return new Response(
       JSON.stringify({ error: "Certificate already exists in the trust store" }),
       { status: 409, headers: responseHeaders }
     );
   }
 
-  // A reissued certificate of a CA already in the store (same key) is a
-  // re-enrollment, not a new CA: uploading it here would start it from zero
-  // and list the CA twice.
-  await ensureSchema(env);   // superseded_by
-  const sameKey = await sameKeyCA(env, parsed.pemData);
-  if (sameKey) {
+  // A reissued certificate of a CA in the store (same key) replaces that CA's
+  // certificate and keeps its standing, rather than enrolling a second CA.
+  if (sameKey.length > 1) {
     return new Response(
       JSON.stringify({
-        error: `CA ${sameKey.id} (${sameKey.subject}) already uses this key. To replace its certificate, ` +
-               `re-enroll it instead: POST /api/reenroll with certificate and ca_id=${sameKey.id}`,
-        reenroll_ca_id: sameKey.id
+        error: `CAs ${sameKey.map(c => c.id).join(", ")} all use this key, so it isn't clear which one this certificate ` +
+               "replaces. Re-enroll one of them: POST /api/reenroll with certificate and ca_id."
       }),
       { status: 409, headers: responseHeaders }
     );
+  }
+  if (sameKey.length === 1) {
+    return reenrollInto(env, sameKey[0], parsed, null, responseHeaders, rateLimit.remaining);
   }
 
   const verified = await verifyCertificateConstraints(env, parsed, responseHeaders, true);

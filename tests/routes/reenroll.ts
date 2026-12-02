@@ -110,29 +110,81 @@ describe("re-enrollment", () => {
   });
 });
 
-describe("a reissued certificate uploaded as a new CA", () => {
-  it("is refused by /api/upload, which points to re-enrollment", async () => {
-    const form = new FormData();
-    form.append("certificate", new File([narrower], "ca.pem"));
-    const res = await worker.fetch(new Request("https://x/api/upload", { method: "POST", body: form }), env);
-    expect(res.status).toBe(409);
-    const body = await res.json() as any;
-    expect(body.reenroll_ca_id).toBe(old.id);
-    expect(body.error).toMatch(new RegExp(`^CA ${old.id} \\(.*\\) already uses this key\\. .*ca_id=${old.id}$`));
-    expect(verifyDNSTXT).not.toHaveBeenCalled();
+async function upload(pem: string) {
+  const form = new FormData();
+  form.append("certificate", new File([pem], "ca.pem"));
+  const res = await worker.fetch(new Request("https://x/api/upload", { method: "POST", body: form }), env);
+  return { status: res.status, body: await res.json() as any };
+}
+
+describe("/api/upload recognizes a reissued certificate", () => {
+  it("re-enrolls the CA with the same key, keeping its status and history", async () => {
+    const r = await upload(narrower);
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ success: true, reenrolled: true, adopted: false, replaces: old.id });
+    expect(r.body.message).toMatch(new RegExp(`^CA ${old.id} re-enrolled as CA ${r.body.ca_id}, keeping its status \\(active\\)`));
+    expect(ca(r.body.ca_id)).toMatchObject({ status: "active" });
+    expect(ca(old.id).superseded_by).toBe(r.body.ca_id);
+    expect(log().slice(-3).map(e => e.check_type)).toEqual(["certificate_superseded", "certificate_reenrolled", "dns"]);
+    expect(verifyDNSTXT).toHaveBeenCalledTimes(1);
+    await createCheckpoint(env);
+    expect((await json("/api/certificates")).certificates.map((c: any) => c.id)).toEqual([r.body.ca_id]);
   });
 
-  /** Upload `pem` as a CA of its own, the way it happened before /api/upload refused it. */
+  it("refuses a reissue that grants more, without enrolling it", async () => {
+    const wider = await makeCA([{ dns: "example.com" }, { dns: "other.test" }], [V4_ALL, V6_ALL], { serialNumber: "0c" });
+    const r = await upload(wider);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(new RegExp(`^This certificate has the key of CA ${old.id}, so it can only replace`));
+    expect(r.body.broadenings).toEqual(['permitted DNS name "other.test" was not permitted before']);
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM certificate_authorities").get()).toEqual({ n: 1 });
+  });
+
+  it("leaves a certificate with a new key to a normal enrollment", async () => {
+    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 });
+    const r = await upload(rsa);
+    expect(r.status).toBe(201);
+    expect(r.body.reenrolled).toBeUndefined();
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
+});
+
+describe("a reissued certificate enrolled as a new CA", () => {
+  /** Enroll `pem` as a CA of its own, the way uploads did before they recognized reissues. */
   async function uploadedSeparately(pem: string): Promise<number> {
     db.raw.prepare("UPDATE certificate_authorities SET status = 'revoked' WHERE id = ?").run(old.id);
-    const form = new FormData();
-    form.append("certificate", new File([pem], "ca.pem"));
-    const res = await worker.fetch(new Request("https://x/api/upload", { method: "POST", body: form }), env);
+    const r = await upload(pem);
     db.raw.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").run(old.id);
-    expect(res.status).toBe(201);
-    const fp = (await res.json() as any).fingerprint;
-    return (db.raw.prepare("SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?").get(fp) as any).id;
+    expect(r.status).toBe(201);
+    expect(r.body.reenrolled).toBeUndefined();
+    return (db.raw.prepare("SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?").get(r.body.fingerprint) as any).id;
   }
+
+  it("is adopted by uploading it again", async () => {
+    const dup = await uploadedSeparately(narrower);
+    const r = await upload(narrower);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, reenrolled: true, adopted: true, ca_id: dup, replaces: old.id });
+    expect(ca(dup).status).toBe("active");
+    expect(ca(old.id).superseded_by).toBe(dup);
+    // ...once: now it is simply a CA that exists
+    expect(await upload(narrower)).toEqual({ status: 409, body: { error: "Certificate already exists in the trust store" } });
+  });
+
+  it("makes a further upload with the key ambiguous, and leaves it to /api/reenroll", async () => {
+    const dup = await uploadedSeparately(narrower);
+    const again = await makeCA([{ dns: "www.example.com" }], [V4_ALL, V6_ALL], { serialNumber: "0b" });
+    const r = await upload(again);
+    expect(r).toEqual({ status: 409, body: { error: `CAs ${old.id}, ${dup} all use this key, so it isn't clear which one ` +
+      "this certificate replaces. Re-enroll one of them: POST /api/reenroll with certificate and ca_id." } });
+  });
+
+  it("can't be adopted by an upload once it has a history of its own", async () => {
+    const dup = await uploadedSeparately(narrower);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").run(dup);
+    expect((await upload(narrower)).status).toBe(409);
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
 
   it("is adopted by re-enrolling the old CA into it, keeping the old CA's status and history", async () => {
     const dup = await uploadedSeparately(narrower);

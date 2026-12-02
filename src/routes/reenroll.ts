@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { Env, CertificateAuthority } from "../types";
+import { Env, CertificateAuthority, ParsedCertificate } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS } from "../config";
 import { checkRateLimit } from "../utils";
 import { parseCertificate, constraintBroadenings, publicKeyHex } from "../certificate";
@@ -17,7 +17,9 @@ import { readCertificate, verifyCertificateConstraints } from "./certificates";
 // CERTIFICATE RE-ENROLLMENT
 // ============================================================
 //
-// POST /api/reenroll (multipart: certificate, ca_id)
+// POST /api/reenroll (multipart: certificate, ca_id), or simply POST /api/upload:
+// an upload with the key of a CA in the store is recognized as a reissue and
+// re-enrolls that CA (see handleUpload).
 //
 // A CA replaces its certificate with a reissued one and keeps its standing
 // (status, probation progress, check history), instead of enrolling again
@@ -36,8 +38,8 @@ import { readCertificate, verifyCertificateConstraints } from "./certificates";
 // release; the new one's eligibility replays the old one's history first.
 // The monitor re-checks the key and the narrowing from both certificates.
 //
-// Adoption: if the new certificate was already uploaded as a CA of its own
-// (through /api/upload, by mistake), that CA is re-enrolled into instead of a
+// Adoption: if the new certificate was already enrolled as a CA of its own
+// (uploaded before /api/upload recognized reissues), that CA is re-enrolled into instead of a
 // new row: it takes the old CA's status and history the same way. Only a CA
 // that is still a fresh enrollment can be adopted: probationary, not part of a
 // re-enrollment, and with no status event but its certificate_added.
@@ -48,7 +50,7 @@ const STATUS_EVENT_SQL = `check_type IN ('certificate_added', 'certificate_promo
   'certificate_revoked', 'certificate_expired', 'certificate_reinstated', 'certificate_superseded', 'certificate_reenrolled')`;
 
 /** Why an existing CA with the new certificate can't be adopted, or null if it can. */
-async function adoptionRefusal(env: Env, ca: CertificateAuthority): Promise<string | null> {
+export async function adoptionRefusal(env: Env, ca: CertificateAuthority): Promise<string | null> {
   if (ca.superseded_by) return `it was itself re-enrolled as CA ${ca.superseded_by}`;
   if (ca.status !== "probationary") return `it is ${ca.status}, and only a probationary CA can be adopted`;
   const events = await env.DB.prepare(`SELECT check_type FROM verification_log WHERE ca_id = ? AND ${STATUS_EVENT_SQL}`)
@@ -106,11 +108,26 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
   if (publicKeyHex(next.pemData) !== publicKeyHex(old.pem_data)) {
     return json({ error: "The new certificate must use the same key as the one it replaces" }, 400, headers);
   }
+  return reenrollInto(env, old, next, existing, headers, rateLimit.remaining);
+}
+
+/**
+ * Re-enroll `old` (active or probationary, not superseded) with `next`, a
+ * certificate with the same key: into `existing` if that is a CA already
+ * holding `next` that can be adopted (checked by the caller), otherwise as a
+ * new CA. Used by /api/reenroll and by /api/upload when it recognizes a
+ * reissued certificate.
+ */
+export async function reenrollInto(
+  env: Env, old: CertificateAuthority, next: ParsedCertificate, existing: CertificateAuthority | null,
+  headers: Record<string, string>, rateLimitRemaining: number
+): Promise<Response> {
   const prev = await parseCertificate(old.pem_data);
   const broadenings = constraintBroadenings(prev.nameConstraints, next.nameConstraints);
   if (broadenings.length > 0) {
     return json({
-      error: "Re-enrollment can only narrow a CA's name constraints. Enroll the certificate as a new CA instead.",
+      error: `This certificate has the key of CA ${old.id}, so it can only replace that CA's certificate, and a ` +
+             "replacement can only narrow the name constraints. A certificate that grants more needs a new key.",
       broadenings
     }, 400, headers);
   }
@@ -208,9 +225,10 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
       : `CA ${old.id} re-enrolled as CA ${newId}, keeping its status (${old.status}) and history`,
     ca_id: newId,
     replaces: old.id,
+    reenrolled: true,
     adopted: Boolean(existing),
     fingerprint: next.fingerprint_sha512,
     subject: next.subject,
     verifications: { dns: dnsVerifications, ip: ipVerifications }
-  }, existing ? 200 : 201, { ...headers, "X-RateLimit-Remaining": String(rateLimit.remaining) });
+  }, existing ? 200 : 201, { ...headers, "X-RateLimit-Remaining": String(rateLimitRemaining) });
 }
