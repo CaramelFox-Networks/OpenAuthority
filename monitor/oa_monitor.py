@@ -1440,9 +1440,15 @@ STATUS_EVENTS = ("certificate_added", "certificate_promoted", "constraints_reeva
 
 def replay_status(entries: list[dict]) -> str:
     """Over a re-enrolled CA's whole history, the predecessor's "superseded" is followed by the
-    successor's "reenrolled", which carries the status on."""
+    successor's "reenrolled", which carries the status on. A successor that was first enrolled on its
+    own and then adopted by a re-enrollment: its status events before its "reenrolled" entry are
+    replaced by the history it adopted, so they are skipped."""
     status, before_superseded = "none", "none"
+    reenrolled_at = {e["ca_id"]: e["tree_position"] for e in entries
+                     if e["check_type"] == "certificate_reenrolled" and e.get("ca_id") is not None}
     for e in entries:
+        if e.get("ca_id") in reenrolled_at and e["tree_position"] < reenrolled_at[e["ca_id"]]:
+            continue
         t = e["check_type"]
         if t == "certificate_superseded":
             if status in ("active", "probationary"):

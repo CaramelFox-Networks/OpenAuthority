@@ -43,6 +43,14 @@
 - Eligibility, release evidence and the monitor follow a CA's history across re-enrollments. The monitor checks each
   re-enrollment's key and narrowing from both certificates.
 - New column `certificate_authorities.superseded_by`, added by the Worker itself (no migration).
+- **`/api/upload` recognizes reissues**: a certificate with the key of an active or probationary CA re-enrolls that
+  CA (`reenrolled: true`, `replaces`), so the website's upload form handles reissues with no separate step. A reissue
+  that grants more is refused with its `broadenings`; if several CAs share the key, `/api/reenroll` with `ca_id` says
+  which.
+- A reissued certificate already enrolled as a CA of its own can be adopted, by uploading it again or re-enrolling the
+  original CA with it: the duplicate (still probationary, nothing in the log but its enrollment) takes the original's
+  status and history. Status replay, in the Worker and the monitor, skips an adopted CA's own status events from
+  before its `certificate_reenrolled` entry.
 
 ### Exports: trust purposes and strictness
 - **CAs are trusted for TLS only**, plus S/MIME for a CA with permitted email constraints (which must fall under

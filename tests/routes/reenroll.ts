@@ -110,6 +110,140 @@ describe("re-enrollment", () => {
   });
 });
 
+async function upload(pem: string) {
+  const form = new FormData();
+  form.append("certificate", new File([pem], "ca.pem"));
+  const res = await worker.fetch(new Request("https://x/api/upload", { method: "POST", body: form }), env);
+  return { status: res.status, body: await res.json() as any };
+}
+
+describe("/api/upload recognizes a reissued certificate", () => {
+  it("re-enrolls the CA with the same key, keeping its status and history", async () => {
+    const r = await upload(narrower);
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ success: true, reenrolled: true, adopted: false, replaces: old.id });
+    expect(r.body.message).toMatch(new RegExp(`^CA ${old.id} re-enrolled as CA ${r.body.ca_id}, keeping its status \\(active\\)`));
+    expect(ca(r.body.ca_id)).toMatchObject({ status: "active" });
+    expect(ca(old.id).superseded_by).toBe(r.body.ca_id);
+    expect(log().slice(-3).map(e => e.check_type)).toEqual(["certificate_superseded", "certificate_reenrolled", "dns"]);
+    expect(verifyDNSTXT).toHaveBeenCalledTimes(1);
+    await createCheckpoint(env);
+    expect((await json("/api/certificates")).certificates.map((c: any) => c.id)).toEqual([r.body.ca_id]);
+  });
+
+  it("refuses a reissue that grants more, without enrolling it", async () => {
+    const wider = await makeCA([{ dns: "example.com" }, { dns: "other.test" }], [V4_ALL, V6_ALL], { serialNumber: "0c" });
+    const r = await upload(wider);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(new RegExp(`^This certificate has the key of CA ${old.id}, so it can only replace`));
+    expect(r.body.broadenings).toEqual(['permitted DNS name "other.test" was not permitted before']);
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM certificate_authorities").get()).toEqual({ n: 1 });
+  });
+
+  it("leaves a certificate with a new key to a normal enrollment", async () => {
+    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 });
+    const r = await upload(rsa);
+    expect(r.status).toBe(201);
+    expect(r.body.reenrolled).toBeUndefined();
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
+});
+
+describe("a reissued certificate enrolled as a new CA", () => {
+  /** Enroll `pem` as a CA of its own, the way uploads did before they recognized reissues. */
+  async function uploadedSeparately(pem: string): Promise<number> {
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'revoked' WHERE id = ?").run(old.id);
+    const r = await upload(pem);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").run(old.id);
+    expect(r.status).toBe(201);
+    expect(r.body.reenrolled).toBeUndefined();
+    return (db.raw.prepare("SELECT id FROM certificate_authorities WHERE fingerprint_sha512 = ?").get(r.body.fingerprint) as any).id;
+  }
+
+  it("is adopted by uploading it again", async () => {
+    const dup = await uploadedSeparately(narrower);
+    const r = await upload(narrower);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, reenrolled: true, adopted: true, ca_id: dup, replaces: old.id });
+    expect(ca(dup).status).toBe("active");
+    expect(ca(old.id).superseded_by).toBe(dup);
+    // ...once: now it is simply a CA that exists
+    expect(await upload(narrower)).toEqual({ status: 409, body: { error: "Certificate already exists in the trust store" } });
+  });
+
+  it("makes a further upload with the key ambiguous, and leaves it to /api/reenroll", async () => {
+    const dup = await uploadedSeparately(narrower);
+    const again = await makeCA([{ dns: "www.example.com" }], [V4_ALL, V6_ALL], { serialNumber: "0b" });
+    const r = await upload(again);
+    expect(r).toEqual({ status: 409, body: { error: `CAs ${old.id}, ${dup} all use this key, so it isn't clear which one ` +
+      "this certificate replaces. Re-enroll one of them: POST /api/reenroll with certificate and ca_id." } });
+  });
+
+  it("can't be adopted by an upload once it has a history of its own", async () => {
+    const dup = await uploadedSeparately(narrower);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").run(dup);
+    expect((await upload(narrower)).status).toBe(409);
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
+
+  it("is adopted by re-enrolling the old CA into it, keeping the old CA's status and history", async () => {
+    const dup = await uploadedSeparately(narrower);
+    expect(ca(dup)).toMatchObject({ status: "probationary" });
+    db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 1 WHERE id = ?").run(dup);
+
+    const r = await reenroll(narrower);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ success: true, adopted: true, ca_id: dup, replaces: old.id });
+    expect(ca(dup)).toMatchObject({ status: "active", successful_verification_count: ca(old.id).successful_verification_count + 1 });
+    expect(ca(old.id).superseded_by).toBe(dup);
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM certificate_authorities").get()).toEqual({ n: 2 });
+    expect(log().slice(-3).map(e => [e.ca_id, e.check_type])).toEqual([
+      [old.id, "certificate_superseded"], [dup, "certificate_reenrolled"], [dup, "dns"]
+    ]);
+
+    await createCheckpoint(env);
+    const after = await json(`/api/certificate/${dup}`);
+    expect(after).toMatchObject({ status: "active", reenrolled_from: old.id });
+    expect(after.eligibility_status.eligible_for_export).toBe(true);
+    expect((await json("/api/certificates")).certificates.map((c: any) => c.id)).toEqual([dup]);
+    const rel = (await publishLatestRelease(env))!;
+    expect(rel.manifest.certificates.map(c => c.ca_id)).toEqual([dup]);
+    expect((await verifyRelease(rel, env.SIGNING_PUBLIC_KEY)).valid).toBe(true);
+  });
+
+  it("can't be adopted once it has a history of its own", async () => {
+    const dup = await uploadedSeparately(narrower);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").run(dup);
+    expect((await reenroll(narrower)).body.error).toBe(
+      `Certificate already exists in the trust store as CA ${dup}, which can't be adopted: it is active, and only a probationary CA can be adopted`);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'probationary', superseded_by = ? WHERE id = ?").run(old.id, dup);
+    expect((await reenroll(narrower)).body.error).toMatch(new RegExp(`can't be adopted: it was itself re-enrolled as CA ${old.id}$`));
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
+
+  it("is refused if the adopted CA changes during the re-enrollment", async () => {
+    const dup = await uploadedSeparately(narrower);
+    vi.mocked(verifyDNSTXT).mockImplementation(async (d: string) => {
+      db.raw.prepare("UPDATE certificate_authorities SET status = 'revoked' WHERE id = ?").run(dup);
+      return { success: true, domain: d, resolverResults: [] } as any;
+    });
+    expect(await reenroll(narrower)).toEqual({ status: 409, body: { error: `CA ${dup} changed while re-enrolling; try again` } });
+    expect(ca(old.id).superseded_by).toBeNull();
+  });
+
+  it("is refused if the certificate is uploaded during the re-enrollment", async () => {
+    vi.mocked(verifyDNSTXT).mockImplementation(async (d: string) => {
+      const p = await parseCertificate(narrower);
+      db.raw.prepare(`INSERT INTO certificate_authorities (fingerprint_sha512, fingerprint_sha256, subject, issuer, serial_number,
+        not_before, not_after, pem_data, name_constraints_dns, name_constraints_ip, verified_at, last_check_at, status)
+        VALUES (?, ?, 'CN=x', 'CN=x', '0a', 'x', 'x', ?, '[]', '[]', 'x', 'x', 'probationary')`)
+        .run(p.fingerprint_sha512, p.fingerprint_sha256, narrower);
+      return { success: true, domain: d, resolverResults: [] } as any;
+    });
+    expect(await reenroll(narrower)).toEqual({ status: 409, body: { error: "Certificate already exists in the trust store" } });
+  });
+});
+
 describe("re-enrollment with IP ranges", () => {
   it("verifies each permitted range again, by RDAP", async () => {
     const range = { ip: [192, 0, 2, 0, 255, 255, 255, 0] };
@@ -146,7 +280,8 @@ describe("re-enrollment is refused", () => {
       not_before, not_after, pem_data, name_constraints_dns, name_constraints_ip, verified_at, last_check_at, status)
       VALUES (?, ?, 'CN=x', 'CN=x', '0a', 'x', 'x', ?, '[]', '[]', 'x', 'x', 'probationary')`)
       .run(p.fingerprint_sha512, p.fingerprint_sha256, narrower);
-    expect(await reenroll(narrower)).toEqual({ status: 409, body: { error: "Certificate already exists in the trust store" } });
+    expect(await reenroll(narrower)).toEqual({ status: 409, body: {
+      error: "Certificate already exists in the trust store as CA 2, which can't be adopted: its log history isn't a single enrollment" } });
   });
 
   it("with a different key", async () => {

@@ -177,13 +177,22 @@ exports) can reissue its root excluding them. The new certificate must:
 - pass the same checks as an enrollment, so publish the TXT record for the **new** fingerprint first (keep the old
   one until the re-enrollment is done).
 
+Upload it the same way as a new CA (the website's upload form, or `/api/upload`). A certificate with the key of a CA
+already in the store is recognized as a reissue and re-enrolls that CA (the response has `reenrolled: true` and
+`replaces`). `POST /api/reenroll` does the same with an explicit CA id, for when several CAs share the key:
+
 ```bash
 curl -F certificate=@reissued-ca.pem -F ca_id=<id> https://openauthority.dev/api/reenroll
 ```
 
 The old certificate becomes `superseded` and leaves the next release; the new one takes its place. Both are in the
 log (`certificate_superseded`, `certificate_reenrolled`), and the monitor checks the key and the narrowing from the
-two certificates itself.
+two certificates itself. A reissue that grants more than the old certificate is refused (400, with the
+`broadenings`).
+
+A reissued certificate enrolled as a separate CA before uploads recognized reissues can be uploaded again: while that
+duplicate is still probationary with nothing in the log but its enrollment, the original CA is re-enrolled into it
+(200, `adopted: true`), so it takes the original's status and history.
 
 ---
 
@@ -205,7 +214,7 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
-| `POST /upload` | Submits a CA (multipart field `certificate`) |
+| `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
 
 Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject, fingerprints, status and dates:

@@ -230,10 +230,14 @@ class Deployment:
         self.cas.append(ca)
         return ca
 
-    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None):
-        """Re-enroll `old` as `ca_id` (the same key unless given), as src/routes/reenroll.ts logs it."""
+    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None, uploaded_at=None):
+        """Re-enroll `old` as `ca_id` (the same key unless given), as src/routes/reenroll.ts logs it.
+        With `uploaded_at`, the new certificate was first uploaded as a CA of its own, then adopted."""
         new = self.make_ca(now, ca_id, key or old["key"], permitted, excluded)
         pending = self.__dict__.setdefault("pending", [])
+        if uploaded_at is not None:
+            pending.append((uploaded_at, ca_id, "certificate_added", "Certificate added to trust store. "
+                            f"Subject: {new['subject']}, Fingerprint: {new['fingerprint_sha256']}", True))
         pending.append((now, old["id"], "certificate_superseded",
                         f"Superseded by CA {ca_id} (Fingerprint: {new['fingerprint_sha256']})", True))
         pending.append((now + timedelta(seconds=1), ca_id, "certificate_reenrolled",

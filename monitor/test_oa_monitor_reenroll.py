@@ -83,6 +83,12 @@ class Reenrollment(unittest.TestCase):
         self.assertEqual(failed(rep), [], rep.text())
         self.assertEqual(self.result(rep).detail, "2 re-enrollment(s)")
 
+    def test_a_certificate_uploaded_as_a_new_ca_and_then_adopted(self):
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        rep, _ = run(self.deployment(uploaded_at=now - timedelta(hours=1, minutes=30)), full=True)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertEqual(self.result(rep).detail, "1 re-enrollment(s)")
+
     def test_a_log_without_reenrollments_has_nothing_to_check(self):
         rep, _ = run(Deployment())
         self.assertFalse(any(c.label == LABEL for c in rep.checks))
@@ -127,6 +133,13 @@ class Rules(unittest.TestCase):
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "active")
         self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_revoked"),
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "revoked")
+
+    def test_an_adopted_ca_skips_its_own_status_before_the_reenrollment(self):
+        ev = lambda ca, pos, t: {"ca_id": ca, "tree_position": pos, "check_type": t, "details": ""}
+        h = [ev(1, 0, "certificate_added"), ev(1, 3, "certificate_promoted"), ev(2, 5, "certificate_added"),
+             ev(1, 7, "certificate_superseded"), ev(2, 8, "certificate_reenrolled")]
+        self.assertEqual(M.replay_status(h), "active")
+        self.assertEqual(M.replay_status(h + [ev(2, 9, "certificate_revoked")]), "revoked")
 
     def test_history_follows_predecessors_once(self):
         e = lambda ca, pos, t="dns", d="": {"ca_id": ca, "tree_position": pos, "check_type": t, "details": d}
