@@ -114,12 +114,20 @@ python3 -m unittest discover -s monitor -v
 pip install -r monitor/requirements-dev.txt
 python3 -m coverage run --branch --include=monitor/oa_*.py,monitor/notify_discord.py -m unittest discover -s monitor
 python3 -m coverage report -m --fail-under=100
+
+# property-based tests at length (CI runs 300 examples per property)
+HYPOTHESIS_PROFILE=fuzz python3 -m unittest monitor/test_fuzz.py
+
+# mutation testing (setup.cfg sets the scope; about an hour)
+cd monitor && mutmut run && mutmut results
 ```
 
 The end-to-end tests build a synthetic OpenAuthority + Rekor + TUF deployment in memory, with real signatures, and
 check that the monitor passes it and catches edited entries, rewritten history, removed checkpoints, re-dated
 checkpoints, late anchors, forked Rekor entries, key swaps, a changed genesis and an untrusted Rekor key.
-`test_conformance.py` checks the monitor against the vectors in [`conformance/`](../conformance/README.md), which the
+`test_fuzz.py` feeds the DNS, DNSSEC and certificate parsers random and mutated input (they may only raise
+`ValueError` or `DnssecError`, which the checks report), checks TXT parsing against dnspython, and checks JCS and the
+Merkle proofs by their properties. `test_conformance.py` checks the monitor against the vectors in [`conformance/`](../conformance/README.md), which the
 Worker's tests also use. `test_oa_monitor_paths.py` makes every other check fail by the change it exists to catch, and covers the HTTP
 transport and the command line. `test_oa_monitor_dnssec.py` builds signed zones with dnspython (an independent
 implementation, test-only) for every algorithm and failure, and validates real captured answers for the live zones. RFC 3161 verification is tested against a real DigiCert token from the live log.

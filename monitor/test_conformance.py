@@ -20,7 +20,15 @@ import oa_dns as D
 import oa_merkle as ML
 import oa_rules as RU
 
-VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "conformance")
+def _vectors_dir() -> str:
+    # ../conformance from monitor/; mutation testing runs a copy of the tests one directory deeper
+    d = os.path.dirname(os.path.abspath(__file__))
+    while not os.path.isdir(os.path.join(d, "conformance")) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    return os.path.join(d, "conformance")
+
+
+VECTORS = _vectors_dir()
 
 
 def load(name):

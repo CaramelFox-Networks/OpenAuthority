@@ -1065,7 +1065,11 @@ def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
             problems.append(f"{label}: a certificate is not the one the log names"); continue
         spki = lambda der: x509.load_der_x509_certificate(der).public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        if spki(old_der) != spki(new_der):
+        try:
+            same_key = spki(old_der) == spki(new_der)
+        except (ValueError, x509.InvalidVersion):
+            problems.append(f"{label}: a certificate can't be parsed"); continue
+        if not same_key:
             problems.append(f"{label}: a different key than CA {old_id}")
         wider = constraint_broadenings(name_constraints(old_der), name_constraints(new_der))
         if wider:

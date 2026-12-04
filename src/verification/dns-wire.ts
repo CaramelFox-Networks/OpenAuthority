@@ -30,7 +30,7 @@ const DNS_LIMITS = {
 // DNS PARSER HARDENING: Error Type
 // ============================================================================
 
-class DNSParseError extends Error {
+export class DNSParseError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DNSParseError';

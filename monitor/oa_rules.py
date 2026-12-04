@@ -133,7 +133,7 @@ def certificate_scope_and_purposes(der: bytes) -> tuple[str, list[str]]:
     try:
         nc = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.NameConstraints).value
         permitted, excluded = list(nc.permitted_subtrees or []), list(nc.excluded_subtrees or [])
-    except (ValueError, x509.ExtensionNotFound):
+    except (ValueError, x509.InvalidVersion, x509.ExtensionNotFound):   # unreadable: no constraints
         permitted, excluded = [], []
     ips = lambda names: {n.value for n in names if isinstance(n, x509.IPAddress)}
     if ips(permitted):
@@ -186,7 +186,7 @@ def name_constraints(der: bytes) -> dict[str, list]:
     try:
         nc = x509.load_der_x509_certificate(der).extensions.get_extension_for_class(x509.NameConstraints).value
         lists = {"permitted": list(nc.permitted_subtrees or []), "excluded": list(nc.excluded_subtrees or [])}
-    except (ValueError, x509.ExtensionNotFound):
+    except (ValueError, x509.InvalidVersion, x509.ExtensionNotFound):   # unreadable: no constraints
         lists = {"permitted": [], "excluded": []}
     out: dict[str, list] = {}
     for side, names in lists.items():

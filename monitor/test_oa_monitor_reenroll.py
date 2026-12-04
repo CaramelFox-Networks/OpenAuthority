@@ -70,6 +70,19 @@ class Reenrollment(unittest.TestCase):
         dep.cas = [c for c in dep.cas if c["id"] != 10]
         self.assertIn("CA 11: a certificate is not retrievable", self.result(run(dep)[0]).detail)
 
+    def test_an_unparsable_certificate_fails_the_check_without_stopping_the_run(self):
+        import base64
+        import hashlib
+        import re
+        dep = self.deployment()
+        der = base64.b64decode("".join(self.new["pem"].strip().splitlines()[1:-1]))
+        bad = der.replace(bytes.fromhex("a003020102"), bytes.fromhex("a003020105"), 1)   # X.509 version 6
+        self.new["pem"] = ("-----BEGIN CERTIFICATE-----\n" + base64.b64encode(bad).decode()
+                           + "\n-----END CERTIFICATE-----\n")
+        re_ = next(e for e in dep.entries if e["check_type"] == "certificate_reenrolled")
+        re_["details"] = re.sub(r"(Fingerprint: )[0-9a-f]{64}", r"\g<1>" + hashlib.sha256(bad).hexdigest(), re_["details"])
+        self.assertIn("CA 11: a certificate can't be parsed", self.result(run(dep)[0]).detail)
+
     def test_a_chain_of_reenrollments_from_an_unconstrained_certificate(self):
         dep = Deployment()
         now = datetime.now(timezone.utc) - timedelta(minutes=5)

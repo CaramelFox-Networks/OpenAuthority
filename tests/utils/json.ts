@@ -102,3 +102,31 @@ describe("json edge coverage", () => {
     ).toThrow();
   });
 });
+// Cases mutation testing found untested (each was a surviving mutant)
+describe("canonicalizeJSON limits and errors", () => {
+  const nested = (depth: number, make: (inner: unknown) => unknown) => {
+    let v: unknown = 1;
+    for (let i = 0; i < depth; i++) v = make(v);
+    return v;
+  };
+
+  it("allows exactly the maximum depth, in objects and in arrays", () => {
+    expect(() => canonicalizeJSON(nested(100, v => ({ a: v })))).not.toThrow();
+    expect(() => canonicalizeJSON(nested(101, v => ({ a: v })))).toThrow(/max recursion depth of 100/);
+    expect(() => canonicalizeJSON(nested(101, v => [v]))).toThrow(/max recursion depth of 100/);
+  });
+
+  it("names what it rejects", () => {
+    expect(() => canonicalizeJSON(NaN)).toThrow("NaN and Infinity are not permitted in canonical JSON");
+    expect(() => canonicalizeJSON(undefined)).toThrow("Unsupported type for JSON canonicalization: undefined");
+    expect(() => canonicalizeString("a\uD800")).toThrow("Invalid Unicode: lone high surrogate at end of string");
+  });
+
+  it("rejects every unpaired surrogate, up to the ends of the range", () => {
+    expect(() => canonicalizeString("\uD800")).toThrow("high surrogate not followed by low surrogate");
+    expect(() => canonicalizeString("\uDBFF\uDBFF")).toThrow("high surrogate not followed by low surrogate");
+    expect(() => canonicalizeString("\uDFFF")).toThrow("lone low surrogate");
+    expect(canonicalizeString("􏿿")).toBe('"􏿿"');
+    expect(canonicalizeString("")).toBe('""');
+  });
+});

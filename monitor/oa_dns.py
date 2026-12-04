@@ -39,12 +39,16 @@ def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
             break
         if n & 0xC0 == 0xC0:
             # A pointer always ends the name (it may follow some labels)
+            if off + 1 >= len(data):
+                raise ValueError("bad name")
             ptr = ((n & 0x3F) << 8) | data[off + 1]
             end = off + 2
             name, _ = _dns_name(data, ptr, depth + 1)
             labels.append(name)
             off = None
             break
+        if n & 0xC0 or off + 1 + n > len(data):
+            raise ValueError("bad name")
         labels.append(data[off + 1:off + 1 + n].decode("ascii", "replace"))
         off += 1 + n
     return ".".join(l for l in labels if l), (end if end is not None else off)
@@ -64,15 +68,21 @@ def parse_dns_txt(data: bytes) -> dict:
     txt, sigs = [], 0
     for _ in range(an):
         _, off = _dns_name(data, off)
+        if off + 10 > len(data):
+            raise ValueError("truncated record")
         rtype = (data[off] << 8) | data[off + 1]
         rdlen = (data[off + 8] << 8) | data[off + 9]
         rd = data[off + 10: off + 10 + rdlen]
+        if len(rd) != rdlen:
+            raise ValueError("truncated RDATA")
         off += 10 + rdlen
         if rtype == 46:
             sigs += 1
         elif rtype == 16:
             parts, i = [], 0
             while i < len(rd):
+                if i + 1 + rd[i] > len(rd):
+                    raise ValueError("truncated TXT string")
                 parts.append(rd[i + 1: i + 1 + rd[i]])
                 i += 1 + rd[i]
             txt.append(b"".join(parts).decode("utf-8", "replace"))

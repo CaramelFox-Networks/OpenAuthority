@@ -1,0 +1,87 @@
+name: Mutation testing
+
+# Weekly, and on demand: change the code under test one small edit at a time (a flipped comparison, a dropped
+# condition) and check that some test fails. A mutant that survives is a change the tests can't see. This reports
+# and doesn't gate: read the survivors in the uploaded reports, and add a test or explain why the mutant is
+# equivalent. Scope: stryker.config.json (Worker) and monitor/setup.cfg (monitor).
+
+on:
+  schedule:
+    - cron: "41 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - run: npm ci
+
+      - run: npm run test:mutation
+
+      - name: Summary
+        if: always()
+        run: |
+          node -e '
+            const r = require("./reports/mutation/mutation.json");
+            const rows = Object.entries(r.files).map(([f, d]) => {
+              const n = s => d.mutants.filter(m => m.status === s).length;
+              const killed = n("Killed") + n("Timeout"), detected = killed + n("Survived") + n("NoCoverage");
+              return `| ${f} | ${(100 * killed / detected).toFixed(1)}% | ${n("Survived")} | ${n("NoCoverage")} |`;
+            });
+            console.log(["### Worker mutation score", "| File | Score | Survived | No coverage |", "|---|---|---|---|", ...rows].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutation-worker-${{ github.run_id }}
+          path: reports/mutation/
+          retention-days: 30
+
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: monitor
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - run: pip install -r requirements-dev.txt
+
+      - run: mutmut run
+
+      - name: Summary
+        if: always()
+        run: |
+          mutmut export-cicd-stats
+          {
+            echo "### Monitor mutation results"
+            echo '```'
+            cat mutants/mutmut-cicd-stats.json
+            echo '```'
+            echo "Survivors:"
+            echo '```'
+            mutmut results
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

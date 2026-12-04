@@ -96,3 +96,7 @@ e2e/.build/
 e2e/.state/
 .coverage
 htmlcov/
+.stryker-tmp/
+reports/
+.hypothesis/
+mutants/
