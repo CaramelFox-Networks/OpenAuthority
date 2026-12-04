@@ -16,7 +16,19 @@
   narrowing, the release PEM bundle, and DNSSEC (moved from `tests/dnssec/vectors.json`). The Worker and the monitor
   both test against them; CI checks they are current. They found a monitor bug: its JCS wrote numbers with
   Python's `repr` (`1e-07`, `1e+20`) instead of ECMAScript's (`1e-7`, `100000000000000000000`), so an entry with
-  such a number in its details would have been reported as altered (none in the live log is affected: every entry there verified).
+  such a number in its details would have been reported as altered (none in the live log is: every entry verified).
+- **Fuzzing and mutation testing** (roadmap #20): property-based tests for the DNS wire and DNSSEC parsers, certificate
+  and name-constraint parsing, JCS and Merkle proofs, in both implementations (`tests/fuzz.ts` with fast-check,
+  `monitor/test_fuzz.py` with Hypothesis and dnspython as the reference DNS parser). Each parser may only fail with its
+  own error type. A weekly workflow mutation-tests the same code (Stryker for the Worker, mutmut for the monitor) and
+  uploads the surviving mutants. What they found, now fixed: the monitor's DNS parser raised `IndexError` on truncated
+  messages and accepted reserved label types, and it stopped with a traceback, instead of failing the check, on a
+  re-enrolled certificate with an invalid X.509 version; the Worker's JCS tests missed several unpaired-surrogate and
+  depth-limit cases.
+- **Supply chain** (roadmap #21): every workflow action is pinned to a commit SHA; Dependabot (npm, pip, actions)
+  proposes versions only after a 14-day cooldown; a release workflow builds the Worker script and the monitor
+  reproducibly, writes CycloneDX SBOMs, attests both with Sigstore (`gh attestation verify`) and attaches them to the
+  GitHub release.
 
 ### DNSSEC
 - When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
