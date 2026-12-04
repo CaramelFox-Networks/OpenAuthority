@@ -1,0 +1,38 @@
+# Dependency updates. The cooldown keeps Dependabot from proposing a version until it has been public for two
+# weeks, the same rule the project follows by hand, so a compromised release has time to be noticed and pulled.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      npm-development:
+        dependency-type: development
+      npm-production:
+        dependency-type: production
+
+  - package-ecosystem: pip
+    directories:
+      - /monitor
+      - /.github
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      pip:
+        patterns: ["*"]
+
+  # Actions are pinned to commit SHAs; Dependabot updates the SHA and its version comment together
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]

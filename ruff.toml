@@ -1,0 +1,19 @@
+# Python linting for the monitor (monitor/). CI runs `ruff check`.
+target-version = "py311"
+line-length = 120
+
+[lint]
+# Pyflakes, real pycodestyle errors, bugbear, pylint errors/warnings and Ruff's own checks:
+# the kinds of problems CodeQL's code-quality queries report.
+select = ["F", "E4", "E402", "E7", "E9", "W", "B", "PLE", "PLW", "RUF", "PIE", "C4"]
+ignore = [
+  "E701", "E702",   # one-line `if x: y` and `a; b` are used deliberately for compact tables of checks
+  "E731",           # small lambdas assigned to names
+  "E741",           # `l` for a log entry is the local convention
+  "B023",           # check helpers are closures called within the same loop iteration
+  "RUF005",         # list concatenation reads better than unpacking here
+  "C408",           # dict(...) calls
+]
+
+[lint.per-file-ignores]
+"monitor/test_*.py" = ["RUF012"]   # constant test tables as class attributes

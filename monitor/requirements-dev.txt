@@ -1,5 +1,10 @@
-# Test-only: coverage measurement for CI, and dnspython as an independent DNSSEC
-# implementation to build signed test zones (the monitor itself needs only requirements.txt).
+# Test-only: coverage measurement for CI, ruff for linting, dnspython as an independent DNS and DNSSEC
+# implementation to build test messages and signed zones, Hypothesis for property-based tests, and mutmut (which runs
+# the tests with pytest) for mutation testing. The monitor itself needs only requirements.txt.
 -r requirements.txt
 coverage==7.17.5
 dnspython==2.9.2
+ruff==0.17.5
+hypothesis==6.170.16
+mutmut==3.8.1
+pytest==9.2.0

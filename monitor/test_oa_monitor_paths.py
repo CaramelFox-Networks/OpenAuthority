@@ -23,10 +23,14 @@ from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
-from test_oa_monitor import Deployment, run, failed, iso, p1363, spki, API, REKOR, TUF, T0  # noqa: E402
+import oa_monitor as M
+import oa_dns as D
+import oa_http as NET
+import oa_merkle as ML
+import oa_rules as RU
+from test_oa_monitor import Deployment, run, failed, iso, p1363, spki, API, REKOR, TUF, T0
 
-from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec
 
 
 def override(dep, match, fn):
@@ -45,23 +49,23 @@ def warned(rep):
 
 class Helpers(unittest.TestCase):
     def test_jcs_numbers_strings_and_types(self):
-        self.assertEqual(M.jcs(1.0), "1")
-        self.assertEqual(M.jcs(1.5), "1.5")
+        self.assertEqual(ML.jcs(1.0), "1")
+        self.assertEqual(ML.jcs(1.5), "1.5")
         for bad in (float("nan"), float("inf"), float("-inf")):
             with self.assertRaises(ValueError):
-                M.jcs(bad)
-        self.assertEqual(M.jcs('a"b\\c'), '"a\\"b\\\\c"')
-        self.assertEqual(M.jcs("\U0001F600"), '"\U0001F600"')
+                ML.jcs(bad)
+        self.assertEqual(ML.jcs('a"b\\c'), '"a\\"b\\\\c"')
+        self.assertEqual(ML.jcs("\U0001F600"), '"\U0001F600"')
         with self.assertRaises(TypeError):
-            M.jcs({1, 2})
+            ML.jcs({1, 2})
 
     def test_proof_verifiers_reject_impossible_inputs(self):
-        t = M.Tree([M.leaf_hash(bytes([i])) for i in range(5)])
-        self.assertFalse(M.verify_inclusion(5, 5, t.leaves[0], [], t.root(5)))
-        self.assertFalse(M.verify_inclusion(0, 1, t.leaves[0], [t.leaves[1]], t.root(1)))
-        self.assertFalse(M.verify_consistency(0, 5, t.root(1), t.root(5), []))
-        self.assertFalse(M.verify_consistency(6, 5, t.root(5), t.root(5), []))
-        self.assertFalse(M.verify_consistency(3, 5, t.root(3), t.root(5), []))
+        t = ML.Tree([ML.leaf_hash(bytes([i])) for i in range(5)])
+        self.assertFalse(ML.verify_inclusion(5, 5, t.leaves[0], [], t.root(5)))
+        self.assertFalse(ML.verify_inclusion(0, 1, t.leaves[0], [t.leaves[1]], t.root(1)))
+        self.assertFalse(ML.verify_consistency(0, 5, t.root(1), t.root(5), []))
+        self.assertFalse(ML.verify_consistency(6, 5, t.root(5), t.root(5), []))
+        self.assertFalse(ML.verify_consistency(3, 5, t.root(3), t.root(5), []))
 
     def test_p1363_signature_checks(self):
         pub = ec.generate_private_key(ec.SECP256R1()).public_key()
@@ -78,18 +82,18 @@ class Helpers(unittest.TestCase):
 
     def test_dns_parser_rejects_malformed_packets(self):
         with self.assertRaises(ValueError):
-            M.parse_dns_txt(b"\x00" * 11)
+            D.parse_dns_txt(b"\x00" * 11)
         loop = bytearray(Deployment.dns_wire("a.test", ["x"]))
         loop[12:14] = b"\xc0\x0c"   # the question name points at itself
         with self.assertRaises(ValueError):
-            M.parse_dns_txt(bytes(loop))
+            D.parse_dns_txt(bytes(loop))
 
     def test_dns_parser_counts_rrsigs_and_skips_other_types(self):
         wire = bytearray(Deployment.dns_wire("a.test", []))
         wire[7] = 2
         wire += b"\xc0\x0c\x00\x2e\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04"   # RRSIG
         wire += b"\x01b\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04"  # A, label + pointer
-        msg = M.parse_dns_txt(bytes(wire))
+        msg = D.parse_dns_txt(bytes(wire))
         self.assertEqual((msg["rrsigs"], msg["txt"]), (1, []))
 
 
@@ -106,7 +110,7 @@ class Eligibility(unittest.TestCase):
         return out
 
     def evaluate(self, entries, as_of_days=20, not_after=None, fp=FP):
-        return M.evaluate_eligibility(entries, fp, not_after, T0 + timedelta(days=as_of_days), self.RULES)
+        return RU.evaluate_eligibility(entries, fp, not_after, T0 + timedelta(days=as_of_days), self.RULES)
 
     def good(self):
         return [("certificate_added", 0, f"Fingerprint: {self.FP}"), ("certificate_promoted", 8, ""),
@@ -129,21 +133,21 @@ class Eligibility(unittest.TestCase):
 
     def test_status_replay(self):
         g = self.good()
-        self.assertEqual(M.replay_status(self.entries(*g, ("constraints_reevaluated", 19, ""))), "probationary")
-        self.assertEqual(M.replay_status(self.entries(*g, ("certificate_expired", 19, ""))), "expired")
+        self.assertEqual(RU.replay_status(self.entries(*g, ("constraints_reevaluated", 19, ""))), "probationary")
+        self.assertEqual(RU.replay_status(self.entries(*g, ("certificate_expired", 19, ""))), "expired")
         revoked = (*g, ("certificate_revoked", 19, ""))
-        self.assertEqual(M.replay_status(self.entries(*revoked)), "revoked")
-        self.assertEqual(M.replay_status(self.entries(*revoked, ("constraints_reevaluated", 19, ""))), "revoked")
-        self.assertEqual(M.replay_status(self.entries(*revoked, ("certificate_reinstated", 19, "Restored status: active"))),
+        self.assertEqual(RU.replay_status(self.entries(*revoked)), "revoked")
+        self.assertEqual(RU.replay_status(self.entries(*revoked, ("constraints_reevaluated", 19, ""))), "revoked")
+        self.assertEqual(RU.replay_status(self.entries(*revoked, ("certificate_reinstated", 19, "Restored status: active"))),
                          "active")
-        self.assertEqual(M.replay_status(self.entries(*revoked, ("certificate_reinstated", 19, None))), "revoked")
+        self.assertEqual(RU.replay_status(self.entries(*revoked, ("certificate_reinstated", 19, None))), "revoked")
 
 
 class Transport(unittest.TestCase):
     """HttpTransport against a patched urlopen."""
 
     def setUp(self):
-        self.sleep = mock.patch.object(M.time, "sleep").start()
+        self.sleep = mock.patch.object(NET.time, "sleep").start()
         self.addCleanup(mock.patch.stopall)
 
     def urlopen(self, *outcomes):
@@ -157,7 +161,7 @@ class Transport(unittest.TestCase):
             cm = mock.MagicMock()
             cm.__enter__.return_value.read.return_value = o
             return cm
-        mock.patch.object(M.urllib.request, "urlopen", fake).start()
+        mock.patch.object(NET.urllib.request, "urlopen", fake).start()
         return calls
 
     def http_error(self, code):
@@ -165,7 +169,7 @@ class Transport(unittest.TestCase):
 
     def test_get_and_post(self):
         calls = self.urlopen(b"data")
-        t = M.HttpTransport(delay=0.5)
+        t = NET.HttpTransport(delay=0.5)
         self.assertEqual(t.get("https://x/a"), b"data")
         self.assertEqual(t.post_json("https://x/b", {"k": 1}), b"data")
         self.assertEqual(calls[0].get_header("User-agent"), "openauthority-monitor/1")
@@ -174,17 +178,17 @@ class Transport(unittest.TestCase):
 
     def test_client_errors_are_final(self):
         calls = self.urlopen(self.http_error(404))
-        with self.assertRaisesRegex(M.FetchError, "HTTP 404"):
-            M.HttpTransport().get("https://x/a")
+        with self.assertRaisesRegex(NET.FetchError, "HTTP 404"):
+            NET.HttpTransport().get("https://x/a")
         self.assertEqual(len(calls), 1)
 
     def test_server_errors_rate_limits_and_network_errors_are_retried(self):
         calls = self.urlopen(self.http_error(503), self.http_error(429), urllib.error.URLError("reset"), b"ok")
-        self.assertEqual(M.HttpTransport(retries=4).get("https://x/a"), b"ok")
+        self.assertEqual(NET.HttpTransport(retries=4).get("https://x/a"), b"ok")
         self.assertEqual(len(calls), 4)
         self.urlopen(TimeoutError("slow"))
-        with self.assertRaisesRegex(M.FetchError, "slow"):
-            M.HttpTransport(retries=2).get("https://x/a")
+        with self.assertRaisesRegex(NET.FetchError, "slow"):
+            NET.HttpTransport(retries=2).get("https://x/a")
 
 
 class Snapshotting(unittest.TestCase):
@@ -197,22 +201,22 @@ class Snapshotting(unittest.TestCase):
     def test_gives_up_on_a_log_that_keeps_changing(self):
         dep = Deployment()
         override(dep, "/audit/export", lambda url, body: (dep.add_entries(1), body)[1])
-        with self.assertRaisesRegex(M.FetchError, "kept changing"):
+        with self.assertRaisesRegex(NET.FetchError, "kept changing"):
             run(dep)
 
     def test_export_errors_other_than_503_are_fatal(self):
         dep = Deployment()
         dep.release_ca_ids = []
         real = dep.route
-        dep.route = lambda url: (_ for _ in ()).throw(M.FetchError(f"{url}: HTTP 500")) \
+        dep.route = lambda url: (_ for _ in ()).throw(NET.FetchError(f"{url}: HTTP 500")) \
             if url.endswith("/api/export?format=json") else real(url)
-        with self.assertRaisesRegex(M.FetchError, "HTTP 500"):
+        with self.assertRaisesRegex(NET.FetchError, "HTTP 500"):
             run(dep)
 
     def test_trusted_root_must_match_its_tuf_hash(self):
         dep = Deployment()
         override(dep, "trusted_root.json", lambda url, body: {**body, "tampered": True})
-        with self.assertRaisesRegex(M.FetchError, "does not match its TUF targets hash"):
+        with self.assertRaisesRegex(NET.FetchError, "does not match its TUF targets hash"):
             run(dep)
 
 
@@ -324,7 +328,7 @@ class Anchors(unittest.TestCase):
             rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {},
                         full=True, seed=1, live_dns=False)
         self.assertEqual(failed(rep), [], rep.text())
-        pending = [c.detail for c in rep.warnings() if c.label == "Every checkpoint is anchored"][0]
+        pending = next(c.detail for c in rep.warnings() if c.label == "Every checkpoint is anchored")
         self.assertIn(f"{last['id']} (Rekor)", pending)
         self.assertIn("1 (RFC 3161)", pending)        # no tokens in the synthetic deployment, also pending
 
@@ -403,7 +407,7 @@ class Anchors(unittest.TestCase):
         # The index search failing is only a warning
         dep = Deployment()
         http = dep.transport()
-        http.post_json = mock.Mock(side_effect=M.FetchError("index down"))
+        http.post_json = mock.Mock(side_effect=NET.FetchError("index down"))
         rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {}, require_rfc3161=False, seed=1)
         self.assertIn("Rekor index search", " ".join(warned(rep)))
 
@@ -468,7 +472,7 @@ class Evidence(unittest.TestCase):
             ref = M.EVIDENCE_REF.search(e["details"]).group(1)
             doc = json.loads(dep.evidence[ref])
             fn(doc)
-            raw = M.jcs(doc).encode()
+            raw = ML.jcs(doc).encode()
             h = hashlib.sha256(raw).hexdigest()
             dep.evidence[h] = raw
             e["details"] = f"Verified [evidence sha256:{h}]"
@@ -521,7 +525,7 @@ class Evidence(unittest.TestCase):
                "captured_at": "2026-01-01T00:00:00.000Z", "success": success,
                "response": {"remarks": [{"description": ["unrelated", 7, f"openauthority {fp}"]}, {}]}}
         doc = doc_fn(doc)
-        raw = M.jcs(doc).encode()
+        raw = ML.jcs(doc).encode()
         h = hashlib.sha256(raw).hexdigest()
         dep.evidence[h] = raw
         last = dep.entries[-1]
@@ -606,7 +610,7 @@ class MoreEdges(unittest.TestCase):
         def head():
             th = {"version": "1.0.0", "treeSize": n, "rootHash": dep.tree().root(n).hex(),
                   "timestamp": iso(T0), "previousSTH": "GENESIS"}
-            th["signature"] = p1363(dep.oa_key, M.jcs(th).encode())
+            th["signature"] = p1363(dep.oa_key, ML.jcs(th).encode())
             return th
         real = dep.route
         dep.route = lambda url: head() if url.endswith("/transparency/tree-head") else real(url)
@@ -639,7 +643,7 @@ class MoreEdges(unittest.TestCase):
         ref = M.EVIDENCE_REF.search(e["details"]).group(1)
         doc = json.loads(dep.evidence[ref])
         doc["success"] = False
-        raw = M.jcs(doc).encode()
+        raw = ML.jcs(doc).encode()
         h = hashlib.sha256(raw).hexdigest()
         dep.evidence[h] = raw
         e["details"] = f"TXT record not found [evidence sha256:{h}]"
@@ -664,7 +668,7 @@ class CommandLine(unittest.TestCase):
         self.epochs = os.path.join(self.dir.name, "epochs.json")
         with open(self.epochs, "w", encoding="utf-8") as f:
             json.dump(self.dep.epochs(), f)
-        mock.patch.object(M, "HttpTransport", lambda: self.dep.transport()).start()
+        mock.patch.object(M, "HttpTransport", self.dep.transport).start()
         real_sig = M.Sigstore
         mock.patch.object(M, "Sigstore", lambda http: real_sig(http, REKOR, TUF)).start()
         self.addCleanup(mock.patch.stopall)
@@ -701,7 +705,7 @@ class CommandLine(unittest.TestCase):
         self.assertIn("FAILED", out)
 
     def test_fetch_error_exit_code(self):
-        self.dep.route = lambda url: (_ for _ in ()).throw(M.FetchError("unreachable"))
+        self.dep.route = lambda url: (_ for _ in ()).throw(NET.FetchError("unreachable"))
         code, _, err = self.main()
         self.assertEqual(code, 2)
         self.assertIn("fetch error: unreachable", err)
@@ -742,7 +746,7 @@ class ScopeAndPurposes(unittest.TestCase):
             (dict(constrained=False), ("unconstrained", tls)),
         ]
         for kw, want in cases:
-            self.assertEqual(M.certificate_scope_and_purposes(self.cert(**kw)), want, kw)
+            self.assertEqual(RU.certificate_scope_and_purposes(self.cert(**kw)), want, kw)
 
 
 if __name__ == "__main__":

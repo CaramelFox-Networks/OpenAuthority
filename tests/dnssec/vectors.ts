@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { DnssecValidator, T_TXT } from "../../src/dnssec";
 
 // Zones signed by dnspython, with the outcome the monitor's validator gives
-// (tests/dnssec/make-vectors.py). Both implementations must agree.
-const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url), "utf8"));
+// (conformance/make-dnssec.py). Both implementations must agree.
+const vectors = JSON.parse(readFileSync(new URL("../../conformance/dnssec.json", import.meta.url), "utf8"));
 const b = (s: string) => Uint8Array.from(Buffer.from(s, "base64"));
 
 describe("DNSSEC vectors (agree with the monitor)", () => {

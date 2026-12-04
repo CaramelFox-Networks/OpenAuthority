@@ -1,0 +1,57 @@
+[
+ {
+  "name": "literals",
+  "input": "null",
+  "canonical": "null"
+ },
+ {
+  "name": "true",
+  "input": "true",
+  "canonical": "true"
+ },
+ {
+  "name": "false",
+  "input": "false",
+  "canonical": "false"
+ },
+ {
+  "name": "integers",
+  "input": "[0, -0, 1, -1, 9007199254740991, -9007199254740991]",
+  "canonical": "[0,0,1,-1,9007199254740991,-9007199254740991]"
+ },
+ {
+  "name": "number serialization (RFC 8785 3.2.2.3)",
+  "input": "[1e21, 1e-7, 123e-20, 0.1, 1.5, 4.5e15, 1e20, 0.000001, 333333333.3333333, -5e-324, 0.0, -0.0, 2.5e-7]",
+  "canonical": "[1e+21,1e-7,1.23e-18,0.1,1.5,4500000000000000,100000000000000000000,0.000001,333333333.3333333,-5e-324,0,0,2.5e-7]"
+ },
+ {
+  "name": "key order is by UTF-16 code units",
+  "input": "{\"\\u20ac\": 1, \"\\ud83d\\ude00\": 2, \"\\r\": 3, \"1\": 4, \"\\u0080\": 5, \"\\u00f6\": 6, \"a\": 7, \"A\": 8}",
+  "canonical": "{\"\\r\":3,\"1\":4,\"A\":8,\"a\":7,\"\":5,\"ö\":6,\"€\":1,\"😀\":2}"
+ },
+ {
+  "name": "nested objects and arrays",
+  "input": "{\"b\": [3, {\"z\": null, \"a\": [true, false]}], \"a\": {}}",
+  "canonical": "{\"a\":{},\"b\":[3,{\"a\":[true,false],\"z\":null}]}"
+ },
+ {
+  "name": "string escapes",
+  "input": "\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\/\\u007f\\u2028\"",
+  "canonical": "\"\\u0000\\u001f\\b\\f\\n\\r\\t\\\"\\\\/ \""
+ },
+ {
+  "name": "characters outside the Basic Multilingual Plane",
+  "input": "\"\\ud83e\\udd8a \\ud840\\udc0b\"",
+  "canonical": "\"🦊 𠀋\""
+ },
+ {
+  "name": "non-ASCII kept as is",
+  "input": "\"Kraków, Zürich, 東京, Αθήνα\"",
+  "canonical": "\"Kraków, Zürich, 東京, Αθήνα\""
+ },
+ {
+  "name": "empty containers",
+  "input": "[[], {}, \"\"]",
+  "canonical": "[[],{},\"\"]"
+ }
+]

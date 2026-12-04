@@ -1,0 +1,212 @@
+{
+ "certificates": [
+  {
+   "name": "no-constraints",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBMzCB2qADAgECAgEBMAoGCCqGSM49BAMCMBkxFzAVBgNVBAMMDk5vIENvbnN0\ncmFpbnRzMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowGTEXMBUGA1UE\nAwwOTm8gQ29uc3RyYWludHMwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R\n2R0Qgl2/dS4qzqHw8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhk\nBLt1paerjCgn7jdRoxMwETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gA\nMEUCICuf5Ha+fBGxc4SZZoJSRV9u5rh8Nxzi8rakqb18LUv8AiEA0pcWSG9IMcIg\nfLxyP2Q5eFAcne5RoRGQ2hnyno9Rpfk=\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "dns-only",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBRTCB7aADAgECAgECMAoGCCqGSM49BAMCMBMxETAPBgNVBAMMCEROUyBPbmx5\nMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowEzERMA8GA1UEAwwIRE5T\nIE9ubHkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R2R0Qgl2/dS4qzqHw\n8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhkBLt1paerjCgn7jdR\nozIwMDAPBgNVHRMBAf8EBTADAQH/MB0GA1UdHgEB/wQTMBGgDzANggtleGFtcGxl\nLmNvbTAKBggqhkjOPQQDAgNHADBEAiAIYuqKzxvThfxr3gHhg0wqs5KCGPUQH0MQ\nkGMpF8A/zAIgHc93Ud8j1upKwc5Zxd1OyKQU4H0Y6Eyib2S+zf+xQgI=\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "dns-ip-excluded",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBgDCCASWgAwIBAgIBAzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtJUCBFeGNs\ndWRlZDAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBYxFDASBgNVBAMM\nC0lQIEV4Y2x1ZGVkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJd\nv3UuKs6h8PEciI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWn\nq4woJ+43UaNkMGIwDwYDVR0TAQH/BAUwAwEB/zBPBgNVHR4BAf8ERTBDoA8wDYIL\nZXhhbXBsZS5jb22hMDAKhwgAAAAAAAAAADAihyAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNJADBGAiEA2ss4PAyBG9ZM1/v2bQYj\nyZK/GQrzoV4DIdqHq+4OJRgCIQCOIWoXkBjILqqWBR6xs/ojG5i82i+56O3IkrPB\nu5T/mw==\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "dns-ip-permitted",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBgjCCASegAwIBAgIBBDAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJUCBQZXJt\naXR0ZWQwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjAXMRUwEwYDVQQD\nDAxJUCBQZXJtaXR0ZWQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R2R0Q\ngl2/dS4qzqHw8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhkBLt1\npaerjCgn7jdRo2QwYjAPBgNVHRMBAf8EBTADAQH/ME8GA1UdHgEB/wRFMEOgGzAN\nggtleGFtcGxlLmNvbTAKhwjAAAIA////AKEkMCKHIAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAMAoGCCqGSM49BAMCA0kAMEYCIQDG2WIzGwNnBD13w2R5\nx1OdmHnDqMr87T3f9Hpj/iq72AIhAKlrcRadfm4cfas7TNhLoWI6wDC6ANezaqcP\n8cwbMTFz\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "dns-email",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBgjCCASigAwIBAgIBBTAKBggqhkjOPQQDAjAQMQ4wDAYDVQQDDAVFbWFpbDAe\nFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBAxDjAMBgNVBAMMBUVtYWls\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJdv3UuKs6h8PEciI96\npcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWnq4woJ+43UaNzMHEw\nDwYDVR0TAQH/BAUwAwEB/zBeBgNVHR4BAf8EVDBSoB4wDYILZXhhbXBsZS5jb20w\nDYELZXhhbXBsZS5jb22hMDAKhwgAAAAAAAAAADAihyAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiEA8pgC6UAQyAiQQapp\nAa0vjpMpOwD2sv2NGvAhY4se8voCIADYfydE26T8VwdalKtbnSX7P9gdZPFROqYF\ny/5At7ik\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "narrower-dns",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBfTCCASOgAwIBAgIBBjAKBggqhkjOPQQDAjATMREwDwYDVQQDDAhOYXJyb3dl\ncjAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBMxETAPBgNVBAMMCE5h\ncnJvd2VyMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJdv3UuKs6h\n8PEciI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWnq4woJ+43\nUaNoMGYwDwYDVR0TAQH/BAUwAwEB/zBTBgNVHR4BAf8ESTBHoBMwEYIPd3d3LmV4\nYW1wbGUuY29toTAwCocIAAAAAAAAAAAwIocgAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAwCgYIKoZIzj0EAwIDSAAwRQIgVaFzwklQO2ff9W+qgoNTDW2S\nwXwD6YpYRk8R03EEW1oCIQCCnPZvGqYbkEblkHoaRwhl1hWQSkaAfK6p5rnGEeql\nyg==\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "wider-dns",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBgjCCASegAwIBAgIBBzAKBggqhkjOPQQDAjAQMQ4wDAYDVQQDDAVXaWRlcjAe\nFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBAxDjAMBgNVBAMMBVdpZGVy\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJdv3UuKs6h8PEciI96\npcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWnq4woJ+43UaNyMHAw\nDwYDVR0TAQH/BAUwAwEB/zBdBgNVHR4BAf8EUzBRoB0wDYILZXhhbXBsZS5jb20w\nDIIKb3RoZXIudGVzdKEwMAqHCAAAAAAAAAAAMCKHIAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAMAoGCCqGSM49BAMCA0kAMEYCIQDsHCoDHjJrr05kF1XJ\nVV2hV/VsCNn8+kSa2I4jRi97cAIhAIWGwCgKlJLLwhnUPid0HDRPgEoJg4P/3Wgg\nLMbXRl1g\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "dropped-exclusion",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBUjCB+aADAgECAgEIMAoGCCqGSM49BAMCMBIxEDAOBgNVBAMMB0Ryb3BwZWQw\nHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjASMRAwDgYDVQQDDAdEcm9w\ncGVkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJdv3UuKs6h8PEc\niI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWnq4woJ+43UaNA\nMD4wDwYDVR0TAQH/BAUwAwEB/zArBgNVHR4BAf8EITAfoA8wDYILZXhhbXBsZS5j\nb22hDDAKhwgAAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiEA/ffyz7UyuL0eldbo\n497yBzikYhvsqbGLFkExW/yMTLACIGEvUDpdjtiwc1Ev4G4V+rw4isUBUz9z7lm2\nsHhepofk\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "narrower-ip",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBfzCCASWgAwIBAgIBCTAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtOYXJyb3dl\nciBJUDAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBYxFDASBgNVBAMM\nC05hcnJvd2VyIElQMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJd\nv3UuKs6h8PEciI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWn\nq4woJ+43UaNkMGIwDwYDVR0TAQH/BAUwAwEB/zBPBgNVHR4BAf8ERTBDoBswDYIL\nZXhhbXBsZS5jb20wCocIwAACgP///4ChJDAihyAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiBfb67WBSSrCyJ0TbgMraex\nZKCB//5bs5eHA7XOB21t2QIhAJVV5CE5jhKS0b0yZYcXisqZI8+CeoIVHUGXBM9q\ndIcF\n-----END CERTIFICATE-----\n"
+  },
+  {
+   "name": "wider-ip",
+   "pem": "-----BEGIN CERTIFICATE-----\nMIIBeTCCAR+gAwIBAgIBCjAKBggqhkjOPQQDAjATMREwDwYDVQQDDAhXaWRlciBJ\nUDAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBMxETAPBgNVBAMMCFdp\nZGVyIElQMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJdv3UuKs6h\n8PEciI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWnq4woJ+43\nUaNkMGIwDwYDVR0TAQH/BAUwAwEB/zBPBgNVHR4BAf8ERTBDoBswDYILZXhhbXBs\nZS5jb20wCocIwAAAAP//AAChJDAihyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAADAKBggqhkjOPQQDAgNIADBFAiAcT8ZB9Kpq1b8whmDGT2P54Fm2XtvK\nUZbuUmqPvAw7+AIhAOCp/BlXV2HmEVXAVTfW4keKgvVFBVpdvN2V2afRN3P5\n-----END CERTIFICATE-----\n"
+  }
+ ],
+ "profiles": [
+  {
+   "name": "no-constraints",
+   "ip_scope": "unconstrained",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "dns-only",
+   "ip_scope": "unconstrained",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "dns-ip-excluded",
+   "ip_scope": "excluded",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "dns-ip-permitted",
+   "ip_scope": "permitted",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "dns-email",
+   "ip_scope": "excluded",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth",
+    "emailProtection"
+   ]
+  },
+  {
+   "name": "narrower-dns",
+   "ip_scope": "excluded",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "wider-dns",
+   "ip_scope": "excluded",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "dropped-exclusion",
+   "ip_scope": "unconstrained",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "narrower-ip",
+   "ip_scope": "permitted",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  },
+  {
+   "name": "wider-ip",
+   "ip_scope": "permitted",
+   "trust_purposes": [
+    "serverAuth",
+    "clientAuth"
+   ]
+  }
+ ],
+ "narrowing": [
+  {
+   "from": "no-constraints",
+   "to": "dns-ip-excluded",
+   "narrows": true
+  },
+  {
+   "from": "dns-only",
+   "to": "dns-ip-excluded",
+   "narrows": true
+  },
+  {
+   "from": "dns-ip-excluded",
+   "to": "narrower-dns",
+   "narrows": true
+  },
+  {
+   "from": "dns-ip-excluded",
+   "to": "wider-dns",
+   "narrows": false
+  },
+  {
+   "from": "dns-ip-excluded",
+   "to": "dropped-exclusion",
+   "narrows": false
+  },
+  {
+   "from": "dns-ip-permitted",
+   "to": "narrower-ip",
+   "narrows": true
+  },
+  {
+   "from": "dns-ip-permitted",
+   "to": "wider-ip",
+   "narrows": false
+  },
+  {
+   "from": "dns-ip-excluded",
+   "to": "dns-only",
+   "narrows": false
+  },
+  {
+   "from": "dns-ip-excluded",
+   "to": "dns-email",
+   "narrows": true
+  },
+  {
+   "from": "dns-email",
+   "to": "dns-ip-excluded",
+   "narrows": false
+  }
+ ],
+ "pem_bundle": {
+  "certificates": [
+   {
+    "subject": "CN=no-constraints",
+    "fingerprint_sha256": "2d7e11805c54672339e08ec94d4a92a405f1aa3afdf7798b2e9224923f19035c",
+    "pem": "-----BEGIN CERTIFICATE-----\nMIIBMzCB2qADAgECAgEBMAoGCCqGSM49BAMCMBkxFzAVBgNVBAMMDk5vIENvbnN0\ncmFpbnRzMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowGTEXMBUGA1UE\nAwwOTm8gQ29uc3RyYWludHMwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R\n2R0Qgl2/dS4qzqHw8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhk\nBLt1paerjCgn7jdRoxMwETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0gA\nMEUCICuf5Ha+fBGxc4SZZoJSRV9u5rh8Nxzi8rakqb18LUv8AiEA0pcWSG9IMcIg\nfLxyP2Q5eFAcne5RoRGQ2hnyno9Rpfk=\n-----END CERTIFICATE-----\n",
+    "trust_purposes": [
+     "serverAuth",
+     "clientAuth"
+    ]
+   },
+   {
+    "subject": "CN=dns-only",
+    "fingerprint_sha256": "3612d31ca415010d5967193b0c0c1d6acdfc6f8c5fa16b4d1f3f680d50601ea6",
+    "pem": "-----BEGIN CERTIFICATE-----\nMIIBRTCB7aADAgECAgECMAoGCCqGSM49BAMCMBMxETAPBgNVBAMMCEROUyBPbmx5\nMB4XDTI2MDEwMTAwMDAwMFoXDTM2MDEwMTAwMDAwMFowEzERMA8GA1UEAwwIRE5T\nIE9ubHkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R2R0Qgl2/dS4qzqHw\n8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhkBLt1paerjCgn7jdR\nozIwMDAPBgNVHRMBAf8EBTADAQH/MB0GA1UdHgEB/wQTMBGgDzANggtleGFtcGxl\nLmNvbTAKBggqhkjOPQQDAgNHADBEAiAIYuqKzxvThfxr3gHhg0wqs5KCGPUQH0MQ\nkGMpF8A/zAIgHc93Ud8j1upKwc5Zxd1OyKQU4H0Y6Eyib2S+zf+xQgI=\n-----END CERTIFICATE-----\n"
+   },
+   {
+    "subject": "CN=dns-ip-excluded",
+    "fingerprint_sha256": "34c3c0a26ca7d119b2836b4a5f391f89148a5984cf916da94475a14f2c94f552",
+    "pem": "-----BEGIN CERTIFICATE-----\nMIIBgDCCASWgAwIBAgIBAzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtJUCBFeGNs\ndWRlZDAeFw0yNjAxMDEwMDAwMDBaFw0zNjAxMDEwMDAwMDBaMBYxFDASBgNVBAMM\nC0lQIEV4Y2x1ZGVkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDAZt0dkdEIJd\nv3UuKs6h8PEciI96pcqZVujCl0QgKPJ0VZ7a6cDvh/eVUhhjO08CjI5oZAS7daWn\nq4woJ+43UaNkMGIwDwYDVR0TAQH/BAUwAwEB/zBPBgNVHR4BAf8ERTBDoA8wDYIL\nZXhhbXBsZS5jb22hMDAKhwgAAAAAAAAAADAihyAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAADAKBggqhkjOPQQDAgNJADBGAiEA2ss4PAyBG9ZM1/v2bQYj\nyZK/GQrzoV4DIdqHq+4OJRgCIQCOIWoXkBjILqqWBR6xs/ojG5i82i+56O3IkrPB\nu5T/mw==\n-----END CERTIFICATE-----\n",
+    "trust_purposes": [
+     "serverAuth",
+     "clientAuth"
+    ]
+   },
+   {
+    "subject": "CN=dns-ip-permitted",
+    "fingerprint_sha256": "0a5e556efc7cee18436221995735043eff252be4a8f9e6c70f21db158a55e123",
+    "pem": "-----BEGIN CERTIFICATE-----\nMIIBgjCCASegAwIBAgIBBDAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAxJUCBQZXJt\naXR0ZWQwHhcNMjYwMTAxMDAwMDAwWhcNMzYwMTAxMDAwMDAwWjAXMRUwEwYDVQQD\nDAxJUCBQZXJtaXR0ZWQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQMBm3R2R0Q\ngl2/dS4qzqHw8RyIj3qlyplW6MKXRCAo8nRVntrpwO+H95VSGGM7TwKMjmhkBLt1\npaerjCgn7jdRo2QwYjAPBgNVHRMBAf8EBTADAQH/ME8GA1UdHgEB/wRFMEOgGzAN\nggtleGFtcGxlLmNvbTAKhwjAAAIA////AKEkMCKHIAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAMAoGCCqGSM49BAMCA0kAMEYCIQDG2WIzGwNnBD13w2R5\nx1OdmHnDqMr87T3f9Hpj/iq72AIhAKlrcRadfm4cfas7TNhLoWI6wDC6ANezaqcP\n8cwbMTFz\n-----END CERTIFICATE-----\n"
+   }
+  ],
+  "content_hash": "12ca9b68c6a2f37b2fc3fab483e64bc3e0b066b1412cf849c4d835223e6dd032"
+ }
+}

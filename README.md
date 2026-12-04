@@ -250,6 +250,23 @@ Do not rely on it for production-critical trust decisions without independent ev
 
 To report a vulnerability, see [`SECURITY.md`](SECURITY.md). Please don't open a public issue.
 
+### Verifying a release
+
+Each GitHub release carries the Worker script (`openauthority-worker-<tag>.tar.gz`, the `index.js` that
+`wrangler deploy` uploads), the monitor (`openauthority-monitor-<tag>.tar.gz`), a CycloneDX SBOM for each, and
+`SHA256SUMS`. All of them are built by [`release.yml`](.github/workflows/release.yml) from the tag and attested with
+Sigstore: the signature is bound to that workflow's GitHub identity and recorded in Sigstore's public transparency log.
+
+```bash
+gh attestation verify openauthority-worker-<tag>.tar.gz --repo CaramelFox-Networks/OpenAuthority
+gh attestation verify openauthority-worker-<tag>.tar.gz --repo CaramelFox-Networks/OpenAuthority \
+  --predicate-type https://cyclonedx.org/bom          # the SBOM attestation
+```
+
+The archives are reproducible: building the tag yourself (`npm ci && npx wrangler deploy --dry-run --outdir out`)
+gives the same `index.js`. Dependencies are locked (`package-lock.json`, pinned `requirements*.txt`), workflow actions
+are pinned to commit SHAs, and Dependabot proposes updates only once a version has been public for two weeks.
+
 ---
 
 ## Independent Monitoring
@@ -338,8 +355,8 @@ wrangler dev
 Check, test and deploy:
 
 ```bash
-npm run typecheck && npm run test:coverage
-python3 -m unittest discover -s monitor
+npm run typecheck && npm run lint && npm run test:coverage
+ruff check . && python3 -m unittest discover -s monitor
 wrangler deploy
 ```
 
@@ -351,9 +368,15 @@ production; see `e2e/README.md`.
 ## Contributing
 
 Issues and pull requests are welcome. Before opening a pull request, run the checks CI runs: `npm run typecheck`,
-`npm run test:coverage` (it enforces coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
+`npm run lint` (oxlint, `.oxlintrc.json`), `ruff check .` (`ruff.toml`), `npm run test:coverage` (it enforces
+coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
 branch coverage (see [`monitor/README.md`](monitor/README.md#tests)). The monitor uses only the Python standard
-library plus `cryptography`, and shares no code with the service; keep it that way.
+library plus `cryptography`, and shares no code with the service; keep it that way. What the two must agree on is
+pinned by the shared test vectors in [`conformance/`](conformance/README.md): a change to a rule updates them and both
+implementations together. The DNS, certificate, JCS and Merkle code is also fuzzed with property-based tests (`tests/fuzz.ts`
+with fast-check, `monitor/test_fuzz.py` with Hypothesis; `FUZZ_RUNS=20000` / `HYPOTHESIS_PROFILE=fuzz` for a long run),
+and mutation-tested weekly ([`mutation.yml`](.github/workflows/mutation.yml); `npm run test:mutation` locally, or
+`mutmut run` in `monitor/`). A surviving mutant is a change no test notices: add a test for it.
 
 ---
 

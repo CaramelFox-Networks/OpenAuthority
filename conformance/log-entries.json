@@ -1,0 +1,58 @@
+[
+ {
+  "entry": {
+   "ca_id": 1,
+   "check_type": "certificate_added",
+   "target": "CN=Example Root CA",
+   "success": true,
+   "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: abababababababababababababababababababababababababababababababab",
+   "checked_at": "2026-06-03T17:50:42.392Z",
+   "nonce": "0123456789abcdef0123456789abcdef",
+   "tree_position": 0
+  },
+  "canonical": "{\"ca_id\":1,\"check_type\":\"certificate_added\",\"checked_at\":\"2026-06-03T17:50:42.392Z\",\"details\":\"Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: abababababababababababababababababababababababababababababababab\",\"nonce\":\"0123456789abcdef0123456789abcdef\",\"success\":true,\"target\":\"CN=Example Root CA\",\"tree_position\":0}",
+  "leaf_hash": "1b5f5436fcb8f7b7e6931d47f6520f226e7b88c40c96522900bb7f3b37ff53f5"
+ },
+ {
+  "entry": {
+   "ca_id": 1,
+   "check_type": "dns",
+   "target": "example.com",
+   "success": false,
+   "details": "No matching TXT record found [evidence sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd]",
+   "checked_at": "2026-06-03T23:50:00.000Z",
+   "nonce": "fedcba9876543210fedcba9876543210",
+   "tree_position": 1
+  },
+  "canonical": "{\"ca_id\":1,\"check_type\":\"dns\",\"checked_at\":\"2026-06-03T23:50:00.000Z\",\"details\":\"No matching TXT record found [evidence sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd]\",\"nonce\":\"fedcba9876543210fedcba9876543210\",\"success\":false,\"target\":\"example.com\",\"tree_position\":1}",
+  "leaf_hash": "9ab21ecb63f7c0ab2bf1739aa53ae5e4d4bebfb6f805a226d911af8e3c43a8bb"
+ },
+ {
+  "entry": {
+   "ca_id": 12,
+   "check_type": "certificate_added",
+   "target": "CN=Füchse 🦊 \"Root\"\tCA",
+   "success": 1,
+   "details": "Subject with quotes, a tab,   and characters outside the BMP: 𠀋 🦊",
+   "checked_at": "2026-12-02T14:06:16.739Z",
+   "nonce": "00000000000000000000000000000000",
+   "tree_position": 404
+  },
+  "canonical": "{\"ca_id\":12,\"check_type\":\"certificate_added\",\"checked_at\":\"2026-12-02T14:06:16.739Z\",\"details\":\"Subject with quotes, a tab,   and characters outside the BMP: 𠀋 🦊\",\"nonce\":\"00000000000000000000000000000000\",\"success\":true,\"target\":\"CN=Füchse 🦊 \\\"Root\\\"\\tCA\",\"tree_position\":404}",
+  "leaf_hash": "cf7cd61d0b36b8b03d2f075244d356f621c9dabb59ac69c78b03ee91e06b027b"
+ },
+ {
+  "entry": {
+   "ca_id": 3,
+   "check_type": "certificate_reenrolled",
+   "target": "CN=Example Root CA",
+   "success": true,
+   "details": "Re-enrolled from CA 1 (fingerprint sha256 abababababababababababababababababababababababababababababababab). Subject: CN=Example Root CA, Fingerprint: efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+   "checked_at": "2026-12-02T14:40:51.378Z",
+   "nonce": "1111111111111111111111111111111f",
+   "tree_position": 407
+  },
+  "canonical": "{\"ca_id\":3,\"check_type\":\"certificate_reenrolled\",\"checked_at\":\"2026-12-02T14:40:51.378Z\",\"details\":\"Re-enrolled from CA 1 (fingerprint sha256 abababababababababababababababababababababababababababababababab). Subject: CN=Example Root CA, Fingerprint: efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef\",\"nonce\":\"1111111111111111111111111111111f\",\"success\":true,\"target\":\"CN=Example Root CA\",\"tree_position\":407}",
+  "leaf_hash": "a77465700752ef20ee540ca47ca69dc937efa7822a5de081c6514db76e75a7f2"
+ }
+]

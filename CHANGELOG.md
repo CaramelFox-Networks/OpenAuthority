@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Engineering
+- **Module split** (roadmap #24): `src/verification.ts` is now `src/verification/` (`dns-wire`, `doh`,
+  `dnssec-check`, `dns-txt`, `rdap`, with the same public API from `index.ts`). The monitor's Merkle, DNS/DNSSEC,
+  rules and HTTP code moved from `oa_monitor.py` into `oa_merkle.py`, `oa_dns.py`, `oa_rules.py` and `oa_http.py`.
+- **Linting in CI** (roadmap #22): oxlint for TypeScript and JavaScript (`.oxlintrc.json`, `npm run lint`) and ruff
+  for Python (`ruff.toml`), in a new `lint` job. ESLint's TypeScript parser doesn't support TypeScript 7, so oxlint
+  runs the same ESLint and typescript-eslint rules natively. The first run found and fixed import cycles (barrel
+  imports in `merkle`, `utils` and `rekor`; the upload and re-enrollment routes now share `certificate-intake.ts`),
+  two tests with no assertions, and unchecked `subprocess.run` calls in the monitor.
+- **Shared conformance vectors** (roadmap #19): `conformance/` holds test vectors for JCS, log-entry leaf hashes,
+  Merkle roots and proofs, release eligibility and status replay, IP scope and trust purposes, re-enrollment
+  narrowing, the release PEM bundle, and DNSSEC (moved from `tests/dnssec/vectors.json`). The Worker and the monitor
+  both test against them; CI checks they are current. They found a monitor bug: its JCS wrote numbers with
+  Python's `repr` (`1e-07`, `1e+20`) instead of ECMAScript's (`1e-7`, `100000000000000000000`), so an entry with
+  such a number in its details would have been reported as altered (none in the live log is: every entry verified).
+- **Fuzzing and mutation testing** (roadmap #20): property-based tests for the DNS wire and DNSSEC parsers, certificate
+  and name-constraint parsing, JCS and Merkle proofs, in both implementations (`tests/fuzz.ts` with fast-check,
+  `monitor/test_fuzz.py` with Hypothesis and dnspython as the reference DNS parser). Each parser may only fail with its
+  own error type. A weekly workflow mutation-tests the same code (Stryker for the Worker, mutmut for the monitor) and
+  uploads the surviving mutants. What they found, now fixed: the monitor's DNS parser raised `IndexError` on truncated
+  messages and accepted reserved label types, and it stopped with a traceback, instead of failing the check, on a
+  re-enrolled certificate with an invalid X.509 version; the Worker's JCS tests missed several unpaired-surrogate and
+  depth-limit cases.
+- **Supply chain** (roadmap #21): every workflow action is pinned to a commit SHA; Dependabot (npm, pip, actions)
+  proposes versions only after a 14-day cooldown; a release workflow builds the Worker script and the monitor
+  reproducibly, writes CycloneDX SBOMs, attests both with Sigstore (`gh attestation verify`) and attaches them to the
+  GitHub release.
+
 ### DNSSEC
 - When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
   the evidence (`dnssec_chain`).
@@ -12,7 +40,7 @@
 - **The Worker validates DNSSEC at check time** (`src/dnssec.ts`; RSA, ECDSA, Ed25519). For a signed zone, a check
   passes only if a signed answer validates to the root; a forged answer, or one with its signatures stripped, fails
   the check at once. The outcome is recorded in the evidence (`dnssec.status`). Tested against zones signed by
-  dnspython with the outcomes the monitor's own validator gives (`tests/dnssec/vectors.json`), and against the live
+  dnspython with the outcomes the monitor's own validator gives (`conformance/dnssec.json`), and against the live
   zones.
 
 - **Releases show each CA's DNSSEC status** (release format 3): per domain, what its latest successful check's

@@ -1,0 +1,39 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "vitest.config.ts"
+  },
+  "tsconfigFile": "no-tsconfig-rewrite.json",
+  "coverageAnalysis": "perTest",
+  "mutate": [
+    "src/utils/json.ts",
+    "src/merkle/**/*.ts",
+    "src/trust/log-eligibility.ts",
+    "src/verification/dns-wire.ts",
+    "src/dnssec.ts",
+    "src/certificate.ts",
+    "!src/**/index.ts",
+    "!src/merkle/types.ts"
+  ],
+  "reporters": [
+    "clear-text",
+    "progress",
+    "html",
+    "json"
+  ],
+  "htmlReporter": {
+    "fileName": "reports/mutation/index.html"
+  },
+  "jsonReporter": {
+    "fileName": "reports/mutation/mutation.json"
+  },
+  "thresholds": {
+    "high": 90,
+    "low": 75,
+    "break": null
+  },
+  "timeoutMS": 30000,
+  "tempDirName": ".stryker-tmp",
+  "cleanTempDir": "always"
+}

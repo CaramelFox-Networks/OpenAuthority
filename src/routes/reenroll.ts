@@ -11,7 +11,7 @@ import { checkRateLimit } from "../utils";
 import { parseCertificate, constraintBroadenings, publicKeyHex } from "../certificate";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { ensureSchema } from "../db/schema";
-import { readCertificate, verifyCertificateConstraints } from "./certificates";
+import { readCertificate, verifyCertificateConstraints } from "./certificate-intake";
 
 // ============================================================
 // CERTIFICATE RE-ENROLLMENT

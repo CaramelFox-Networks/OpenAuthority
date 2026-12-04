@@ -23,17 +23,20 @@ from datetime import datetime, timedelta, timezone
 import unittest.mock as mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
+import oa_monitor as M
+import oa_dns as D
+import oa_http as NET
+import oa_merkle as ML
 
-import dns.dnssec  # noqa: E402
-import dns.flags  # noqa: E402
-import dns.message  # noqa: E402
-import dns.name  # noqa: E402
-import dns.rdata  # noqa: E402
-import dns.rdataclass  # noqa: E402
-import dns.rdatatype  # noqa: E402
-import dns.rrset  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa  # noqa: E402
+import dns.dnssec
+import dns.flags
+import dns.message
+import dns.name
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
+import dns.rrset
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
@@ -86,7 +89,7 @@ class SignedZones:
     def ds_rdatas(self, child: str):
         ksk = self.keys[child]["ksk"][1]
         if self.ds_digest == 1:   # dnspython won't create SHA-1 DS records; compute it
-            digest = hashlib.sha1(M.name_wire(child) + ksk.to_wire()).hexdigest()
+            digest = hashlib.sha1(D.name_wire(child) + ksk.to_wire()).hexdigest()
             return [dns.rdata.from_text("IN", "DS", f"{dns.dnssec.key_id(ksk)} {ksk.algorithm} 1 {digest}")]
         return [dns.dnssec.make_ds(self.n(child), ksk, {2: "SHA256", 4: "SHA384"}[self.ds_digest])]
 
@@ -108,15 +111,15 @@ class SignedZones:
         return self.signed(zone, "DNSKEY", keys, zone, key="ksk")
 
     def chain(self, qname: str):
-        labels = M._labels(qname)
+        labels = D._labels(qname)
         names = [".".join(labels[i:]) for i in range(len(labels))] + [""]
         out = []
         for name in names:
             dk = self.dnskey_answer(name) if name in self.zones else []
             out.append({"name": name or ".", "type": "DNSKEY", "resolver": "Test", "response": b64(self.wire(name, "DNSKEY", dk))})
             if name:
-                parent = next(z for z in self.zones if z != name and M._in_zone(name, z) and
-                              len(z) == max(len(x) for x in self.zones if x != name and M._in_zone(name, x)))
+                parent = next(z for z in self.zones if z != name and D._in_zone(name, z) and
+                              len(z) == max(len(x) for x in self.zones if x != name and D._in_zone(name, x)))
                 ds = self.signed(name, "DS", self.ds_rdatas(name), parent) if name in self.zones else []
                 out.append({"name": name, "type": "DS", "resolver": "Test", "response": b64(self.wire(name, "DS", ds))})
         return out
@@ -139,7 +142,7 @@ class SignedZones:
 
 
 def validate(doc, anchors):
-    with mock.patch.object(M, "ROOT_TRUST_ANCHORS", anchors):
+    with mock.patch.object(D, "ROOT_TRUST_ANCHORS", anchors):
         return M.validate_dns_evidence(doc)
 
 
@@ -160,7 +163,7 @@ class LiveZones(unittest.TestCase):
         i = raw.find(b"openauthority-ca-sha512=") + 30
         raw[i] ^= 1   # one hex digit of the fingerprint
         doc["responses"] = [dict(doc["responses"][0], response=b64(bytes(raw)))]
-        doc["expected_record"] = M._txt_text(next(rr.rdata for rr in M.dns_rrs(bytes(raw)) if rr.rtype == M.T_TXT))
+        doc["expected_record"] = M._txt_text(next(rr.rdata for rr in D.dns_rrs(bytes(raw)) if rr.rtype == D.T_TXT))
         status, detail = M.validate_dns_evidence(doc)
         self.assertEqual(status, "invalid")
         self.assertIn("no key of caramelfox.net verifies the signature", detail)
@@ -188,9 +191,9 @@ class Algorithms(unittest.TestCase):
             self.assertEqual(validate(z.evidence(), z.anchors())[0], "proven", (alg, root_alg, digest))
 
     def test_unknown_algorithms_and_digests_do_not_validate(self):
-        self.assertFalse(M.verify_dnssec_signature(3, b"key", b"sig", b"data"))
-        self.assertIsNone(M.ds_digest("x", b"key", 3))
-        self.assertFalse(M.verify_dnssec_signature(13, b"\x01" * 63, b"\x01" * 64, b"d"))   # wrong key size
+        self.assertFalse(D.verify_dnssec_signature(3, b"key", b"sig", b"data"))
+        self.assertIsNone(D.ds_digest("x", b"key", 3))
+        self.assertFalse(D.verify_dnssec_signature(13, b"\x01" * 63, b"\x01" * 64, b"d"))   # wrong key size
 
     def test_rsa_keys_with_long_exponents(self):
         priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -199,13 +202,13 @@ class Algorithms(unittest.TestCase):
         from cryptography.hazmat.primitives.asymmetric import padding
         sig = priv.sign(b"data", padding.PKCS1v15(), hashes.SHA256())
         long_form = b"\x00\x00\x03" + (65537).to_bytes(3, "big") + n
-        self.assertTrue(M.verify_dnssec_signature(8, long_form, sig, b"data"))
-        self.assertFalse(M.verify_dnssec_signature(8, long_form, sig, b"other"))
+        self.assertTrue(D.verify_dnssec_signature(8, long_form, sig, b"data"))
+        self.assertFalse(D.verify_dnssec_signature(8, long_form, sig, b"other"))
 
     def test_key_tag_matches_dnspython(self):
         z = SignedZones(alg=8)
         for k in (z.keys[""]["ksk"][1], z.keys["ca.test"]["zsk"][1]):
-            self.assertEqual(M.key_tag(k.to_wire()), dns.dnssec.key_id(k))
+            self.assertEqual(D.key_tag(k.to_wire()), dns.dnssec.key_id(k))
 
 
 class ValidationRules(unittest.TestCase):
@@ -296,24 +299,24 @@ class ValidationRules(unittest.TestCase):
 
     def test_malformed_messages(self):
         with self.assertRaises(ValueError):
-            M.dns_rrs(b"\x00" * 11)
+            D.dns_rrs(b"\x00" * 11)
         wire = bytearray(self.z.wire("a.test", "TXT", self.z.txt_answer("a.test", "x", signed=False)))
         with self.assertRaises(ValueError):
-            M.dns_rrs(bytes(wire[:-3]))     # RDATA cut short
+            D.dns_rrs(bytes(wire[:-3]))     # RDATA cut short
         with self.assertRaises(ValueError):
-            M.dns_rrs(bytes(wire[:len(wire) - 12]))   # record header cut short
-        rr = M.RR("a", M.T_RRSIG, 1, 0, b"\x00" * 5, b"", 0)
+            D.dns_rrs(bytes(wire[:len(wire) - 12]))   # record header cut short
+        rr = D.RR("a", D.T_RRSIG, 1, 0, b"\x00" * 5, b"", 0)
         with self.assertRaises(ValueError):
-            M.parse_rrsig(rr)
+            D.parse_rrsig(rr)
 
     def test_chain_depth_is_bounded(self):
-        v = M.DnssecValidator([], 0, anchors=())
-        with self.assertRaises(M.DnssecError):
+        v = D.DnssecValidator([], 0, anchors=())
+        with self.assertRaises(D.DnssecError):
             v.zone_keys("x", depth=31)
 
     def test_serial_arithmetic_wraps(self):
-        self.assertTrue(M._serial_le(2**32 - 10, 5))
-        self.assertFalse(M._serial_le(5, 2**32 - 10))
+        self.assertTrue(D._serial_le(2**32 - 10, 5))
+        self.assertFalse(D._serial_le(5, 2**32 - 10))
 
 
 class ValidatorInternals(unittest.TestCase):
@@ -323,15 +326,15 @@ class ValidatorInternals(unittest.TestCase):
     def validator(self, doc):
         msgs = [base64.b64decode(doc["responses"][0]["response"])] + \
             [base64.b64decode(e["response"]) for e in doc["dnssec_chain"]]
-        return M.DnssecValidator(msgs, int(NOW.timestamp()), anchors=self.z.anchors())
+        return D.DnssecValidator(msgs, int(NOW.timestamp()), anchors=self.z.anchors())
 
     def test_missing_and_unsigned_rrsets(self):
         v = self.validator(self.z.evidence())
-        with self.assertRaisesRegex(M.DnssecError, "no 1 records for nowhere.test"):
+        with self.assertRaisesRegex(D.DnssecError, "no 1 records for nowhere.test"):
             v.validate("nowhere.test", 1)
         v = self.validator(self.z.evidence(signed=False))
-        with self.assertRaisesRegex(M.DnssecError, "type 16: unsigned$"):
-            v.validate("_openauthority.ca.test", M.T_TXT)
+        with self.assertRaisesRegex(D.DnssecError, "type 16: unsigned$"):
+            v.validate("_openauthority.ca.test", D.T_TXT)
 
     def test_zone_keys_are_validated_once(self):
         v = self.validator(self.z.evidence())
@@ -346,9 +349,9 @@ class ValidatorInternals(unittest.TestCase):
         doc = z.evidence()
         ds = z.ds_rdatas("ca.test")
         by_root = z.signed("ca.test", "DS", ds, "")
-        extra = M.DnssecValidator([z.wire("ca.test", "DS", by_root)], 0).rrset("ca.test", M.T_DS)["sigs"]
+        extra = D.DnssecValidator([z.wire("ca.test", "DS", by_root)], 0).rrset("ca.test", D.T_DS)["sigs"]
         v = self.validator(doc)
-        v.pool[("ca.test", M.T_DS)]["sigs"][:0] = extra      # the root's signature comes first
+        v.pool[("ca.test", D.T_DS)]["sigs"][:0] = extra      # the root's signature comes first
         self.assertTrue(v.zone_keys("ca.test"))
         self.assertEqual(validate(doc, z.anchors())[0], "proven")
 
@@ -357,7 +360,7 @@ class LiveLookups(unittest.TestCase):
     """The monitor's own DNS-over-HTTPS lookups, against a fake transport."""
 
     def test_query_wire_asks_for_dnssec(self):
-        msg = dns.message.from_wire(M.dns_query_wire("ca.test", M.T_DS))
+        msg = dns.message.from_wire(D.dns_query_wire("ca.test", D.T_DS))
         self.assertTrue(msg.ednsflags & dns.flags.DO)
         self.assertEqual((msg.edns, msg.payload), (0, 4096))
         self.assertEqual((msg.question[0].name.to_text(), msg.question[0].rdtype), ("ca.test.", 43))
@@ -369,37 +372,37 @@ class LiveLookups(unittest.TestCase):
             def get(self, url):
                 calls.append(url)
                 if fail_first and len(calls) % 2 == 1:
-                    raise M.FetchError("resolver down")
+                    raise NET.FetchError("resolver down")
                 q = dns.message.from_wire(base64.urlsafe_b64decode(url.split("dns=")[1] + "=="))
                 name = q.question[0].name.to_text().rstrip(".")
                 rdtype = dns.rdatatype.to_text(q.question[0].rdtype)
                 entry = next((e for e in zones.chain(f"_openauthority.{zones.zone}")
                               if (e["name"].rstrip(".") or "") == name and e["type"] == rdtype), None)
                 return base64.b64decode(entry["response"]) if entry else zones.wire(name, rdtype, [])
-        return M.LiveDns(Http(), resolvers=("https://a.test/dns-query", "https://b.test/dns-query")), calls
+        return D.LiveDns(Http(), resolvers=("https://a.test/dns-query", "https://b.test/dns-query")), calls
 
     def test_finds_the_signed_zone_today(self):
         z = SignedZones()
         live, calls = self.fake_dns(z, fail_first=True)
-        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
-            self.assertEqual(M.zone_signed_now(live, "ca.test", int(NOW.timestamp())), "ca.test")
+        with mock.patch.object(D, "ROOT_TRUST_ANCHORS", z.anchors()):
+            self.assertEqual(D.zone_signed_now(live, "ca.test", int(NOW.timestamp())), "ca.test")
         self.assertTrue(any("b.test" in c for c in calls))   # fell back to the second resolver
 
     def test_unsigned_zone(self):
         z = SignedZones()
         live, _ = self.fake_dns(z)
-        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
+        with mock.patch.object(D, "ROOT_TRUST_ANCHORS", z.anchors()):
             # A name whose zone isn't in the chain: no signed zone below the TLD
-            self.assertIsNone(M.zone_signed_now(live, "plain.test", int(NOW.timestamp())))
+            self.assertIsNone(D.zone_signed_now(live, "plain.test", int(NOW.timestamp())))
 
     def test_all_resolvers_down(self):
         class Down:
             def get(self, url):
-                raise M.FetchError("down")
-        with self.assertRaises(M.FetchError):
-            M.LiveDns(Down()).query("x", 1)
-        with self.assertRaisesRegex(M.FetchError, "no resolvers"):
-            M.LiveDns(Down(), resolvers=()).query("x", 1)
+                raise NET.FetchError("down")
+        with self.assertRaises(NET.FetchError):
+            D.LiveDns(Down()).query("x", 1)
+        with self.assertRaisesRegex(NET.FetchError, "no resolvers"):
+            D.LiveDns(Down(), resolvers=()).query("x", 1)
 
 
 class InTheMonitor(unittest.TestCase):
@@ -415,7 +418,7 @@ class InTheMonitor(unittest.TestCase):
             doc["captured_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
             if mutate:
                 mutate(doc)
-            raw = M.jcs(doc).encode()
+            raw = ML.jcs(doc).encode()
             h = hashlib.sha256(raw).hexdigest()
             dep.evidence[h] = raw
             return h
@@ -430,7 +433,7 @@ class InTheMonitor(unittest.TestCase):
 
     def run_monitor(self, dep, z, **kw):
         from test_oa_monitor import run
-        with mock.patch.object(M, "ROOT_TRUST_ANCHORS", z.anchors()):
+        with mock.patch.object(D, "ROOT_TRUST_ANCHORS", z.anchors()):
             rep, _ = run(dep, full=True, **kw)
         return rep
 
@@ -460,7 +463,7 @@ class InTheMonitor(unittest.TestCase):
             rep = self.run_monitor(dep, z, live_dns=True)
         self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Unsigned evidence")))
 
-        with mock.patch.object(M, "zone_signed_now", side_effect=M.FetchError("offline")):
+        with mock.patch.object(M, "zone_signed_now", side_effect=NET.FetchError("offline")):
             rep = self.run_monitor(dep, z, live_dns=True)
         self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Unsigned evidence")))
 

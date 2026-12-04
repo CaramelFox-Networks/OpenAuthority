@@ -132,5 +132,6 @@ describe("migrations and the runtime schema", () => {
       for (const f of files) fresh.raw.exec(readFileSync(resolve(dir, f), "utf8"));
       await ensureSchema({ DB: fresh } as any);
     }
+    expect(fresh.raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'trust_store_releases'").get()).toEqual({ n: 1 });
   });
 });

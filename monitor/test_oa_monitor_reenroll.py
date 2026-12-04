@@ -12,8 +12,8 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
-from test_oa_monitor import Deployment, run, failed  # noqa: E402
+import oa_rules as RU
+from test_oa_monitor import Deployment, run, failed
 
 LABEL = "Every re-enrollment keeps the key and only narrows the constraints"
 
@@ -70,6 +70,19 @@ class Reenrollment(unittest.TestCase):
         dep.cas = [c for c in dep.cas if c["id"] != 10]
         self.assertIn("CA 11: a certificate is not retrievable", self.result(run(dep)[0]).detail)
 
+    def test_an_unparsable_certificate_fails_the_check_without_stopping_the_run(self):
+        import base64
+        import hashlib
+        import re
+        dep = self.deployment()
+        der = base64.b64decode("".join(self.new["pem"].strip().splitlines()[1:-1]))
+        bad = der.replace(bytes.fromhex("a003020102"), bytes.fromhex("a003020105"), 1)   # X.509 version 6
+        self.new["pem"] = ("-----BEGIN CERTIFICATE-----\n" + base64.b64encode(bad).decode()
+                           + "\n-----END CERTIFICATE-----\n")
+        re_ = next(e for e in dep.entries if e["check_type"] == "certificate_reenrolled")
+        re_["details"] = re.sub(r"(Fingerprint: )[0-9a-f]{64}", r"\g<1>" + hashlib.sha256(bad).hexdigest(), re_["details"])
+        self.assertIn("CA 11: a certificate can't be parsed", self.result(run(dep)[0]).detail)
+
     def test_a_chain_of_reenrollments_from_an_unconstrained_certificate(self):
         dep = Deployment()
         now = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -98,57 +111,57 @@ class Rules(unittest.TestCase):
     """The same coverage rules as src/certificate.ts (tests/certificates/narrowing.ts)."""
 
     def test_dns_and_email_coverage(self):
-        self.assertTrue(M.dns_covers("example.com", ".example.com"))
-        self.assertFalse(M.dns_covers(".example.com", "example.com"))
-        self.assertTrue(M.dns_covers(".example.com", ".example.com"))
-        self.assertTrue(M.dns_covers("", "x.test"))
-        self.assertFalse(M.dns_covers("example.com", ""))
-        self.assertFalse(M.dns_covers("example.com", "badexample.com"))
-        self.assertTrue(M.email_covers("example.com", "a@example.com"))
-        self.assertFalse(M.email_covers("example.com", ".example.com"))
-        self.assertFalse(M.email_covers("a@example.com", "b@example.com"))
-        self.assertTrue(M.email_covers(".example.com", ".sub.example.com"))
-        self.assertTrue(M.email_covers(".example.com", ".example.com"))
-        self.assertTrue(M.email_covers(".example.com", "x@sub.example.com"))
-        self.assertFalse(M.email_covers(".example.com", "x@example.com"))
+        self.assertTrue(RU.dns_covers("example.com", ".example.com"))
+        self.assertFalse(RU.dns_covers(".example.com", "example.com"))
+        self.assertTrue(RU.dns_covers(".example.com", ".example.com"))
+        self.assertTrue(RU.dns_covers("", "x.test"))
+        self.assertFalse(RU.dns_covers("example.com", ""))
+        self.assertFalse(RU.dns_covers("example.com", "badexample.com"))
+        self.assertTrue(RU.email_covers("example.com", "a@example.com"))
+        self.assertFalse(RU.email_covers("example.com", ".example.com"))
+        self.assertFalse(RU.email_covers("a@example.com", "b@example.com"))
+        self.assertTrue(RU.email_covers(".example.com", ".sub.example.com"))
+        self.assertTrue(RU.email_covers(".example.com", ".example.com"))
+        self.assertTrue(RU.email_covers(".example.com", "x@sub.example.com"))
+        self.assertFalse(RU.email_covers(".example.com", "x@example.com"))
 
     def test_broadenings(self):
         nc = lambda **kw: {k: kw.get(k, []) for k in ("permittedDNS", "permittedIP", "permittedEmail",
                                                        "excludedDNS", "excludedIP", "excludedEmail")}
         net = ipaddress.ip_network
         prev = nc(permittedDNS=["example.com"], permittedIP=[net("10.0.0.0/8")], excludedEmail=["bad@example.com"])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["www.example.com"], permittedIP=[net("10.1.0.0/16")],
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedDNS=["www.example.com"], permittedIP=[net("10.1.0.0/16")],
                                                           excludedEmail=["bad@example.com"])), [])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["example.com"], permittedIP=[net("::/0")])), [
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedDNS=["example.com"], permittedIP=[net("::/0")])), [
             "permitted IP range ::/0 was not permitted before", "excluded email bad@example.com is no longer excluded"])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedIP=[net("10.0.0.0/8")],
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedIP=[net("10.0.0.0/8")],
                                                           excludedEmail=["bad@example.com"])),
                          ["no DNS name is permitted any more"])
 
     def test_status_replay_across_a_reenrollment(self):
         ev = lambda t: {"check_type": t, "details": ""}
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_promoted"),
                                           ev("certificate_superseded")]), "superseded")
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_promoted"),
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "active")
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_revoked"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_revoked"),
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "revoked")
 
     def test_an_adopted_ca_skips_its_own_status_before_the_reenrollment(self):
         ev = lambda ca, pos, t: {"ca_id": ca, "tree_position": pos, "check_type": t, "details": ""}
         h = [ev(1, 0, "certificate_added"), ev(1, 3, "certificate_promoted"), ev(2, 5, "certificate_added"),
              ev(1, 7, "certificate_superseded"), ev(2, 8, "certificate_reenrolled")]
-        self.assertEqual(M.replay_status(h), "active")
-        self.assertEqual(M.replay_status(h + [ev(2, 9, "certificate_revoked")]), "revoked")
+        self.assertEqual(RU.replay_status(h), "active")
+        self.assertEqual(RU.replay_status(h + [ev(2, 9, "certificate_revoked")]), "revoked")
 
     def test_history_follows_predecessors_once(self):
         e = lambda ca, pos, t="dns", d="": {"ca_id": ca, "tree_position": pos, "check_type": t, "details": d}
         fp = "ab" * 32
         by_ca = {1: [e(1, 0)], 2: [e(2, 1, "certificate_reenrolled", f"Re-enrolled from CA 1 (fingerprint sha256 {fp})")],
                  3: [e(3, 2, "certificate_reenrolled", f"Re-enrolled from CA 3 (fingerprint sha256 {fp})")]}
-        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 2)], [1, 2])
-        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 3)], [3])        # a loop stops
-        self.assertEqual(M.history_ca_ids(2, by_ca[2] + by_ca[1]), {1, 2})
+        self.assertEqual([x["ca_id"] for x in RU.history(by_ca, 2)], [1, 2])
+        self.assertEqual([x["ca_id"] for x in RU.history(by_ca, 3)], [3])        # a loop stops
+        self.assertEqual(RU.history_ca_ids(2, by_ca[2] + by_ca[1]), {1, 2})
 
 
 if __name__ == "__main__":

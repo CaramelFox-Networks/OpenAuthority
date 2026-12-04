@@ -1,0 +1,93 @@
+name: Release artifacts
+
+# When a release is published: build the Worker bundle and the monitor, write a CycloneDX SBOM for each, attest
+# them with Sigstore (signed with this workflow's GitHub OIDC identity, recorded in the public transparency log)
+# and attach them to the release. Verify a download with:
+#
+#   gh attestation verify openauthority-worker-<tag>.tar.gz --repo CaramelFox-Networks/OpenAuthority
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and attest"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  artifacts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # attach the files to the release
+      id-token: write        # Sigstore signing identity
+      attestations: write    # record the attestations
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - run: npm ci
+
+      - name: Build
+        run: |
+          mkdir -p out
+          # Reproducible archives: fixed order, owner and timestamps (the tagged commit's), no gzip header time
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          archive() { tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -cf - "$@" | gzip -n; }
+          # The Worker script as `wrangler deploy` uploads it. Only index.js: it is byte-for-byte reproducible from
+          # the tag, while the source map records the build directory and wrangler's README.md the build time.
+          npx wrangler deploy --dry-run --outdir build/worker
+          archive -C build/worker index.js > "out/openauthority-worker-$TAG.tar.gz"
+          # The monitor, as run from a checkout of monitor/ (its tracked files, without the tests)
+          git ls-files -z monitor ':!:monitor/test_*' ':!:monitor/testdata' ':!:monitor/setup.cfg' \
+            ':!:monitor/requirements-dev.txt' | archive --null -T - > "out/openauthority-monitor-$TAG.tar.gz"
+
+      - name: SBOMs (CycloneDX)
+        run: |
+          npm sbom --sbom-format cyclonedx --omit dev > "out/openauthority-worker-$TAG.cdx.json"
+          python -m venv --without-pip /tmp/monitor-env
+          pip --python /tmp/monitor-env/bin/python install -r monitor/requirements.txt
+          pip install -r .github/release-requirements.txt
+          cyclonedx-py environment /tmp/monitor-env --of JSON -o "out/openauthority-monitor-$TAG.cdx.json"
+          (cd out && sha256sum -- * > SHA256SUMS)
+          cat out/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/*.tar.gz
+            out/*.cdx.json
+
+      - name: Attest the Worker SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: out/openauthority-worker-${{ env.TAG }}.tar.gz
+          sbom-path: out/openauthority-worker-${{ env.TAG }}.cdx.json
+
+      - name: Attest the monitor SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: out/openauthority-monitor-${{ env.TAG }}.tar.gz
+          sbom-path: out/openauthority-monitor-${{ env.TAG }}.cdx.json
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"

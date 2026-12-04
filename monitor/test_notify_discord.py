@@ -14,7 +14,7 @@ import unittest.mock as mock
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import notify_discord as N  # noqa: E402
+import notify_discord as N
 
 TODAY = "2026-11-30"
 
@@ -192,7 +192,7 @@ class CommandLine(unittest.TestCase):
     def test_nothing_new(self):
         self.write(self.report, report())
         self.write(self.memory, {"status": "pass", "warnings": [], "summary_date": N.datetime.now(N.timezone.utc).strftime("%Y-%m-%d")})
-        rc, out = self.main(0, {"DISCORD_WEBHOOK_URL": "https://hook"})
+        _rc, out = self.main(0, {"DISCORD_WEBHOOK_URL": "https://hook"})
         self.assertIn("nothing new to post", out)
 
     def test_a_failed_delivery_does_not_fail_the_run_or_update_memory(self):
