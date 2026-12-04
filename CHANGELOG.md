@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 2.1.0 — 2026-12-04
+
+DNSSEC validation in the Worker, CA re-enrollment, exports that enforce trust purposes, queue-based verification, and
+engineering work: shared conformance vectors, fuzzing and mutation testing, linting, and attested release artifacts.
+
+### Behaviour changes
+- **Exports are strict by default**: they leave out CAs whose IP scope is `unconstrained` (`ip_scope=any` includes
+  them), and CAs are trusted for TLS only, plus S/MIME where email constraints allow, never code signing. See
+  "Exports" below. The signed release itself still covers every eligible CA.
+
+### Upgrading
+- Apply migrations 0005 and 0006 (`npm run db:migrate`); the Worker also creates both at runtime if they are missing.
+- `wrangler.toml` binds a Cloudflare Queue for per-CA checks (`VERIFY_QUEUE`): create it before deploying
+  (`wrangler queues create openauthority-verify`), or remove the binding to keep checking inline as before.
+- Optional settings: `REQUIRE_DNSSEC_FOR_NEW_CAS`, `MOBILECONFIG_SIGNING_KEY` / `MOBILECONFIG_SIGNING_CERT`,
+  `DISCORD_NOTIFY`, `PUBLIC_API_URL`.
+
 ### Engineering
 - **Module split** (roadmap #24): `src/verification.ts` is now `src/verification/` (`dns-wire`, `doh`,
   `dnssec-check`, `dns-txt`, `rdap`, with the same public API from `index.ts`). The monitor's Merkle, DNS/DNSSEC,
@@ -29,6 +46,7 @@
   proposes versions only after a 14-day cooldown; a release workflow builds the Worker script and the monitor
   reproducibly, writes CycloneDX SBOMs, attests both with Sigstore (`gh attestation verify`) and attaches them to the
   GitHub release.
+- Development tools: ruff 0.17.6, Hypothesis 6.170.17, cyclonedx-bom 9.0.0 (from Dependabot, #41).
 
 ### DNSSEC
 - When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
