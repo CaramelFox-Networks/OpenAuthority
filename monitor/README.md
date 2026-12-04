@@ -75,7 +75,7 @@ the two files agree.
 
 - The monitor proves the log is consistent and anchored, and that each check's stored evidence supports it. For
   DNSSEC-signed zones it validates each check's answer through the recorded DNSKEY/DS chain to the IANA root trust
-  anchor (pinned in `oa_monitor.py` as `ROOT_TRUST_ANCHORS`), so the check is proven. For zones without DNSSEC, the
+  anchor (pinned in `oa_dns.py` as `ROOT_TRUST_ANCHORS`), so the check is proven. For zones without DNSSEC, the
   evidence is still the operator's account of what the resolvers said
   ([`docs/VERIFICATION_EVIDENCE.md`](../docs/VERIFICATION_EVIDENCE.md)). Domain owners should watch for CAs that
   cover their names.
@@ -92,6 +92,19 @@ evidence was captured. Keys with the REVOKE flag or without the ZONE flag never 
 ancestor zone. Wildcard answers are validated by their RRSIG label count, without an NSEC proof that no closer name
 exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCHORS`.
 
+## Layout
+
+`oa_monitor.py` is the entry point: the checks, the report and the command line. It imports:
+
+| Module | Holds |
+|---|---|
+| `oa_merkle.py` | RFC 8785 JCS, RFC 6962 / 9162 Merkle trees, inclusion and consistency proofs |
+| `oa_dns.py` | DNS wire parsing, the DNSSEC validator and its root trust anchors, live DoH lookups |
+| `oa_rules.py` | the service's rules: status replay, release eligibility, re-enrollment history, IP scope and trust purposes, name-constraint coverage |
+| `oa_http.py` | the HTTP transport (urllib with retries) |
+
+Run it from a checkout of the `monitor/` directory, not as a single copied file.
+
 ## Tests
 
 ```bash
@@ -99,7 +112,7 @@ python3 -m unittest discover -s monitor -v
 
 # with coverage, as CI runs it (every line and branch must be covered)
 pip install -r monitor/requirements-dev.txt
-python3 -m coverage run --branch --include=monitor/oa_monitor.py,monitor/notify_discord.py -m unittest discover -s monitor
+python3 -m coverage run --branch --include=monitor/oa_*.py,monitor/notify_discord.py -m unittest discover -s monitor
 python3 -m coverage report -m --fail-under=100
 ```
 

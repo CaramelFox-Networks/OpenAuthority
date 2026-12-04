@@ -26,6 +26,9 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_monitor as M  # noqa: E402
+import oa_http as NET  # noqa: E402
+import oa_merkle as ML  # noqa: E402
+import oa_rules as RU  # noqa: E402
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -50,7 +53,7 @@ class RFC6962Vectors(unittest.TestCase):
     }
 
     def setUp(self):
-        self.t = M.Tree([M.leaf_hash(x) for x in self.LEAVES])
+        self.t = ML.Tree([ML.leaf_hash(x) for x in self.LEAVES])
 
     def test_roots(self):
         for n, r in self.ROOTS.items():
@@ -61,8 +64,8 @@ class RFC6962Vectors(unittest.TestCase):
                 H("5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e"),
                 H("6b47aaf29ee3c2af9af889bc1fb9254dabd31177f16232dd6aab035ca39bf6e4")]
         self.assertEqual(self.t.path(0, 8), path)
-        self.assertTrue(M.verify_inclusion(0, 8, self.t.leaves[0], path, self.t.root(8)))
-        self.assertFalse(M.verify_inclusion(1, 8, self.t.leaves[0], path, self.t.root(8)))
+        self.assertTrue(ML.verify_inclusion(0, 8, self.t.leaves[0], path, self.t.root(8)))
+        self.assertFalse(ML.verify_inclusion(1, 8, self.t.leaves[0], path, self.t.root(8)))
 
     def test_consistency(self):
         cases = {
@@ -78,30 +81,30 @@ class RFC6962Vectors(unittest.TestCase):
         for (m, n), path in cases.items():
             path = [H(p) for p in path]
             self.assertEqual(self.t.proof(m, n), path)
-            self.assertTrue(M.verify_consistency(m, n, self.t.root(m), self.t.root(n), path))
+            self.assertTrue(ML.verify_consistency(m, n, self.t.root(m), self.t.root(n), path))
 
     def test_exhaustive_valid_and_tampered(self):
         for n in range(1, 34):
-            t = M.Tree([M.leaf_hash(bytes([i])) for i in range(n)])
+            t = ML.Tree([ML.leaf_hash(bytes([i])) for i in range(n)])
             for m in range(n):
                 p = t.path(m, n)
-                self.assertTrue(M.verify_inclusion(m, n, t.leaves[m], p, t.root(n)))
+                self.assertTrue(ML.verify_inclusion(m, n, t.leaves[m], p, t.root(n)))
                 if p:
-                    self.assertFalse(M.verify_inclusion(m, n, t.leaves[m], p[:-1] + [b"\0" * 32], t.root(n)))
+                    self.assertFalse(ML.verify_inclusion(m, n, t.leaves[m], p[:-1] + [b"\0" * 32], t.root(n)))
             for m in range(1, n):
                 p = t.proof(m, n)
-                self.assertTrue(M.verify_consistency(m, n, t.root(m), t.root(n), p))
-                self.assertFalse(M.verify_consistency(m, n, t.root(m), t.root(n), [b"\0" * 32] + p[1:]))
+                self.assertTrue(ML.verify_consistency(m, n, t.root(m), t.root(n), p))
+                self.assertFalse(ML.verify_consistency(m, n, t.root(m), t.root(n), [b"\0" * 32] + p[1:]))
             # The pre-fix OpenAuthority bug: an extra MTH(D[0:m]) for power-of-two m
             for m in (1, 2, 4, 8, 16):
                 if m < n:
-                    self.assertFalse(M.verify_consistency(m, n, t.root(m), t.root(n), [t.root(m)] + t.proof(m, n)))
+                    self.assertFalse(ML.verify_consistency(m, n, t.root(m), t.root(n), [t.root(m)] + t.proof(m, n)))
 
 
 class JCS(unittest.TestCase):
     def test_rfc8785_basics(self):
-        self.assertEqual(M.jcs({"b": 1, "a": [True, None, "x\"\n\u0001é"]}), '{"a":[true,null,"x\\"\\n\\u0001é"],"b":1}')
-        self.assertEqual(M.jcs({"€": 1, "\r": 2, "1": 3}), '{"\\r":2,"1":3,"€":1}')
+        self.assertEqual(ML.jcs({"b": 1, "a": [True, None, "x\"\n\u0001é"]}), '{"a":[true,null,"x\\"\\n\\u0001é"],"b":1}')
+        self.assertEqual(ML.jcs({"€": 1, "\r": 2, "1": 3}), '{"\\r":2,"1":3,"€":1}')
 
 
 # ----------------------------------------------------------------------
@@ -133,7 +136,7 @@ def der_sig(priv, msg):
 def path_with_positions(t, m, n, start=0):
     if n == 1:
         return []
-    k = M._split(n)
+    k = ML._split(n)
     if m < k:
         return path_with_positions(t, m, k, start) + [{"hash": t.mth(start + k, n - k).hex(), "position": "right"}]
     return path_with_positions(t, m - k, n - k, start + k) + [{"hash": t.mth(start, k).hex(), "position": "left"}]
@@ -174,10 +177,10 @@ class Deployment:
     def rehash(e):
         obj = {k: e[k] for k in ("ca_id", "check_type", "target", "success", "details", "checked_at", "nonce",
                                  "tree_position")}
-        e["leaf_hash"] = M.leaf_hash(M.jcs(obj).encode()).hex()
+        e["leaf_hash"] = ML.leaf_hash(ML.jcs(obj).encode()).hex()
 
     def tree(self):
-        return M.Tree([H(e["leaf_hash"]) for e in self.entries])
+        return ML.Tree([H(e["leaf_hash"]) for e in self.entries])
 
     def checkpoint(self, ts=None):
         t, n = self.tree(), len(self.entries)
@@ -199,7 +202,7 @@ class Deployment:
     def sign_checkpoint(self, c):
         data = M.checkpoint_data(c)
         c["checkpoint_hash"] = hashlib.sha256(data).hexdigest()
-        c["signature"] = p1363(self.oa_key, M.jcs({"version": "1.0.0", "treeSize": c["tree_size"],
+        c["signature"] = p1363(self.oa_key, ML.jcs({"version": "1.0.0", "treeSize": c["tree_size"],
                                                    "rootHash": c["root_hash"], "timestamp": c["timestamp"],
                                                    "previousSTH": c["previous_checkpoint_hash"]}).encode())
 
@@ -292,7 +295,7 @@ class Deployment:
         responses.append({"resolver": "CaramelFox", "query": q, "ok": False, "error": "HTTP 500"})
         doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": domain, "expected_record": want,
                "captured_at": "2026-01-01T00:00:00.000Z", "success": True, "responses": responses}
-        raw = M.jcs(doc).encode()
+        raw = ML.jcs(doc).encode()
         h = hashlib.sha256(raw).hexdigest()
         self.evidence[h] = raw
         return h
@@ -322,8 +325,8 @@ class Deployment:
             by_ca = {}
             for e in self.entries[:size]:
                 by_ca.setdefault(e["ca_id"], []).append(e)
-            mine = M.history(by_ca, ca["id"])
-            status = [e for e in mine if e["check_type"] in M.STATUS_EVENTS]
+            mine = RU.history(by_ca, ca["id"])
+            status = [e for e in mine if e["check_type"] in RU.STATUS_EVENTS]
             ok = [e for e in mine if e["check_type"] == "dns" and e["success"]]
             latest = {e["target"]: e for e in ok}          # the latest successful check of each domain
             chosen = sorted(status + list(latest.values()), key=lambda e: e["tree_position"])
@@ -339,10 +342,10 @@ class Deployment:
             proven = sum(d["status"] == "proven" for d in domains)
             certs.append({"ca_id": ca["id"], "fingerprint_sha256": ca["fingerprint_sha256"],
                           "fingerprint_sha512": ca["fingerprint_sha512"], "subject": ca["subject"],
-                          "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(M.jcs(doc).encode()).hexdigest(),
+                          "not_after": ca["not_after"], "evidence_sha256": hashlib.sha256(ML.jcs(doc).encode()).hexdigest(),
                           "dnssec": {"status": "proven" if domains and proven == len(domains) else
                                      "partial" if proven else "none", "domains": domains}})
-            certs[-1]["ip_scope"], certs[-1]["trust_purposes"] = M.certificate_scope_and_purposes(M.pem_to_der(ca["pem"]))
+            certs[-1]["ip_scope"], certs[-1]["trust_purposes"] = RU.certificate_scope_and_purposes(M.pem_to_der(ca["pem"]))
         bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n"
                                f"# Trust: {', '.join(x['trust_purposes'])} (never code signing)\n{d['pem']}"
                                for x, d in zip(certs, docs))
@@ -352,9 +355,9 @@ class Deployment:
                                                      "previous_checkpoint_hash", "checkpoint_hash", "signature")},
                     "rules": rules, "certificateCount": len(certs), "certificates": certs,
                     "contentHash": hashlib.sha256(bundle.encode()).hexdigest(), "canonicalization": "RFC8785-JCS"}
-        rel = {"id": 1, "manifest": manifest, "signature": p1363(self.oa_key, M.jcs(manifest).encode()),
+        rel = {"id": 1, "manifest": manifest, "signature": p1363(self.oa_key, ML.jcs(manifest).encode()),
                "signatureAlgorithm": "ECDSA-P256-SHA256",
-               "manifestSha256": hashlib.sha256(M.jcs(manifest).encode()).hexdigest(), "evidence": docs}
+               "manifestSha256": hashlib.sha256(ML.jcs(manifest).encode()).hexdigest(), "evidence": docs}
         if self.release_mutator:
             self.release_mutator(rel)
         return {"manifest": manifest, "release": rel}
@@ -371,7 +374,7 @@ class Deployment:
 
     def add_rekor_entry(self, body, integrated):
         idx = len(self.rekor_entries)
-        uuid = f"{TREE_ID:016x}" + M.leaf_hash(body).hex()
+        uuid = f"{TREE_ID:016x}" + ML.leaf_hash(body).hex()
         self.rekor_entries.append({"uuid": uuid, "body": body, "integratedTime": integrated, "logIndex": 1000 + idx,
                                    "shardIndex": idx})
         return uuid, 1000 + idx
@@ -382,13 +385,13 @@ class Deployment:
         c["external_anchors"] = json.dumps([{"type": "rekor", "proof": json.dumps({"uuid": uuid})}])
 
     def rekor_view(self, uuid):
-        t = M.Tree([M.leaf_hash(e["body"]) for e in self.rekor_entries])
+        t = ML.Tree([ML.leaf_hash(e["body"]) for e in self.rekor_entries])
         size = len(self.rekor_entries)
         root = t.root(size)
         e = next(x for x in self.rekor_entries if x["uuid"] == uuid)
         log_id = hashlib.sha256(spki(self.rekor_key.public_key())).hexdigest()
         body_b64 = base64.b64encode(e["body"]).decode()
-        set_sig = der_sig(self.rekor_key, M.jcs({"body": body_b64, "integratedTime": e["integratedTime"],
+        set_sig = der_sig(self.rekor_key, ML.jcs({"body": body_b64, "integratedTime": e["integratedTime"],
                                                  "logID": log_id, "logIndex": e["logIndex"]}).encode())
         head = f"rekor.test - {TREE_ID}\n{size}\n{base64.b64encode(root).decode()}\n"
         note = head + "\n— rekor.test " + base64.b64encode(b"\x01\x02\x03\x04" + der_sig(
@@ -417,7 +420,7 @@ class Deployment:
                 if "/api/evidence/" in url:
                     h = url.rsplit("/", 1)[1]
                     if h not in dep.evidence:
-                        raise M.FetchError("404")
+                        raise NET.FetchError("404")
                     return dep.evidence[h]
                 return json.dumps(dep.route(url)).encode() if not url.endswith("/publicKey") else \
                     serialization.load_der_public_key(spki(dep.rekor_key.public_key())).public_bytes(
@@ -456,7 +459,7 @@ class Deployment:
         if base == REKOR and path.startswith("/api/v1/log/entries/"):
             uuid = path.rsplit("/", 1)[1]
             if not any(e["uuid"] == uuid for e in self.rekor_entries):
-                raise M.FetchError("404")
+                raise NET.FetchError("404")
             return self.rekor_view(uuid)
         path = path[len("/api"):]
         t, n = self.tree(), len(self.entries)
@@ -464,7 +467,7 @@ class Deployment:
             if self.legacy_tree_head:
                 th = {"version": "1.0.0", "treeSize": n, "rootHash": t.root(n).hex(),
                       "timestamp": iso(T0 + timedelta(days=1)), "previousSTH": self.checkpoints[-1]["checkpoint_hash"]}
-                th["signature"] = p1363(self.oa_key, M.jcs({k: th[k] for k in (
+                th["signature"] = p1363(self.oa_key, ML.jcs({k: th[k] for k in (
                     "version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode())
                 return th
             c = self.checkpoints[-1]
@@ -474,7 +477,7 @@ class Deployment:
                     "currentTreeSize": n}
         if path == "/export":
             if self.release_ca_ids is None:
-                raise M.FetchError(f"{url}: HTTP 503")
+                raise NET.FetchError(f"{url}: HTTP 503")
             return self.release_json()
         if path == "/certificates":
             return {"certificates": [{"id": c["id"], "fingerprint_sha256": c["fingerprint_sha256"],
@@ -483,7 +486,7 @@ class Deployment:
         if path.startswith("/certificate/"):
             ca = next((c for c in self.cas if c["id"] == int(path.rsplit("/", 1)[1])), None)
             if ca is None:
-                raise M.FetchError(f"{url}: HTTP 404")
+                raise NET.FetchError(f"{url}: HTTP 404")
             return {"id": ca["id"], "pem_data": ca["pem"]}
         if path == "/transparency/public-key":
             return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
@@ -852,7 +855,7 @@ class RFC3161(unittest.TestCase):
         self.assertIn("RFC 3161 token does not verify", problems)
 
     def test_a_token_from_before_the_checkpoint_fails(self):
-        ts = (M.parse_iso(self.fx["timestamp"]) + M.timedelta(hours=1)).isoformat()
+        ts = (RU.parse_iso(self.fx["timestamp"]) + M.timedelta(hours=1)).isoformat()
         ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": ts})
         self.assertFalse(ok)
         self.assertIn("RFC 3161 time is before the checkpoint time", problems)

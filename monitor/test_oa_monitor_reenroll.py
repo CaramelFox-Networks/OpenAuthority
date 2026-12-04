@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
+import oa_rules as RU  # noqa: E402
 from test_oa_monitor import Deployment, run, failed  # noqa: E402
 
 LABEL = "Every re-enrollment keeps the key and only narrows the constraints"
@@ -98,57 +98,57 @@ class Rules(unittest.TestCase):
     """The same coverage rules as src/certificate.ts (tests/certificates/narrowing.ts)."""
 
     def test_dns_and_email_coverage(self):
-        self.assertTrue(M.dns_covers("example.com", ".example.com"))
-        self.assertFalse(M.dns_covers(".example.com", "example.com"))
-        self.assertTrue(M.dns_covers(".example.com", ".example.com"))
-        self.assertTrue(M.dns_covers("", "x.test"))
-        self.assertFalse(M.dns_covers("example.com", ""))
-        self.assertFalse(M.dns_covers("example.com", "badexample.com"))
-        self.assertTrue(M.email_covers("example.com", "a@example.com"))
-        self.assertFalse(M.email_covers("example.com", ".example.com"))
-        self.assertFalse(M.email_covers("a@example.com", "b@example.com"))
-        self.assertTrue(M.email_covers(".example.com", ".sub.example.com"))
-        self.assertTrue(M.email_covers(".example.com", ".example.com"))
-        self.assertTrue(M.email_covers(".example.com", "x@sub.example.com"))
-        self.assertFalse(M.email_covers(".example.com", "x@example.com"))
+        self.assertTrue(RU.dns_covers("example.com", ".example.com"))
+        self.assertFalse(RU.dns_covers(".example.com", "example.com"))
+        self.assertTrue(RU.dns_covers(".example.com", ".example.com"))
+        self.assertTrue(RU.dns_covers("", "x.test"))
+        self.assertFalse(RU.dns_covers("example.com", ""))
+        self.assertFalse(RU.dns_covers("example.com", "badexample.com"))
+        self.assertTrue(RU.email_covers("example.com", "a@example.com"))
+        self.assertFalse(RU.email_covers("example.com", ".example.com"))
+        self.assertFalse(RU.email_covers("a@example.com", "b@example.com"))
+        self.assertTrue(RU.email_covers(".example.com", ".sub.example.com"))
+        self.assertTrue(RU.email_covers(".example.com", ".example.com"))
+        self.assertTrue(RU.email_covers(".example.com", "x@sub.example.com"))
+        self.assertFalse(RU.email_covers(".example.com", "x@example.com"))
 
     def test_broadenings(self):
         nc = lambda **kw: {k: kw.get(k, []) for k in ("permittedDNS", "permittedIP", "permittedEmail",
                                                        "excludedDNS", "excludedIP", "excludedEmail")}
         net = ipaddress.ip_network
         prev = nc(permittedDNS=["example.com"], permittedIP=[net("10.0.0.0/8")], excludedEmail=["bad@example.com"])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["www.example.com"], permittedIP=[net("10.1.0.0/16")],
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedDNS=["www.example.com"], permittedIP=[net("10.1.0.0/16")],
                                                           excludedEmail=["bad@example.com"])), [])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedDNS=["example.com"], permittedIP=[net("::/0")])), [
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedDNS=["example.com"], permittedIP=[net("::/0")])), [
             "permitted IP range ::/0 was not permitted before", "excluded email bad@example.com is no longer excluded"])
-        self.assertEqual(M.constraint_broadenings(prev, nc(permittedIP=[net("10.0.0.0/8")],
+        self.assertEqual(RU.constraint_broadenings(prev, nc(permittedIP=[net("10.0.0.0/8")],
                                                           excludedEmail=["bad@example.com"])),
                          ["no DNS name is permitted any more"])
 
     def test_status_replay_across_a_reenrollment(self):
         ev = lambda t: {"check_type": t, "details": ""}
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_promoted"),
                                           ev("certificate_superseded")]), "superseded")
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_promoted"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_promoted"),
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "active")
-        self.assertEqual(M.replay_status([ev("certificate_added"), ev("certificate_revoked"),
+        self.assertEqual(RU.replay_status([ev("certificate_added"), ev("certificate_revoked"),
                                           ev("certificate_superseded"), ev("certificate_reenrolled")]), "revoked")
 
     def test_an_adopted_ca_skips_its_own_status_before_the_reenrollment(self):
         ev = lambda ca, pos, t: {"ca_id": ca, "tree_position": pos, "check_type": t, "details": ""}
         h = [ev(1, 0, "certificate_added"), ev(1, 3, "certificate_promoted"), ev(2, 5, "certificate_added"),
              ev(1, 7, "certificate_superseded"), ev(2, 8, "certificate_reenrolled")]
-        self.assertEqual(M.replay_status(h), "active")
-        self.assertEqual(M.replay_status(h + [ev(2, 9, "certificate_revoked")]), "revoked")
+        self.assertEqual(RU.replay_status(h), "active")
+        self.assertEqual(RU.replay_status(h + [ev(2, 9, "certificate_revoked")]), "revoked")
 
     def test_history_follows_predecessors_once(self):
         e = lambda ca, pos, t="dns", d="": {"ca_id": ca, "tree_position": pos, "check_type": t, "details": d}
         fp = "ab" * 32
         by_ca = {1: [e(1, 0)], 2: [e(2, 1, "certificate_reenrolled", f"Re-enrolled from CA 1 (fingerprint sha256 {fp})")],
                  3: [e(3, 2, "certificate_reenrolled", f"Re-enrolled from CA 3 (fingerprint sha256 {fp})")]}
-        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 2)], [1, 2])
-        self.assertEqual([x["ca_id"] for x in M.history(by_ca, 3)], [3])        # a loop stops
-        self.assertEqual(M.history_ca_ids(2, by_ca[2] + by_ca[1]), {1, 2})
+        self.assertEqual([x["ca_id"] for x in RU.history(by_ca, 2)], [1, 2])
+        self.assertEqual([x["ca_id"] for x in RU.history(by_ca, 3)], [3])        # a loop stops
+        self.assertEqual(RU.history_ca_ids(2, by_ca[2] + by_ca[1]), {1, 2})
 
 
 if __name__ == "__main__":

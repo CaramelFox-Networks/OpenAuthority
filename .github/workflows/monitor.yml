@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r monitor/requirements-dev.txt
-      - run: python -m coverage run --branch --include=monitor/oa_monitor.py,monitor/notify_discord.py -m unittest discover -s monitor -v
+      - run: python -m coverage run --branch --include=monitor/oa_*.py,monitor/notify_discord.py -m unittest discover -s monitor -v
       - run: python -m coverage report -m --fail-under=100
 
   monitor:
