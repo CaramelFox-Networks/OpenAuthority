@@ -1,2 +1,2 @@
 # Release workflow only: writes the monitor's CycloneDX SBOM.
-cyclonedx-bom==8.0.1
+cyclonedx-bom==9.0.0
