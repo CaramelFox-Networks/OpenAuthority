@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { ValidatedDomain } from "../merkle";
+import type { ValidatedDomain } from "../merkle/types";
 import { DNS_MAX_LABEL_LENGTH, DNS_MAX_NAME_LENGTH } from "../config/constants";
 
 // ============================================================
@@ -70,7 +70,7 @@ export function validateDomainStrict(domain: string): ValidatedDomain {
     }
 
     if (!/^[a-z0-9]/i.test(label)) {
-      if (!/^_/.test(label)) {
+      if (!label.startsWith('_')) {
         result.error = `Label "${label}" must start with a letter, digit, or underscore`;
         return result;
       }

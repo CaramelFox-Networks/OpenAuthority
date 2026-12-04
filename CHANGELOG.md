@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Engineering
+- **Module split** (roadmap #24): `src/verification.ts` is now `src/verification/` (`dns-wire`, `doh`,
+  `dnssec-check`, `dns-txt`, `rdap`, with the same public API from `index.ts`). The monitor's Merkle, DNS/DNSSEC,
+  rules and HTTP code moved from `oa_monitor.py` into `oa_merkle.py`, `oa_dns.py`, `oa_rules.py` and `oa_http.py`.
+- **Linting in CI** (roadmap #22): oxlint for TypeScript and JavaScript (`.oxlintrc.json`, `npm run lint`) and ruff
+  for Python (`ruff.toml`), in a new `lint` job. ESLint's TypeScript parser doesn't support TypeScript 7, so oxlint
+  runs the same ESLint and typescript-eslint rules natively. The first run found and fixed import cycles (barrel
+  imports in `merkle`, `utils` and `rekor`; the upload and re-enrollment routes now share `certificate-intake.ts`),
+  two tests with no assertions, and unchecked `subprocess.run` calls in the monitor.
+
 ### DNSSEC
 - When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
   the evidence (`dnssec_chain`).

@@ -68,6 +68,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from typing import Any, Callable, Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -339,9 +340,9 @@ def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
     R.add(S, "tree_position values are unique", not dupes, _ids(dupes) if dupes else "")
     R.add(S, "tree_position values are contiguous from 0", set(positions) == set(range(len(positions))))
     by_pos = sorted(with_leaf, key=lambda l: l["tree_position"])
-    R.add(S, "Log order matches entry id order", all(a["id"] < b["id"] for a, b in zip(by_pos, by_pos[1:])))
+    R.add(S, "Log order matches entry id order", all(a["id"] < b["id"] for a, b in pairwise(by_pos)))
     R.add(S, "Timestamps never go backwards",
-          all(a["checked_at"] <= b["checked_at"] for a, b in zip(by_pos, by_pos[1:])))
+          all(a["checked_at"] <= b["checked_at"] for a, b in pairwise(by_pos)))
     bad = []
     for l in by_pos:
         obj = {k: l[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
@@ -431,7 +432,7 @@ def check_checkpoints(snap: Snapshot, tree: Tree, key_pub, R: Report) -> None:
 
     S = "Stored consistency proofs"
     missing, wrong, noncanon = [], [], []
-    for a, b in zip(cps, cps[1:]):
+    for a, b in pairwise(cps):
         cp = as_obj(b.get("consistency_proof"))
         if not cp:
             missing.append(b["id"])
@@ -695,11 +696,11 @@ def _check_rfc3161(c: dict, token_b64: str, bad: Callable, late: Optional[list] 
         args = ["openssl", "ts", "-verify", "-in", path, "-digest", c["checkpoint_hash"]]
         if ca:
             args += ["-CAfile", ca]
-        v = subprocess.run(args, capture_output=True, text=True)
+        v = subprocess.run(args, capture_output=True, text=True, check=False)
         if "Verification: OK" not in v.stdout:
             bad("RFC 3161 token does not verify")
             return False
-        t = subprocess.run(["openssl", "ts", "-reply", "-in", path, "-text"], capture_output=True, text=True)
+        t = subprocess.run(["openssl", "ts", "-reply", "-in", path, "-text"], capture_output=True, text=True, check=False)
         m = re.search(r"Time stamp: (.+)", t.stdout)
         if "Status: Granted" not in t.stdout or not m:
             bad("RFC 3161 status is not granted")
@@ -1129,7 +1130,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
         return sorted(set(new) | set(rng.sample(old, min(sample, len(old)))))
 
     def pairs(n: int) -> list[tuple[int, int]]:
-        ps = {(m, n) for m in [2 ** i for i in range(0, 40) if 2 ** i < n]}
+        ps = {(m, n) for m in [2 ** i for i in range(40) if 2 ** i < n]}
         if last_size and last_size <= n:
             ps.add((last_size, n))
         # Random extra pairs; bounded, since a small tree has few distinct pairs.

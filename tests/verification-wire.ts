@@ -84,8 +84,8 @@ describe("DNS response parsing", () => {
   });
 
   const malformed: Array<[string, (q: Uint8Array) => Uint8Array, RegExp]> = [
-    ["oversized packets", q => new Uint8Array(4097), /exceeds maximum of 4096/],
-    ["packets shorter than a header", q => new Uint8Array(11), /too short/],
+    ["oversized packets", _q => new Uint8Array(4097), /exceeds maximum of 4096/],
+    ["packets shorter than a header", _q => new Uint8Array(11), /too short/],
     ["a wrong transaction id", q => packet(q, { id: ((q[0] << 8) | q[1]) ^ 1 }), /transaction ID mismatch/],
     ["queries instead of responses", q => packet(q, { flags: 0x0100 }), /QR=1/],
     ["non-QUERY opcodes", q => packet(q, { flags: 0x8980 }), /opcode: 1/],
@@ -157,7 +157,7 @@ describe("record matching", () => {
 
 describe("DNSSEC chain capture", () => {
   const rrsig = [0xc0, 0x0c, ...u16(46), ...u16(1), 0, 0, 0, 60, ...u16(4), 1, 2, 3, 4];
-  const txtAnswer = (q: Uint8Array) => {
+  const txtAnswer = (_q: Uint8Array) => {
     const t = new TextEncoder().encode(TXT);
     return [0xc0, 0x0c, ...u16(16), ...u16(1), 0, 0, 0, 60, ...u16(t.length + 1), t.length, ...t];
   };

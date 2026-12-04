@@ -23,20 +23,20 @@ from datetime import datetime, timedelta, timezone
 import unittest.mock as mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
-import oa_dns as D  # noqa: E402
-import oa_http as NET  # noqa: E402
-import oa_merkle as ML  # noqa: E402
+import oa_monitor as M
+import oa_dns as D
+import oa_http as NET
+import oa_merkle as ML
 
-import dns.dnssec  # noqa: E402
-import dns.flags  # noqa: E402
-import dns.message  # noqa: E402
-import dns.name  # noqa: E402
-import dns.rdata  # noqa: E402
-import dns.rdataclass  # noqa: E402
-import dns.rdatatype  # noqa: E402
-import dns.rrset  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa  # noqa: E402
+import dns.dnssec
+import dns.flags
+import dns.message
+import dns.name
+import dns.rdata
+import dns.rdataclass
+import dns.rdatatype
+import dns.rrset
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)

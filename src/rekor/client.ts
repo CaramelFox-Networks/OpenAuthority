@@ -12,7 +12,7 @@
 
 import { Env } from "../types";
 import { p1363ToDer } from "../utils";
-import { RekorEntry } from "../merkle";
+import type { RekorEntry } from "../merkle/types";
 
 // ============================================================
 // EXTERNAL ANCHORING - SIGSTORE REKOR

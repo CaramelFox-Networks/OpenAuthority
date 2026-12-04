@@ -12,8 +12,8 @@ from datetime import datetime, timedelta, timezone
 import ipaddress
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_rules as RU  # noqa: E402
-from test_oa_monitor import Deployment, run, failed  # noqa: E402
+import oa_rules as RU
+from test_oa_monitor import Deployment, run, failed
 
 LABEL = "Every re-enrollment keeps the key and only narrows the constraints"
 

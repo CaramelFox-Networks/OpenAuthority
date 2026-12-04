@@ -23,14 +23,14 @@ from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
-import oa_dns as D  # noqa: E402
-import oa_http as NET  # noqa: E402
-import oa_merkle as ML  # noqa: E402
-import oa_rules as RU  # noqa: E402
-from test_oa_monitor import Deployment, run, failed, iso, p1363, spki, API, REKOR, TUF, T0  # noqa: E402
+import oa_monitor as M
+import oa_dns as D
+import oa_http as NET
+import oa_merkle as ML
+import oa_rules as RU
+from test_oa_monitor import Deployment, run, failed, iso, p1363, spki, API, REKOR, TUF, T0
 
-from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec
 
 
 def override(dep, match, fn):
@@ -328,7 +328,7 @@ class Anchors(unittest.TestCase):
             rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {},
                         full=True, seed=1, live_dns=False)
         self.assertEqual(failed(rep), [], rep.text())
-        pending = [c.detail for c in rep.warnings() if c.label == "Every checkpoint is anchored"][0]
+        pending = next(c.detail for c in rep.warnings() if c.label == "Every checkpoint is anchored")
         self.assertIn(f"{last['id']} (Rekor)", pending)
         self.assertIn("1 (RFC 3161)", pending)        # no tokens in the synthetic deployment, also pending
 
@@ -668,7 +668,7 @@ class CommandLine(unittest.TestCase):
         self.epochs = os.path.join(self.dir.name, "epochs.json")
         with open(self.epochs, "w", encoding="utf-8") as f:
             json.dump(self.dep.epochs(), f)
-        mock.patch.object(M, "HttpTransport", lambda: self.dep.transport()).start()
+        mock.patch.object(M, "HttpTransport", self.dep.transport).start()
         real_sig = M.Sigstore
         mock.patch.object(M, "Sigstore", lambda http: real_sig(http, REKOR, TUF)).start()
         self.addCleanup(mock.patch.stopall)

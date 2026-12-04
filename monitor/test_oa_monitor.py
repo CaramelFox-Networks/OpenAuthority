@@ -25,10 +25,10 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oa_monitor as M  # noqa: E402
-import oa_http as NET  # noqa: E402
-import oa_merkle as ML  # noqa: E402
-import oa_rules as RU  # noqa: E402
+import oa_monitor as M
+import oa_http as NET
+import oa_merkle as ML
+import oa_rules as RU
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -78,8 +78,8 @@ class RFC6962Vectors(unittest.TestCase):
             (2, 5): ["5f083f0a1a33ca076a95279832580db3e0ef4584bdff1f54c8a360f50de3031e",
                      "bc1a0643b12e4d2d7c77918f44e0f4f79a838b6cf9ec5b5c283e1f4d88599e6b"],
         }
-        for (m, n), path in cases.items():
-            path = [H(p) for p in path]
+        for (m, n), hexes in cases.items():
+            path = [H(p) for p in hexes]
             self.assertEqual(self.t.proof(m, n), path)
             self.assertTrue(ML.verify_consistency(m, n, self.t.root(m), self.t.root(n), path))
 
@@ -348,7 +348,7 @@ class Deployment:
             certs[-1]["ip_scope"], certs[-1]["trust_purposes"] = RU.certificate_scope_and_purposes(M.pem_to_der(ca["pem"]))
         bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n"
                                f"# Trust: {', '.join(x['trust_purposes'])} (never code signing)\n{d['pem']}"
-                               for x, d in zip(certs, docs))
+                               for x, d in zip(certs, docs, strict=True))
         manifest = {"type": "openauthority-trust-store-release", "release_format": 4, "version": "1.0.0",
                     "generatedAt": c["timestamp"],
                     "checkpoint": {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",

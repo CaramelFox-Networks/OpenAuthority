@@ -74,10 +74,10 @@ describe("checkpoint freshness", () => {
   const entry = (at: Date) => appendAt(env, { caId: 1, checkType: "dns", target: "example.com", checkedAt: at, details: "Verified" });
 
   it("passes on an empty log and when every entry is checkpointed", async () => {
-    await checkCheckpointFreshness(env);
+    await expect(checkCheckpointFreshness(env)).resolves.toBeUndefined();
     await entry(new Date(Date.now() - 10 * HOUR));
     await createCheckpoint(env);
-    await checkCheckpointFreshness(env);
+    await expect(checkCheckpointFreshness(env)).resolves.toBeUndefined();
   });
 
   it(`fails when an entry has waited more than ${CHECKPOINT_STALE_HOURS} hours`, async () => {

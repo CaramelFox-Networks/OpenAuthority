@@ -338,8 +338,8 @@ wrangler dev
 Check, test and deploy:
 
 ```bash
-npm run typecheck && npm run test:coverage
-python3 -m unittest discover -s monitor
+npm run typecheck && npm run lint && npm run test:coverage
+ruff check . && python3 -m unittest discover -s monitor
 wrangler deploy
 ```
 
@@ -351,7 +351,8 @@ production; see `e2e/README.md`.
 ## Contributing
 
 Issues and pull requests are welcome. Before opening a pull request, run the checks CI runs: `npm run typecheck`,
-`npm run test:coverage` (it enforces coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
+`npm run lint` (oxlint, `.oxlintrc.json`), `ruff check .` (`ruff.toml`), `npm run test:coverage` (it enforces
+coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
 branch coverage (see [`monitor/README.md`](monitor/README.md#tests)). The monitor uses only the Python standard
 library plus `cryptography`, and shares no code with the service; keep it that way.
 
