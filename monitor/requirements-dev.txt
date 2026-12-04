@@ -4,7 +4,7 @@
 -r requirements.txt
 coverage==7.17.5
 dnspython==2.9.2
-ruff==0.17.5
-hypothesis==6.170.16
+ruff==0.17.6
+hypothesis==6.170.17
 mutmut==3.8.1
 pytest==9.2.0

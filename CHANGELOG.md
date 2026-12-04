@@ -46,6 +46,7 @@ engineering work: shared conformance vectors, fuzzing and mutation testing, lint
   proposes versions only after a 14-day cooldown; a release workflow builds the Worker script and the monitor
   reproducibly, writes CycloneDX SBOMs, attests both with Sigstore (`gh attestation verify`) and attaches them to the
   GitHub release.
+- Development tools: ruff 0.17.6, Hypothesis 6.170.17, cyclonedx-bom 9.0.0 (from Dependabot, #41).
 
 ### DNSSEC
 - When a check's matching TXT answer is DNSSEC-signed, the Worker records the DNSKEY and DS answers up to the root in
