@@ -86,6 +86,16 @@ def mutate(data: bytes, edits) -> bytes:
     return bytes(out)
 
 
+def outcome(errors, f, *args) -> str:
+    """"parsed" if f(*args) returns, "rejected" if it raises one of `errors`; any other exception propagates and
+    fails the test, which is the point."""
+    try:
+        f(*args)
+    except errors:
+        return "rejected"
+    return "parsed"
+
+
 edits = st.lists(st.tuples(st.integers(0, 2), st.integers(0, 2**16), st.integers(0, 255)), min_size=1, max_size=8)
 
 
@@ -96,10 +106,7 @@ class DnsWireFuzz(unittest.TestCase):
     @given(st.binary(max_size=600))
     def test_arbitrary_bytes_raise_only_value_error(self, data):
         for parse in (D.parse_dns_txt, D.dns_rrs):
-            try:
-                parse(data)
-            except ValueError:
-                pass
+            self.assertIn(outcome(ValueError, parse, data), ("parsed", "rejected"))
 
     @given(txt_response())
     def test_txt_answers_match_dnspython(self, case):
@@ -118,20 +125,12 @@ class DnsWireFuzz(unittest.TestCase):
     def test_mutated_responses_raise_only_value_error(self, case, ed):
         wire = mutate(case[2], ed)
         for parse in (D.parse_dns_txt, D.dns_rrs):
-            try:
-                parse(wire)
-            except ValueError:
-                pass
+            self.assertIn(outcome(ValueError, parse, wire), ("parsed", "rejected"))
 
     @given(st.binary(min_size=12, max_size=400), edits)
     def test_validator_rejects_garbage_with_dnssec_or_value_error(self, data, ed):
-        try:
-            v = D.DnssecValidator([data, mutate(data, ed)], 1_800_000_000)
-            v.validate("example.com", D.T_TXT)
-        except (D.DnssecError, ValueError):
-            pass
-        else:
-            self.fail("garbage validated")
+        with self.assertRaises((D.DnssecError, ValueError)):     # anything else, or validating, fails the test
+            D.DnssecValidator([data, mutate(data, ed)], 1_800_000_000).validate("example.com", D.T_TXT)
 
     @given(st.binary(max_size=64))
     def test_txt_text_never_fails(self, rdata):
@@ -286,10 +285,7 @@ class CertificateFuzz(unittest.TestCase):
     def test_mutated_der_raises_only_value_error(self, permitted, ed):
         der = mutate(make_ca(permitted, []), ed)
         for parse in (RU.name_constraints, RU.certificate_scope_and_purposes):
-            try:
-                parse(der)
-            except ValueError:
-                pass
+            self.assertIn(outcome(ValueError, parse, der), ("parsed", "rejected"))
 
 
 if __name__ == "__main__":
