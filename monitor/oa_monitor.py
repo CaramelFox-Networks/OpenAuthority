@@ -80,9 +80,9 @@ from oa_dns import (
     DnssecError, DnssecValidator, LiveDns, T_RRSIG, T_TXT, dns_rrs, parse_dns_txt, zone_signed_now,
 )
 from oa_http import FetchError, HttpTransport
-from oa_merkle import Tree, jcs, leaf_hash, node_hash, verify_consistency, verify_inclusion
+from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_consistency, verify_inclusion
 from oa_rules import (
-    REENROLLED_FROM, certificate_scope_and_purposes, constraint_broadenings, evaluate_eligibility, history,
+    REENROLLED_FROM, certificate_scope_and_purposes, pem_bundle, constraint_broadenings, evaluate_eligibility, history,
     history_ca_ids, name_constraints, parse_iso,
 )
 
@@ -345,9 +345,7 @@ def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
           all(a["checked_at"] <= b["checked_at"] for a, b in pairwise(by_pos)))
     bad = []
     for l in by_pos:
-        obj = {k: l[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
-        obj["success"] = bool(l["success"])
-        if leaf_hash(jcs(obj).encode()).hex() != l["leaf_hash"]:
+        if leaf_hash(canonical_entry(l).encode()).hex() != l["leaf_hash"]:
             bad.append(l["id"])
     R.add(S, "Leaf hash = SHA-256(0x00 || JCS(entry))", not bad, _ids(bad) if bad else f"{len(by_pos)} entries")
 
@@ -919,8 +917,7 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         return
     docs = {d["fingerprint_sha256"]: d for d in rel.get("evidence", [])}
     bad: dict[str, list] = {}
-    bundle_parts = []
-    for c in sorted(m["certificates"], key=lambda c: c["fingerprint_sha256"]):
+    for c in m["certificates"]:
         fp = c["fingerprint_sha256"]
         def fail(label):
             bad.setdefault(label, []).append(fp[:16])
@@ -932,8 +929,6 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         der = _pem_der(doc["pem"])
         if hashlib.sha256(der).hexdigest() != fp or hashlib.sha512(der).hexdigest() != c["fingerprint_sha512"]:
             fail("PEM does not match its fingerprints")
-        trust_line = f"# Trust: {', '.join(c['trust_purposes'])} (never code signing)\n" if "trust_purposes" in c else ""
-        bundle_parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {fp}\n{trust_line}{doc['pem']}")
         if m.get("release_format", 0) >= 4:
             scope, purposes = certificate_scope_and_purposes(der)
             if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
@@ -961,7 +956,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         R.add(S, f"No certificate whose {label}", not ids, _ids(ids) if ids else "")
     R.add(S, "Every certificate has exactly one evidence document", len(docs) == len(m["certificates"]))
     R.add(S, "contentHash is the PEM bundle's SHA-256",
-          hashlib.sha256("\n\n".join(bundle_parts).encode()).hexdigest() == m["contentHash"])
+          hashlib.sha256(pem_bundle([{**c, "pem": docs[c["fingerprint_sha256"]]["pem"]} for c in m["certificates"]
+                                      if c["fingerprint_sha256"] in docs]).encode()).hexdigest() == m["contentHash"])
 
     # Recompute the release from the whole log prefix.
     as_of = parse_iso(cp["timestamp"])

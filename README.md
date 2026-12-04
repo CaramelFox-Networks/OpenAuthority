@@ -354,7 +354,9 @@ Issues and pull requests are welcome. Before opening a pull request, run the che
 `npm run lint` (oxlint, `.oxlintrc.json`), `ruff check .` (`ruff.toml`), `npm run test:coverage` (it enforces
 coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
 branch coverage (see [`monitor/README.md`](monitor/README.md#tests)). The monitor uses only the Python standard
-library plus `cryptography`, and shares no code with the service; keep it that way.
+library plus `cryptography`, and shares no code with the service; keep it that way. What the two must agree on is
+pinned by the shared test vectors in [`conformance/`](conformance/README.md): a change to a rule updates them and both
+implementations together.
 
 ---
 

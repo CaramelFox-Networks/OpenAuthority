@@ -209,3 +209,13 @@ def constraint_broadenings(prev: dict, nxt: dict) -> list[str]:
         out += [f"excluded {kind} {p} is no longer excluded" for p in prev["excluded" + key]
                 if not any(covers(n, p) for n in nxt["excluded" + key])]
     return out
+
+
+def pem_bundle(certs: list[dict]) -> str:
+    """The PEM bundle a release's contentHash covers (as src/trust/release.ts buildPemBundle): each certificate,
+    by fingerprint, after its Subject, Fingerprint and (release format 4) Trust lines."""
+    parts = []
+    for c in sorted(certs, key=lambda c: c["fingerprint_sha256"]):
+        trust = f"# Trust: {', '.join(c['trust_purposes'])} (never code signing)\n" if "trust_purposes" in c else ""
+        parts.append(f"# Subject: {c['subject']}\n# Fingerprint: {c['fingerprint_sha256']}\n{trust}{c['pem']}")
+    return "\n\n".join(parts)

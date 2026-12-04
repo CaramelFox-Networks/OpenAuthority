@@ -48,3 +48,9 @@ jobs:
 
       # Python (ruff.toml)
       - run: ruff check .
+
+      # The shared conformance vectors (conformance/) are what the generator writes today
+      - run: |
+          python conformance/generate.py
+          git status --porcelain conformance
+          test -z "$(git status --porcelain conformance)"

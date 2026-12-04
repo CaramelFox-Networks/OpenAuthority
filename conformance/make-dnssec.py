@@ -3,13 +3,13 @@
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
-Writes tests/dnssec/vectors.json: signed zones built with dnspython (an
+Writes conformance/dnssec.json: signed zones built with dnspython (an
 independent DNSSEC implementation), each with the outcome the monitor's
 validator gives. The Worker's validator (src/dnssec.ts) is tested against
 them, so the two implementations are checked against each other.
 
     pip install -r monitor/requirements-dev.txt
-    python3 tests/dnssec/make-vectors.py
+    python3 conformance/make-dnssec.py
 """
 
 import json
@@ -18,7 +18,7 @@ import sys
 from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "monitor"))
+sys.path.insert(0, os.path.join(HERE, "..", "monitor"))
 import oa_monitor as M  # noqa: E402
 import test_oa_monitor_dnssec as T  # noqa: E402
 import dns.dnssec  # noqa: E402
@@ -106,7 +106,7 @@ doc["responses"] = [dict(doc["responses"][0], response=T.b64(bytes(raw)))]
 doc["expected_record"] = M._txt_text(next(rr.rdata for rr in M.dns_rrs(bytes(raw)) if rr.rtype == M.T_TXT))
 out.append(vector("changed record", z, doc))
 
-with open(os.path.join(HERE, "vectors.json"), "w", encoding="utf-8") as f:
+with open(os.path.join(HERE, "dnssec.json"), "w", encoding="utf-8") as f:
     json.dump(out, f, indent=1)
 print(f"{len(out)} vectors:")
 for v in out:

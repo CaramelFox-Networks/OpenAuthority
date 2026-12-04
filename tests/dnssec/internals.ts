@@ -4,7 +4,7 @@ import {
   DnssecValidator, DnssecError, dnsRecords, keyTag, dsDigest, verifyDnssecSignature, compareBytes, nameWire, show, T_TXT
 } from "../../src/dnssec";
 
-const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url), "utf8"));
+const vectors = JSON.parse(readFileSync(new URL("../../conformance/dnssec.json", import.meta.url), "utf8"));
 const b = (s: string) => Uint8Array.from(Buffer.from(s, "base64"));
 const signed = vectors.find((v: any) => v.name === "algorithm 13, root 8, DS digest 1");
 

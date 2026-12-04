@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { TrustAnchor } from "../../src/dnssec";
 
 // The DNS check, end to end, against zones signed by dnspython
-// (tests/dnssec/vectors.json), served through stubbed DNS-over-HTTPS.
+// (conformance/dnssec.json), served through stubbed DNS-over-HTTPS.
 
 let anchors: readonly TrustAnchor[] = [];
 vi.mock("../../src/dnssec", async (importOriginal) => {
@@ -18,7 +18,7 @@ vi.mock("../../src/dnssec", async (importOriginal) => {
 import { verifyDNSTXT } from "../../src/verification";
 import { dnsEvidence } from "../../src/services/evidence";
 
-const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url), "utf8"));
+const vectors = JSON.parse(readFileSync(new URL("../../conformance/dnssec.json", import.meta.url), "utf8"));
 const vector = (name: string) => vectors.find((v: any) => v.name === name);
 const HASH = "ab".repeat(64);
 const b = (s: string) => Uint8Array.from(Buffer.from(s, "base64"));

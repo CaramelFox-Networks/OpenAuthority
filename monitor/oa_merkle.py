@@ -16,11 +16,33 @@ from __future__ import annotations
 
 import hashlib
 import math
+from decimal import Decimal
 from typing import Any
 
 
 # RFC 8785 JSON Canonicalization Scheme
 # ======================================================================
+
+
+def _es_number(value: float) -> str:
+    """ECMAScript Number::toString, which RFC 8785 §3.2.2.3 uses for numbers."""
+    if value == 0:
+        return "0"
+    if value < 0:
+        return "-" + _es_number(-value)
+    # repr gives the shortest digits that round-trip, as ECMAScript does; value = 0.<digits> x 10^n
+    _, digit_tuple, exponent = Decimal(repr(value)).normalize().as_tuple()
+    digits = "".join(map(str, digit_tuple))
+    n = exponent + len(digits)
+    k = len(digits)
+    if k <= n <= 21:
+        return digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return "0." + "0" * -n + digits
+    e = n - 1
+    return digits[0] + ("." + digits[1:] if k > 1 else "") + "e" + ("+" if e >= 0 else "-") + str(abs(e))
 
 
 def jcs(value: Any) -> str:
@@ -35,9 +57,7 @@ def jcs(value: Any) -> str:
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("non-finite number")
-        if value.is_integer() and abs(value) < 2**53:
-            return str(int(value))
-        return repr(value)
+        return _es_number(value)
     if isinstance(value, str):
         out = ['"']
         for ch in value:
@@ -63,6 +83,13 @@ def jcs(value: Any) -> str:
 # ======================================================================
 # RFC 6962 / RFC 9162 Merkle trees
 # ======================================================================
+
+
+def canonical_entry(e: dict) -> str:
+    """The JCS text a log entry's leaf hash commits to (as src/trust/log-eligibility.ts canonicalEntry)."""
+    obj = {k: e[k] for k in ("ca_id", "check_type", "target", "details", "checked_at", "nonce", "tree_position")}
+    obj["success"] = bool(e["success"])
+    return jcs(obj)
 
 
 def sha256(b: bytes) -> bytes:
