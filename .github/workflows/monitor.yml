@@ -2,8 +2,9 @@ name: Transparency monitor
 
 # Independently verifies the live log, its checkpoints and proofs, every
 # Rekor / RFC 3161 anchor, and the static tlog mirror (docs/TLOG_MIRROR.md).
-# A failing run means the log is not what it claims to be, so it fails loudly (GitHub notifies the repository owner) and, with
-# the DISCORD_WEBHOOK_URL secret set, posts the result to Discord.
+# A failing run means the log is not what it claims to be, so it fails loudly
+# (GitHub notifies the repository owner) and, with the DISCORD_WEBHOOK_URL
+# secret set, posts the result to Discord.
 
 on:
   schedule:
