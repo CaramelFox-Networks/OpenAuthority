@@ -152,14 +152,24 @@ To verify a release before using it:
 
 3. For each permitted domain, publish a TXT record `openauthority-ca-sha512=<fingerprint>` at
    `_openauthority.<domain>`. For each IP range, put the same text in the remarks of the range's RDAP registration.
-4. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
+4. Optionally, check it first. The pre-check runs every check an upload would, reports each one (with what to fix),
+   lists the TXT records to publish, and stores nothing:
+
+   ```bash
+   curl -F certificate=@ca.pem https://openauthority.dev/api/precheck
+   ```
+
+   It answers `ok`, `outcome` (`new`, `reenrollment` or `rejected`), `dnsRecords`, and `checks`: one per check, each
+   `pass`, `fail` or `warn` (e.g. a zone without DNSSEC), with a `message` and, unless it passed, a `fix`. It allows
+   30 requests an hour per address, separately from uploads.
+5. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
    check fails:
 
    ```bash
    curl -F certificate=@ca.pem https://openauthority.dev/api/upload
    ```
 
-5. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
+6. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
    checks. Keep the records in place. A CA whose records disappear drops out of releases, and is revoked after 3
    failed checks in a row.
 
@@ -198,7 +208,16 @@ duplicate is still probationary with nothing in the log but its enrollment, the 
 
 ## Public API
 
-All under `https://openauthority.dev/api`. Only upload changes anything.
+All under `https://openauthority.dev/api`. Only upload and re-enrollment change anything.
+
+**`/api/v2` is the stable API**: the same endpoints under `https://openauthority.dev/api/v2`, described by an
+OpenAPI 3.1 document at [`/api/v2/openapi.json`](schemas/openapi.json) with JSON Schemas (2020-12) for the release,
+evidence, log entry, checkpoint, tree head, CA, pre-check report and error documents at
+`/api/v2/schemas/<name>.schema.json` ([`schemas/`](schemas)). Changes to v2 are additive (new fields, new paths);
+anything incompatible goes to a new version. v2 only serves what the document lists, answers errors as JSON
+(`{"error": …}`), returns `consistency_proof` as an object on every checkpoint route, and sends
+`OpenAuthority-API-Version: 2`. The unversioned paths stay for existing clients. The tests validate real responses
+against the schemas.
 
 | Endpoint | Returns |
 |---|---|
@@ -208,14 +227,32 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /transparency/checkpoints`, `GET /transparency/checkpoint/<id>` | Signed checkpoints and their Rekor and RFC 3161 anchors |
 | `GET /transparency/proof/<entry id>` | An inclusion proof for one log entry |
 | `GET /transparency/consistency?oldSize=&newSize=` | A consistency proof between two tree sizes |
-| `GET /transparency/public-key` | The log's signing key |
+| `GET /transparency/public-key` | The log's signing key, and its verifier key for the checkpoints' signed notes |
 | `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
 | `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs (with their DNS, IP and email constraints), one CA, one CA's log entries |
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
+| `GET /feeds/domain/<domain>.atom\|.json` | Enrollments and status changes of the CAs whose permitted names reach a domain (Atom or JSON Feed) |
+| `GET /feeds/trust-store.atom\|.json` | CAs added to and removed from the trust store, release by release |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
+| `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
 | `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
+
+### Feeds for domain owners
+
+Subscribe to your domain in any feed reader to see when a CA claims a name under it:
+
+```
+https://openauthority.dev/api/feeds/domain/example.com.atom     (or .json, JSON Feed 1.1)
+```
+
+It lists, newest first, every enrollment, promotion, revocation, expiry, re-enrollment and constraint
+re-evaluation of the CAs whose permitted DNS names reach `example.com`: a constraint on the domain itself, on a
+parent (`.com`) or on a name below it (`shop.example.com`). Each item links to the CA and to the log entry's
+inclusion proof. `https://openauthority.dev/api/feeds/trust-store.atom` (or `.json`) lists each release that added
+or removed CAs, and which. Both come from the public log and releases; there is nothing to sign up for. Feeds are
+cached for five minutes.
 
 Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject, fingerprints, status and dates:
 
@@ -275,6 +312,10 @@ The transparency log can be checked by anyone. [`monitor/`](monitor/README.md) c
 re-derives every leaf, root, checkpoint and proof from the public API, verifies every Rekor and RFC 3161 anchor, and
 detects rewritten history between runs. It runs on a schedule in this repository, but its value comes from people
 other than the operator running it.
+The log is also published as static [C2SP tlog-tiles](https://c2sp.org/tlog-tiles) at `https://tlog.openauthority.dev/`,
+so monitors and other tlog clients can follow it without the API
+([`docs/TLOG_MIRROR.md`](docs/TLOG_MIRROR.md)); `monitor/oa_tiles.py` verifies it, and `oa_monitor.py --mirror`
+compares it with the API.
 [`openauthority-log-archive`](https://github.com/CaramelFox-Networks/openauthority-log-archive) keeps an independently
 verified copy of the full log, every checkpoint and all evidence, and can be forked to keep your own.
 
@@ -315,6 +356,22 @@ inline per cron run.
 
 ```bash
 wrangler queues create openauthority-verify
+```
+
+Create the public bucket for the static tlog mirror, served at a custom domain that matches `TLOG_ORIGIN` (or remove
+`TLOG_BUCKET` from `wrangler.toml`); see [docs/TLOG_MIRROR.md](docs/TLOG_MIRROR.md):
+
+```bash
+wrangler r2 bucket create openauthority-tlog
+wrangler r2 bucket domain add openauthority-tlog --domain tlog.openauthority.dev --zone-id <zone id> --min-tls 1.2
+```
+
+Create the private bucket for the daily database export (or remove `BACKUP_BUCKET` from `wrangler.toml`). Restores,
+from D1 Time Travel or from the export, are in [docs/BACKUPS.md](docs/BACKUPS.md).
+
+```bash
+wrangler r2 bucket create openauthority-backups
+wrangler r2 bucket lifecycle add openauthority-backups expire-backups backups/ --expire-days 90
 ```
 
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and

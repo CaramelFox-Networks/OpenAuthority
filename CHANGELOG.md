@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Added
+- **Upload pre-check** (roadmap #17): `POST /api/precheck` runs every check an upload would run (parsing, validity,
+  the trust store's view of the certificate including re-enrollment and narrowing, each domain's TXT record and
+  DNSSEC status, each IP range's RDAP registration) and reports all of them, each with a fix, plus the TXT records to
+  publish. Nothing is stored or logged. It has its own rate limit (30 an hour per address).
+- **Daily backups** (roadmap #27): with `BACKUP_BUCKET` bound, the first cron run each UTC day exports every table to
+  a private R2 bucket as gzipped NDJSON, with a manifest of row counts and SHA-256s written last. A run that runs out
+  of time leaves the rest to the next. `scripts/backup-to-sql.mjs` checks a day's files against the manifest and turns
+  them into SQL for `wrangler d1 execute`. `docs/BACKUPS.md` covers restoring with D1 Time Travel and from the export.
+
+- **Feeds for domain owners** (roadmap #10): `/api/feeds/domain/<domain>.atom` (and `.json`, JSON Feed 1.1) lists
+  the enrollments and status changes of every CA whose permitted names reach the domain, from the log;
+  `/api/feeds/trust-store.atom` (and `.json`) lists the CAs each release added and removed.
+- **Static tlog mirror** (roadmap #8): with `TLOG_BUCKET` bound, the log is published after each checkpoint as C2SP
+  tlog-tiles (hash tiles, entry bundles and a signed-note `checkpoint`) to a public R2 bucket at
+  `tlog.openauthority.dev`, so monitors and other tlog clients can follow it without the API. Checkpoints are now also
+  signed as C2SP notes (ECDSA P-256, signed-note type `0x02`, the same key), stored with the checkpoint and returned as
+  `note`; `/api/public-key` gives the verifier key. `docs/TLOG_MIRROR.md` describes it.
+- **Stable API** (roadmap #14): `/api/v2` serves the documented endpoints, listed in an OpenAPI 3.1 document
+  (`/api/v2/openapi.json`, `schemas/openapi.json`), with JSON Schemas for the release, evidence, log entry, checkpoint,
+  tree head, CA, pre-check report and error documents (`/api/v2/schemas/*.schema.json`). v2 serves only what the
+  document lists, answers errors as JSON, always returns `consistency_proof` parsed, and sends
+  `OpenAuthority-API-Version: 2`; its changes are additive. The unversioned `/api` paths are unchanged. Tests validate
+  real responses against the schemas.
+- **Monitor**: `oa_tiles.py` verifies the mirror on its own (signature, every tile and entry bundle, the root);
+  `oa_monitor.py --mirror URL` also compares it with the API. A new conformance vector, `tlog-tiles.json`, holds the
+  Worker and the monitor to the same bytes.
+
+### Upgrading
+- `wrangler.toml` binds a public R2 bucket for the tlog mirror, served at `tlog.openauthority.dev`: create it and
+  connect the domain before deploying (see `docs/TLOG_MIRROR.md`), or remove the binding. `TLOG_ORIGIN` must match the
+  domain. `transparency_checkpoints.note` is added by the Worker itself (and is in `schema.sql`).
+- `wrangler.toml` binds an R2 bucket for backups: create it before deploying
+  (`wrangler r2 bucket create openauthority-backups`), or remove the binding.
+
 ## 2.1.0 — 2026-12-04
 
 DNSSEC validation in the Worker, CA re-enrollment, exports that enforce trust purposes, queue-based verification, and

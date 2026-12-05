@@ -10,12 +10,18 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import { D1Database, Queue } from "@cloudflare/workers-types/experimental";
+import { D1Database, Queue, R2Bucket } from "@cloudflare/workers-types/experimental";
 
 export interface Env {
   DB: D1Database;
   /** Optional: per-CA checks are queued here and run in their own invocations (src/jobs/validator.ts) */
   VERIFY_QUEUE?: Queue<{ caId: number }>;
+  /** Optional, public: the static tlog-tiles mirror of the log (src/jobs/tlog-mirror.ts) */
+  TLOG_BUCKET?: R2Bucket;
+  /** The checkpoint origin and key name for the mirror's signed notes (default tlog.openauthority.dev) */
+  TLOG_ORIGIN?: string;
+  /** Optional, private: a daily export of every table (src/jobs/backup.ts, docs/BACKUPS.md) */
+  BACKUP_BUCKET?: R2Bucket;
   DISCORD_WEBHOOK_URL?: string;
   /** "changes": post only failed checks and status changes (default: everything) */
   DISCORD_NOTIFY?: string;

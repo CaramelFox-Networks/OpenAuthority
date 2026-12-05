@@ -31,8 +31,10 @@ import {
   handleCertificateRoutes,
   handleAuditRoutes,
   handleTransparencyRoutes,
-  handleExportRoutes
+  handleExportRoutes,
+  handleFeedRoutes
 } from './routes';
+import { handleV2, V2_PREFIX } from './api-v2';
 
 
 /** Service status, including each cron step's latest outcome. Error text stays in the logs. */
@@ -71,6 +73,21 @@ async function handleHealth(env: Env, corsHeaders: Record<string, string>): Prom
   });
 }
 
+/** The unversioned routes (also what /api/v2 requests run through). */
+async function route(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname === "/health" || url.pathname === "/api/health") {
+    return handleHealth(env, corsHeaders);   // never throws
+  }
+  return await handlePublicRoutes(request, env, corsHeaders)
+    ?? await handleCertificateRoutes(request, env, corsHeaders)
+    ?? await handleAuditRoutes(request, env, corsHeaders)
+    ?? await handleTransparencyRoutes(request, env, corsHeaders)
+    ?? await handleExportRoutes(request, env, corsHeaders)
+    ?? await handleFeedRoutes(request, env, corsHeaders)
+    ?? new Response("Not Found", { status: 404, headers: corsHeaders });
+}
+
 // ============================================================
 // MAIN EXPORT DEFAULT HANDLER
 // ============================================================
@@ -90,22 +107,10 @@ export default {
     }
 
     try {
-      if (url.pathname === "/health" || url.pathname === "/api/health") {
-        return handleHealth(env, corsHeaders);   // never throws
+      if (url.pathname === V2_PREFIX || url.pathname.startsWith(V2_PREFIX + "/")) {
+        return await handleV2(request, corsHeaders, r => route(r, env, corsHeaders));
       }
-
-      const routeResponse =
-        await handlePublicRoutes(request, env, corsHeaders)
-        ?? await handleCertificateRoutes(request, env, corsHeaders)
-        ?? await handleAuditRoutes(request, env, corsHeaders)
-        ?? await handleTransparencyRoutes(request, env, corsHeaders)
-        ?? await handleExportRoutes(request, env, corsHeaders);
-
-      if (routeResponse) {
-        return routeResponse;
-      }
-
-      return new Response("Not Found", { status: 404, headers: corsHeaders });
+      return await route(request, env, corsHeaders);
     } catch (e: unknown) {
       // Details go to the logs, not to clients.
       const errorId = crypto.randomUUID();

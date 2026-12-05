@@ -18,7 +18,7 @@ import { errorMessage } from "../utils/errors";
 import { MIN_RESOLVER_AGREEMENT, queryDNSTXTMultiResolver } from "./doh";
 import { assessDnssec, withDnssec } from "./dnssec-check";
 
-const TXT_RECORD_PREFIX = "openauthority-ca-sha512=";
+export const TXT_RECORD_PREFIX = "openauthority-ca-sha512=";
 
 function recordMatches(record: string, expectedHash: string): boolean {
   if (!record.startsWith(TXT_RECORD_PREFIX)) return false;

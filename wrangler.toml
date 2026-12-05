@@ -27,12 +27,33 @@ max_batch_size = 1
 max_retries = 3
 max_concurrency = 4
 
+# The static tlog mirror (src/jobs/tlog-mirror.ts, docs/TLOG_MIRROR.md): the
+# log as C2SP tlog-tiles, readable without the API. A PUBLIC bucket, served
+# at a custom domain. Create it before deploying:
+#   wrangler r2 bucket create openauthority-tlog
+#   wrangler r2 bucket domain add openauthority-tlog --domain tlog.openauthority.dev --zone-id <zone id>
+# Without this block, no mirror is written. TLOG_ORIGIN (below) must match the domain.
+[[r2_buckets]]
+binding = "TLOG_BUCKET"
+bucket_name = "openauthority-tlog"
+
+# Daily export of every table (src/jobs/backup.ts, docs/BACKUPS.md). A
+# PRIVATE bucket: it holds everything, including the evidence. Create it
+# before deploying:
+#   wrangler r2 bucket create openauthority-backups
+# Without this block, no export is made (D1 Time Travel still applies).
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "openauthority-backups"
+
 # Cron trigger for periodic verification (runs every half hour)
 [triggers]
 crons = ["*/30 * * * *"]
 
 [vars]
 TIMESTAMP_SERVICE_URL = "http://timestamp.digicert.com"
+# The tlog mirror's checkpoint origin: its URL without the scheme
+TLOG_ORIGIN = "tlog.openauthority.dev"
 # Name constraint re-evaluation (src/jobs/reevaluate-constraints.ts) runs on
 # every cron tick and, by default, revokes or returns to probation any CA whose
 # stored state does not match its certificate. Set to "report" to only log

@@ -14,6 +14,8 @@ import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
 import { pruneRateLimits } from "../utils/rate-limit";
 import { ensureSchema } from "../db/schema";
+import { runBackup } from "./backup";
+import { runTlogMirror } from "./tlog-mirror";
 import { recordStep, checkCheckpointFreshness } from "./cron-status";
 
 export async function runCron(env: Env): Promise<void> {
@@ -60,6 +62,9 @@ export async function runCron(env: Env): Promise<void> {
   // 5. Publish the trust store release for the latest checkpoint.
   await step("publish release", () => publishLatestRelease(env));
 
+  // 5b. Publish the log to the static tlog mirror, up to the latest checkpoint (if TLOG_BUCKET is bound).
+  await step("tlog mirror", () => runTlogMirror(env));
+
   // 6. Fill in / regenerate consistency proofs between checkpoints.
   await step("backfill consistency proofs", () => backfillConsistencyProofs(env));
 
@@ -68,6 +73,9 @@ export async function runCron(env: Env): Promise<void> {
 
   // 8. Alert if log entries have waited too long for a checkpoint.
   await step("checkpoint freshness", () => checkCheckpointFreshness(env));
+
+  // 9. Export every table to the private backup bucket, once a day (if BACKUP_BUCKET is bound).
+  await step("backup", () => runBackup(env));
 
   console.log("Cron tasks finished...");
 }

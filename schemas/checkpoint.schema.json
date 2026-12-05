@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/checkpoint.schema.json",
+  "title": "Checkpoint",
+  "description": "A signed checkpoint as stored: the tree size and root, its signature, the hash chain to the previous checkpoint, a consistency proof from it, and external anchors (Rekor, RFC 3161).",
+  "type": "object",
+  "required": [
+    "id",
+    "tree_size",
+    "root_hash",
+    "timestamp",
+    "signature",
+    "previous_checkpoint_hash",
+    "checkpoint_hash",
+    "external_anchors",
+    "consistency_proof"
+  ],
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "tree_size": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "root_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "ECDSA P-256 (IEEE P1363, base64) over JCS{version, treeSize, rootHash, timestamp, previousSTH}"
+    },
+    "previous_checkpoint_hash": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "const": "GENESIS"
+        }
+      ]
+    },
+    "checkpoint_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash}"
+    },
+    "external_anchors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/anchor"
+      }
+    },
+    "consistency_proof": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "proof"
+          ],
+          "properties": {
+            "proof_version": {
+              "type": "integer"
+            },
+            "from_tree_size": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "to_tree_size": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "proof": {
+              "$ref": "#/$defs/consistencyProof"
+            }
+          }
+        }
+      ],
+      "description": "From the previous checkpoint (in /api/v2; the unversioned single-checkpoint route returns it as a JSON string)"
+    },
+    "rekor_entry_uuid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rekor_log_index": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "created_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The checkpoint as a C2SP signed note (docs/TLOG_MIRROR.md)"
+    }
+  },
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "rekor",
+            "rfc3161"
+          ]
+        },
+        "timestamp": {
+          "type": "string"
+        }
+      }
+    },
+    "consistencyProof": {
+      "type": "object",
+      "required": [
+        "oldSize",
+        "newSize",
+        "oldRoot",
+        "newRoot",
+        "proof"
+      ],
+      "properties": {
+        "oldSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "newSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldRoot": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "newRoot": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "proof": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

@@ -65,7 +65,7 @@ describe("cron step status", () => {
     await runCron(env);
     const steps = (await cronStatus(env)).map(s => s.step);
     expect(steps).toEqual(expect.arrayContaining(["validate", "checkpoint", "retry anchors", "checkpoint freshness"]));
-    expect(steps).toHaveLength(9);
+    expect(steps).toHaveLength(11);
   });
 });
 

@@ -13,6 +13,7 @@
 import { Env } from "../types";
 import { createMerkleStore, getLatestTreeHead } from "../merkle";
 import { normalizeHeaders, validateDomainStrict } from "../utils";
+import { noteVerifierKey, tlogOrigin } from "../merkle/note";
 
 export async function handleGetPublicKey(env: Env, corsHeaders: Record<string, string>): Promise<Response> {
   return new Response(JSON.stringify({
@@ -21,7 +22,10 @@ export async function handleGetPublicKey(env: Env, corsHeaders: Record<string, s
     publicKey: env.SIGNING_PUBLIC_KEY || null,
     canonicalization: "RFC8785-JCS",
     signatureAlgorithm: "ECDSA-P256-SHA256",
-    usage: "Verify signatures on tree heads, checkpoints, manifests, and snapshots"
+    usage: "Verify signatures on tree heads, checkpoints, manifests, and snapshots",
+    // The same key, for the checkpoints' C2SP signed notes (the tlog mirror)
+    tlogOrigin: tlogOrigin(env),
+    noteVerifierKey: env.SIGNING_PUBLIC_KEY ? await noteVerifierKey(tlogOrigin(env), env.SIGNING_PUBLIC_KEY) : null
   }, null, 2), {
     headers: { ...corsHeaders, "Content-Type": "application/json" }
   });

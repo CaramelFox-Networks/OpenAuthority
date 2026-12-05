@@ -20,5 +20,5 @@
 export { buildDNSQuery } from "./dns-wire";
 export { DNS_RESOLVERS } from "./doh";
 export { dnssecChainNames, captureDnssecChain } from "./dnssec-check";
-export { verifyDNSTXT, extractBaseDomain } from "./dns-txt";
+export { verifyDNSTXT, extractBaseDomain, TXT_RECORD_PREFIX } from "./dns-txt";
 export { verifyWHOIS, clearRdapBootstrapCache } from "./rdap";

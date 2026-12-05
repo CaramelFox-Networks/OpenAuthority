@@ -34,6 +34,8 @@ const exportJSON = async () => {
   const res = await handleExport(env, "json", {});
   return { status: res.status, body: res.status === 200 ? await res.json() : await res.text() };
 };
+/** A fresh binding to the same database, as a new Worker isolate would have: ensureSchema runs again. */
+const newIsolate = () => { env.DB = { ...db }; };
 const tableExists = (name: string) =>
   !!db.raw.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
 
@@ -41,6 +43,7 @@ describe("release recovery through the export routes", () => {
   it("creates missing tables itself and serves the release (migrations not applied)", async () => {
     db.raw.exec(`DROP TABLE trust_store_release_certificates; DROP TABLE trust_store_releases;
                  DROP TABLE verification_evidence;`);
+    newIsolate();
     const r = await exportJSON();
     expect(r.status).toBe(200);
     expect(r.body.release.evidence).toHaveLength(1);
@@ -101,6 +104,7 @@ describe("release recovery through the export routes", () => {
 
   it("evidence storage and reads create their table if missing", async () => {
     db.raw.exec("DROP TABLE verification_evidence;");
+    newIsolate();
     const doc = dnsEvidence({ success: true, domain: "good.example", resolverResults: [] }, "ab".repeat(64));
     const hash = await storeEvidence(env, 1, doc);
     expect(await getEvidence(env, hash)).toBe(canonicalizeJSON(doc));

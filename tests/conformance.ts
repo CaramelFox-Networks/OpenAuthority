@@ -7,6 +7,10 @@ import { computeLeafHash, buildMerkleTree, generateInclusionProof, generateConsi
 import { canonicalEntry, evaluateEligibility, replayStatus } from "../src/trust/log-eligibility";
 import { buildPemBundle, trustPurposes } from "../src/trust/release";
 import { certificateProfile, constraintBroadenings, parseNameConstraints } from "../src/certificate";
+import { verifyCheckpointNote } from "../src/merkle/note";
+import { appendLeavesStatements } from "../src/merkle/store";
+import { runTlogMirror } from "../src/jobs/tlog-mirror";
+import { createTestD1 } from "./helpers/d1";
 
 // The shared conformance vectors (conformance/*.json, written by conformance/generate.py). The monitor
 // checks itself against the same files (monitor/test_conformance.py); the DNSSEC vectors are in
@@ -89,5 +93,45 @@ describe("conformance: certificates", () => {
 
   it("the PEM bundle a release's contentHash covers", async () => {
     expect(await sha256(buildPemBundle(v.pem_bundle.certificates))).toBe(v.pem_bundle.content_hash);
+  });
+});
+
+describe("conformance: tlog-tiles mirror", () => {
+  const v = load("tlog-tiles.json");
+
+  it("verifies the reference checkpoint notes", async () => {
+    for (const cp of v.checkpoints) {
+      expect(await verifyCheckpointNote(cp.note, v.origin, v.public_key)).toEqual({ treeSize: cp.tree_size, rootHash: cp.root_hash });
+    }
+  });
+
+  it("writes exactly the reference tiles and entry bundles for each checkpoint", async () => {
+    const db = createTestD1();
+    db.raw.exec("PRAGMA foreign_keys = OFF");   // entries for CAs 1-3, which aren't needed here
+    const env: any = { DB: db, TLOG_ORIGIN: v.origin, SIGNING_PUBLIC_KEY: v.public_key };
+    const files = new Map<string, Uint8Array>();
+    env.TLOG_BUCKET = {
+      async get(k: string) { const b = files.get(k); return b ? { text: async () => new TextDecoder().decode(b), json: async () => JSON.parse(new TextDecoder().decode(b)) } : null; },
+      async put(k: string, body: Uint8Array | string) { files.set(k, typeof body === "string" ? new TextEncoder().encode(body) : new Uint8Array(body)); },
+      async delete(k: string) { files.delete(k); }
+    };
+    let size = 0;
+    for (const cp of v.checkpoints) {
+      const rows = v.entries.slice(size, cp.tree_size);
+      const hashes = await Promise.all(rows.map((e: any) => computeLeafHash(canonicalEntry(e))));
+      await db.batch([
+        ...rows.map((e: any, i: number) => db.prepare(`INSERT INTO verification_log
+            (ca_id, check_type, target, success, details, checked_at, nonce, leaf_hash, tree_position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(e.ca_id, e.check_type, e.target, e.success ? 1 : 0, e.details, e.checked_at, e.nonce, hashes[i], e.tree_position)),
+        ...await appendLeavesStatements(env, size, hashes, "2026-12-01T00:00:00.000Z") as any[]
+      ]);
+      db.raw.prepare(`INSERT INTO transparency_checkpoints (tree_size, root_hash, timestamp, previous_checkpoint_hash, checkpoint_hash, note)
+                      VALUES (?, ?, '2026-12-01T00:00:00.000Z', 'GENESIS', ?, ?)`).run(cp.tree_size, cp.root_hash, cp.root_hash, cp.note);
+      expect(await runTlogMirror(env)).toMatchObject({ size: cp.tree_size, complete: true });
+      size = cp.tree_size;
+    }
+    const tiles = [...files.keys()].filter(k => k === "checkpoint" || k.startsWith("tile/")).sort();
+    expect(tiles).toEqual(Object.keys(v.files).sort());
+    for (const [k, b64] of Object.entries(v.files)) expect(Buffer.from(files.get(k)!).toString("base64"), k).toBe(b64);
   });
 });

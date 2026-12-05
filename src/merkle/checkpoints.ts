@@ -16,6 +16,8 @@ import { MERKLE_TREE_VERSION, CHECKPOINT_INTERVAL_ENTRIES, CHECKPOINT_INTERVAL_H
 import { createMerkleStore } from "./store";
 import { canonicalizeJSON, sha256 } from "../utils";
 import { submitToRekor, createRFC3161Timestamp } from "../rekor";
+import { signCheckpointNote } from "./note";
+import { ensureSchema } from "../db/schema";
 
 // ============================================================
 // SIGNED TREE HEADS
@@ -74,6 +76,8 @@ export async function createSignedTreeHead(
 export interface PublishedTreeHead extends SignedTreeHead {
   checkpointId: number;
   checkpointHash: string;
+  /** The same checkpoint as a C2SP signed note (src/merkle/note.ts), if it has one */
+  note?: string;
 }
 
 /** The latest checkpoint, as a signed tree head. */
@@ -95,7 +99,8 @@ export function checkpointAsTreeHead(cp: TransparencyCheckpoint): PublishedTreeH
     signatureAlgorithm: cp.signature ? "ECDSA-P256-SHA256" : undefined,
     canonicalization: 'RFC8785-JCS',
     checkpointId: cp.id,
-    checkpointHash: cp.checkpoint_hash
+    checkpointHash: cp.checkpoint_hash,
+    ...(cp.note ? { note: cp.note } : {})
   };
 }
 
@@ -164,17 +169,19 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   }
 
   const { anchors: externalAnchors, rekorEntry } = await anchor(env, checkpointHash, checkpointData, true, true);
+  const note = await signCheckpointNote(env, treeSize, root);
 
+  await ensureSchema(env);   // note
   await env.DB.prepare(`
     INSERT INTO transparency_checkpoints (
       tree_size, root_hash, timestamp, signature,
       previous_checkpoint_hash, checkpoint_hash, external_anchors,
-      consistency_proof, rekor_entry_uuid, rekor_log_index
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      consistency_proof, rekor_entry_uuid, rekor_log_index, note
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).bind(
     treeSize, root, sth.timestamp, sth.signature ?? null,
     previousCheckpointHash, checkpointHash, JSON.stringify(externalAnchors),
-    consistencyProof, rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null
+    consistencyProof, rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null, note
   ).run();
 
   console.log(`Checkpoint created: tree_size=${treeSize}, root=${root.substring(0, 16)}...`);

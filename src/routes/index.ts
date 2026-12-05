@@ -13,5 +13,6 @@
 export * from './audit';
 export * from './certificates';
 export * from './exports';
+export * from './feeds';
 export * from './public';
 export * from './transparency';

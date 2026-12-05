@@ -13,6 +13,7 @@ against the files, so the two implementations are held to the same answers.
     python3 conformance/generate.py
 """
 
+import base64
 import copy
 import datetime as dt
 import hashlib
@@ -25,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "monitor"))
 import oa_merkle as ML  # noqa: E402
 import oa_rules as RU  # noqa: E402
+import oa_tiles as TL  # noqa: E402
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
@@ -263,10 +265,61 @@ def certificate_vectors():
             "pem_bundle": {"certificates": bundle_certs, "content_hash": hashlib.sha256(bundle.encode()).hexdigest()}}
 
 
+# ---------------------------------------------------------------- tlog-tiles mirror (C2SP)
+
+TLOG_ORIGIN = "tlog.example"
+TLOG_SIZES = (256, 259)   # two checkpoints: a full tile only, then a partial tile and a level-1 tile
+
+
+def tlog_entries(n):
+    t0 = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+    return [{"ca_id": 1 + i % 3, "check_type": "dns" if i % 5 else "whois", "target": f"ex{i % 7}.example",
+             "success": i % 11 != 0, "details": "ok" if i % 11 else "No matching TXT record",
+             "checked_at": iso(t0 + dt.timedelta(minutes=i)), "nonce": f"{i:032x}", "tree_position": i}
+            for i in range(n)]
+
+
+def tlog_note(size, root):
+    body = f"{TLOG_ORIGIN}\n{size}\n{base64.b64encode(root).decode()}\n"
+    spki = KEY.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    sig = KEY.sign(body.encode(), ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
+    return f"{body}\n\u2014 {TLOG_ORIGIN} {base64.b64encode(TL.note_key_id(spki) + sig).decode()}\n"
+
+
+def tlog_vectors():
+    entries = tlog_entries(TLOG_SIZES[-1])
+    canon = [ML.canonical_entry(e).encode() for e in entries]
+    tree = ML.Tree([ML.leaf_hash(c) for c in canon])
+    files, checkpoints = {}, []
+    for size in TLOG_SIZES:
+        for n in range((size + 255) // 256):
+            w = min(256, size - n * 256)
+            files[TL.tile_path("entries", n, w)] = b"".join(len(c).to_bytes(2, "big") + c for c in canon[n * 256:n * 256 + w])
+            files[TL.tile_path(0, n, w)] = b"".join(tree.leaves[n * 256:n * 256 + w])
+        if size >= 256:
+            files[TL.tile_path(1, 0, size // 256)] = b"".join(tree.mth(i * 256, 256) for i in range(size // 256))
+        checkpoints.append({"tree_size": size, "root_hash": tree.root(size).hex(), "note": tlog_note(size, tree.root(size))})
+    files["checkpoint"] = checkpoints[-1]["note"].encode()
+    view = TL.read_mirror(files.__getitem__, TLOG_ORIGIN, KEY.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
+    assert view.size == TLOG_SIZES[-1] and view.entries == canon
+    pkcs8 = KEY.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    return {
+        "origin": TLOG_ORIGIN,
+        "public_key": base64.b64encode(KEY.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode(),
+        "private_key": base64.b64encode(pkcs8).decode(),
+        "entries": entries,
+        "checkpoints": checkpoints,
+        "files": {k: base64.b64encode(v).decode() for k, v in sorted(files.items())},
+    }
+
+
 if __name__ == "__main__":
     write("jcs.json", jcs_vectors())
     write("log-entries.json", entry_vectors())
     write("merkle.json", merkle_vectors())
     write("eligibility.json", eligibility_cases())
     write("certificates.json", certificate_vectors())
+    write("tlog-tiles.json", tlog_vectors())
     print("wrote", ", ".join(sorted(f for f in os.listdir(HERE) if f.endswith(".json"))))

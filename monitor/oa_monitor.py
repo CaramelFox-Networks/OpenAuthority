@@ -81,6 +81,7 @@ from oa_dns import (
 )
 from oa_http import FetchError, HttpTransport
 from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_consistency, verify_inclusion
+from oa_tiles import DEFAULT_ORIGIN, MirrorError, http_getter, read_mirror
 from oa_rules import (
     REENROLLED_FROM, certificate_scope_and_purposes, pem_bundle, constraint_broadenings, evaluate_eligibility, history,
     history_ca_ids, name_constraints, parse_iso,
@@ -1112,9 +1113,33 @@ def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
 # ======================================================================
 
 
+def check_mirror(snap: Snapshot, tree: Tree, by_pos: list[dict], get: Callable[[str], bytes], origin: str,
+                 key_der: bytes, R: Report) -> None:
+    """The static tlog mirror (oa_tiles.py): verified on its own, then compared with the API's log."""
+    S = "Static mirror"
+    try:
+        view = read_mirror(get, origin, key_der)
+    except (MirrorError, FetchError) as e:
+        R.add(S, "Mirror checkpoint is signed by the log key, and its tiles and entries reproduce its root", False, str(e))
+        return
+    R.add(S, "Mirror checkpoint is signed by the log key, and its tiles and entries reproduce its root", True,
+          f"size {view.size}")
+    n = len(by_pos)
+    R.add(S, "Mirror's tree is a prefix of the API's log", view.size <= n and (view.size == 0 or tree.root(view.size) == view.root),
+          "" if view.size <= n else f"mirror has {view.size} entries, the API {n}")
+    differ = [i for i, e in enumerate(view.entries[:n]) if e != canonical_entry(by_pos[i]).encode()]
+    R.add(S, "Every mirror entry is the API's entry at that position", not differ, _ids(differ) if differ else "")
+    published = any(c["tree_size"] == view.size and c["root_hash"] == view.root.hex() for c in snap.checkpoints)
+    R.add(S, "Mirror checkpoint is one of the log's published checkpoints", published)
+    latest = max((c["tree_size"] for c in snap.checkpoints), default=0)
+    R.add(S, "Mirror is at the latest checkpoint", view.size >= latest,
+          "" if view.size >= latest else f"mirror at {view.size}, latest checkpoint {latest}", warn_only=True)
+
+
 def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dict, *, full: bool = False,
         sample: int = 25, rekor: bool = True, require_rfc3161: bool = True, seed: Optional[int] = None,
-        live_dns: bool = True) -> Report:
+        live_dns: bool = True, mirror: Optional[Callable[[str], bytes]] = None,
+        mirror_origin: str = DEFAULT_ORIGIN) -> Report:
     R = Report()
     rng = random.Random(seed)
     last_size = (state.get("last_tree_head") or {}).get("treeSize", 0)
@@ -1158,6 +1183,8 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     check_reenrollments(snap, by_pos, R)
     check_evidence(snap, by_pos, R, LiveDns(api.http) if live_dns else None)
     check_history(snap, tree, state, R)
+    if mirror is not None:
+        check_mirror(snap, tree, by_pos, mirror, mirror_origin, key_der, R)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)
 
@@ -1180,6 +1207,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--no-rekor", action="store_true", help="skip Rekor / RFC 3161 / epoch checks")
     ap.add_argument("--no-dns", action="store_true", help="skip the monitor's own DNS lookups")
     ap.add_argument("--report", help="write a JSON report here")
+    ap.add_argument("--mirror", help="also verify the static tlog mirror at this URL and compare it with the API")
+    ap.add_argument("--mirror-origin", default=DEFAULT_ORIGIN, help=f"the mirror's checkpoint origin (default {DEFAULT_ORIGIN})")
     args = ap.parse_args(argv)
 
     with open(args.epochs, encoding="utf-8") as f:
@@ -1191,7 +1220,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     http = HttpTransport()
     try:
         R = run(OpenAuthorityAPI(args.api, http), Sigstore(http), epochs, state,
-                full=args.full, sample=args.sample, rekor=not args.no_rekor, live_dns=not args.no_dns)
+                full=args.full, sample=args.sample, rekor=not args.no_rekor, live_dns=not args.no_dns,
+                mirror=http_getter(http, args.mirror) if args.mirror else None, mirror_origin=args.mirror_origin)
     except FetchError as e:
         print(f"fetch error: {e}", file=sys.stderr)
         return 2

@@ -1,0 +1,1465 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OpenAuthority API",
+    "version": "2.0.0",
+    "description": "The stable, documented OpenAuthority API. Paths under /api/v2 keep their meaning: changes are additive (new fields, new paths), and anything incompatible goes to a new version. Unversioned /api paths remain for existing clients. Errors are JSON ({\"error\"}). Every response carries OpenAuthority-API-Version: 2. Schemas: /api/v2/schemas/*.schema.json (JSON Schema 2020-12).",
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    }
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "servers": [
+    {
+      "url": "https://openauthority.dev/api/v2"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Releases"
+    },
+    {
+      "name": "Transparency"
+    },
+    {
+      "name": "Log"
+    },
+    {
+      "name": "CAs"
+    },
+    {
+      "name": "Feeds"
+    },
+    {
+      "name": "Service"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Service status and each cron step's latest outcome",
+        "tags": [
+          "Service"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/public-key": {
+      "get": {
+        "summary": "The log's signing key, and the verifier key for its checkpoint notes",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "publicKey"
+                  ],
+                  "properties": {
+                    "publicKey": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "SPKI DER, base64 (ECDSA P-256)"
+                    },
+                    "tlogOrigin": {
+                      "type": "string"
+                    },
+                    "noteVerifierKey": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transparency/public-key": {
+      "get": {
+        "summary": "The log's signing key, and the verifier key for its checkpoint notes",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "publicKey"
+                  ],
+                  "properties": {
+                    "publicKey": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "SPKI DER, base64 (ECDSA P-256)"
+                    },
+                    "tlogOrigin": {
+                      "type": "string"
+                    },
+                    "noteVerifierKey": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transparency/tree-head": {
+      "get": {
+        "summary": "The latest signed tree head (checkpoint)",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/tree-head.schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No checkpoint yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transparency/checkpoints": {
+      "get": {
+        "summary": "Checkpoints, newest first",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "checkpoints",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "checkpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "./schemas/checkpoint.schema.json"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "limit",
+                        "total",
+                        "totalPages"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "totalPages": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Page, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items per page (at most 100)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ]
+      }
+    },
+    "/transparency/checkpoint/{id}": {
+      "get": {
+        "summary": "One checkpoint",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/checkpoint.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such checkpoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Checkpoint id",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/transparency/proof/{entryId}": {
+      "get": {
+        "summary": "An inclusion proof for one log entry, in the current tree",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "entryId",
+                    "proof"
+                  ],
+                  "properties": {
+                    "entryId": {
+                      "type": "integer"
+                    },
+                    "proof": {
+                      "type": "object",
+                      "required": [
+                        "leafHash",
+                        "leafIndex",
+                        "treeSize",
+                        "root",
+                        "siblings"
+                      ],
+                      "properties": {
+                        "leafHash": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "leafIndex": {
+                          "type": "integer"
+                        },
+                        "treeSize": {
+                          "type": "integer"
+                        },
+                        "root": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "siblings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "hash",
+                              "position"
+                            ],
+                            "properties": {
+                              "hash": {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              "position": {
+                                "enum": [
+                                  "left",
+                                  "right"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "entryId",
+            "in": "path",
+            "required": true,
+            "description": "Log entry id (not its position)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/transparency/consistency": {
+      "get": {
+        "summary": "A consistency proof between two tree sizes (RFC 6962)",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "proof"
+                  ],
+                  "properties": {
+                    "proof": {
+                      "$ref": "./schemas/checkpoint.schema.json#/$defs/consistencyProof"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad sizes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "oldSize",
+            "in": "query",
+            "required": true,
+            "description": "Older tree size (>= 1)",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newSize",
+            "in": "query",
+            "required": true,
+            "description": "Newer tree size (<= current size)",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/transparency/snapshot": {
+      "get": {
+        "summary": "The current release with its evidence, tree head and anchors",
+        "tags": [
+          "Releases"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No complete release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transparency/verify": {
+      "post": {
+        "summary": "The operator's own integrity check of rows, tree, checkpoint and anchors",
+        "tags": [
+          "Transparency"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/transparency/verify-snapshot": {
+      "post": {
+        "summary": "Verify a submitted release",
+        "tags": [
+          "Releases"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit-log": {
+      "get": {
+        "summary": "Log entries, newest first",
+        "tags": [
+          "Log"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "logs",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "logs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "./schemas/log-entry.schema.json"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "limit",
+                        "total",
+                        "totalPages"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "totalPages": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Page, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items per page (at most 100)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "ca_id",
+            "in": "query",
+            "required": false,
+            "description": "Only this CA's entries",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/audit/export": {
+      "get": {
+        "summary": "Every log entry, in tree order, with the current root",
+        "tags": [
+          "Log"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "logs",
+                    "total"
+                  ],
+                  "properties": {
+                    "logs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "./schemas/log-entry.schema.json"
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "merkle_tree": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/certificates": {
+      "get": {
+        "summary": "CAs (active and probationary by default)",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "certificates",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "certificates": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "./schemas/certificate.schema.json"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "limit",
+                        "total",
+                        "totalPages"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        },
+                        "totalPages": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Page, from 1",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items per page (at most 100)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Subject, fingerprint or name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/certificate/{id}": {
+      "get": {
+        "summary": "One CA with its history, PEM and inclusion proof",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "./schemas/certificate.schema.json"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "pem_data",
+                        "audit_log"
+                      ],
+                      "properties": {
+                        "pem_data": {
+                          "type": "string"
+                        },
+                        "audit_log": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "./schemas/log-entry.schema.json"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such CA",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "CA id",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/certificate/{id}/audit": {
+      "get": {
+        "summary": "One CA's log entries, including those of the CAs it was re-enrolled from",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ca_id",
+                    "logs"
+                  ],
+                  "properties": {
+                    "ca_id": {
+                      "type": "integer"
+                    },
+                    "history_ca_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "logs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "./schemas/log-entry.schema.json"
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such CA",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "CA id",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/evidence/{sha256}": {
+      "get": {
+        "summary": "The raw DNS or RDAP evidence behind a check, byte for byte as hashed",
+        "tags": [
+          "Log"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/evidence.schema.json"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "sha256",
+            "in": "path",
+            "required": true,
+            "description": "SHA-256 named by the log entry",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ]
+      }
+    },
+    "/export": {
+      "get": {
+        "summary": "The current trust store release, in a chosen format",
+        "tags": [
+          "Releases"
+        ],
+        "responses": {
+          "200": {
+            "description": "The release; JSON for format=json (its `release` member is a signed release)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "manifest",
+                    "release"
+                  ],
+                  "properties": {
+                    "release": {
+                      "$ref": "./schemas/release.schema.json"
+                    }
+                  }
+                }
+              },
+              "application/x-pem-file": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad format or filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No complete release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "pem, bundle, zip, json, mobileconfig, openssl or p11-kit",
+            "schema": {
+              "enum": [
+                "pem",
+                "bundle",
+                "zip",
+                "json",
+                "mobileconfig",
+                "openssl",
+                "p11-kit"
+              ]
+            }
+          },
+          {
+            "name": "ip_scope",
+            "in": "query",
+            "required": false,
+            "description": "bounded (default) or any",
+            "schema": {
+              "enum": [
+                "bounded",
+                "any"
+              ]
+            }
+          },
+          {
+            "name": "dnssec",
+            "in": "query",
+            "required": false,
+            "description": "any (default) or proven",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "description": "serverAuth, clientAuth, emailProtection or any",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/feeds/trust-store.atom": {
+      "get": {
+        "summary": "Trust store changes, release by release (Atom)",
+        "tags": [
+          "Feeds"
+        ],
+        "responses": {
+          "200": {
+            "description": "Atom feed",
+            "content": {
+              "application/atom+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feeds/trust-store.json": {
+      "get": {
+        "summary": "Trust store changes, release by release (JSON Feed 1.1)",
+        "tags": [
+          "Feeds"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON Feed",
+            "content": {
+              "application/feed+json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/feeds/domain/{domain}.atom": {
+      "get": {
+        "summary": "Enrollments and status changes of the CAs that reach a domain (Atom)",
+        "tags": [
+          "Feeds"
+        ],
+        "responses": {
+          "200": {
+            "description": "Atom feed",
+            "content": {
+              "application/atom+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "required": true,
+            "description": "A DNS name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/feeds/domain/{domain}.json": {
+      "get": {
+        "summary": "Enrollments and status changes of the CAs that reach a domain (JSON Feed 1.1)",
+        "tags": [
+          "Feeds"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON Feed",
+            "content": {
+              "application/feed+json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "required": true,
+            "description": "A DNS name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/validate-domain": {
+      "get": {
+        "summary": "Check a name with the service's DNS name rules",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "required": true,
+            "description": "The name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/precheck": {
+      "post": {
+        "summary": "Run every upload check without storing anything",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/precheck.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a form",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "certificate"
+                ],
+                "properties": {
+                  "certificate": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The CA certificate, PEM or DER"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/upload": {
+      "post": {
+        "summary": "Submit a CA; a reissue of a CA in the store re-enrolls it",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Re-enrolled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Enrolled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already in the store, or ambiguous key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "certificate"
+                ],
+                "properties": {
+                  "certificate": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The CA certificate, PEM or DER"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reenroll": {
+      "post": {
+        "summary": "Replace a CA's certificate with a narrower one with the same key",
+        "tags": [
+          "CAs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A check failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "certificate",
+                  "ca_id"
+                ],
+                "properties": {
+                  "certificate": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "ca_id": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This document",
+        "tags": [
+          "Service"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/schemas/{name}.schema.json": {
+      "get": {
+        "summary": "A published JSON Schema",
+        "tags": [
+          "Service"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "release, evidence, log-entry, checkpoint, tree-head, certificate, precheck or error",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

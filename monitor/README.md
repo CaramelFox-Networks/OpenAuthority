@@ -24,6 +24,10 @@ python3 monitor/oa_monitor.py --state monitor-state.json
 | `--no-dns` | Skip the monitor's own DNS lookups (whether zones with unsigned evidence are signed today). |
 | `--api URL` | Monitor another instance (default `https://openauthority.dev/api`). |
 | `--epochs FILE` | Use a different `known-epochs.json`. |
+| `--mirror URL` | Also verify the static tlog mirror (e.g. `https://tlog.openauthority.dev`) and compare it with the API. `--mirror-origin` sets its checkpoint origin (default `tlog.openauthority.dev`). |
+
+The mirror can also be checked on its own, without the API: `python3 monitor/oa_tiles.py --mirror URL`
+([`docs/TLOG_MIRROR.md`](../docs/TLOG_MIRROR.md)).
 
 Exit status: `0` every check passed, `1` a check failed, `2` the data could not be fetched.
 
@@ -101,6 +105,7 @@ exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCH
 | `oa_merkle.py` | RFC 8785 JCS, RFC 6962 / 9162 Merkle trees, inclusion and consistency proofs |
 | `oa_dns.py` | DNS wire parsing, the DNSSEC validator and its root trust anchors, live DoH lookups |
 | `oa_rules.py` | the service's rules: status replay, release eligibility, re-enrollment history, IP scope and trust purposes, name-constraint coverage |
+| `oa_tiles.py` | the static tlog mirror: signed-note checkpoints, tiles and entry bundles (C2SP tlog-tiles); also runs on its own |
 | `oa_http.py` | the HTTP transport (urllib with retries) |
 
 Run it from a checkout of the `monitor/` directory, not as a single copied file.

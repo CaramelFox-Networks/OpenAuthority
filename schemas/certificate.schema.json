@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/certificate.schema.json",
+  "title": "CA",
+  "description": "A CA as listed by /api/v2/certificates; /api/v2/certificate/{id} adds its history, PEM and inclusion proof.",
+  "type": "object",
+  "required": [
+    "id",
+    "fingerprint_sha512",
+    "fingerprint_sha256",
+    "subject",
+    "issuer",
+    "serial_number",
+    "not_before",
+    "not_after",
+    "name_constraints_dns",
+    "name_constraints_ip",
+    "status"
+  ],
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "fingerprint_sha512": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{128}$"
+    },
+    "fingerprint_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "issuer": {
+      "type": "string"
+    },
+    "serial_number": {
+      "type": "string"
+    },
+    "not_before": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "not_after": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "name_constraints_dns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "name_constraints_ip": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "name_constraints_email": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "enum": [
+        "probationary",
+        "active",
+        "revoked",
+        "expired",
+        "superseded"
+      ]
+    },
+    "ip_scope": {
+      "enum": [
+        "permitted",
+        "excluded",
+        "unconstrained"
+      ]
+    },
+    "key": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "signature_algorithm"
+          ]
+        }
+      ]
+    },
+    "last_success_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "consecutive_failures": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "successful_verification_count": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  }
+}
