@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Security
+- **CAs must prove they hold their key.** A certificate was accepted without checking its signature, and
+  re-enrollment identifies a CA by its public key, which is public. Someone with DNS control of any name inside a
+  CA's namespace could upload a narrower certificate carrying that CA's key, signed with another key, and replace the
+  CA (taking its standing); anyone with a domain could enroll a certificate with a CA's key first, so the real CA's
+  upload was refused. Every CA must now be a self-signed root: issuer equal to subject, a signature that verifies with
+  its own key, and keyCertSign if it has a Key Usage extension. Enforced on upload, re-enrollment and pre-check, and
+  by the constraint re-evaluation job for stored CAs; the monitor checks every CA in a release and every
+  re-enrollment. All CAs in the live store pass.
+
 ### Added
 - **Upload pre-check** (roadmap #17): `POST /api/precheck` runs every check an upload would run (parsing, validity,
   the trust store's view of the certificate including re-enrollment and narrowing, each domain's TXT record and

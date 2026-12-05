@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_rules as RU
 from test_oa_monitor import Deployment, run, failed
 
-LABEL = "Every re-enrollment keeps the key and only narrows the constraints"
+LABEL = "Every re-enrollment keeps the key, proves it holds it, and only narrows the constraints"
 
 
 class Reenrollment(unittest.TestCase):
@@ -45,6 +45,14 @@ class Reenrollment(unittest.TestCase):
         r = self.result(run(self.deployment(key=ec.generate_private_key(ec.SECP256R1())))[0])
         self.assertFalse(r.ok)
         self.assertIn("CA 11: a different key than CA 10", r.detail)
+
+    def test_a_certificate_with_the_key_but_not_signed_by_it_fails(self):
+        # Someone with the old CA's public key but not its private key
+        from cryptography.hazmat.primitives.asymmetric import ec
+        r = self.result(run(self.deployment(signer=ec.generate_private_key(ec.SECP256R1())))[0])
+        self.assertFalse(r.ok)
+        self.assertIn("CA 11: the new certificate is not signed by that key "
+                      "(its signature does not verify with its own key)", r.detail)
 
     def test_a_broadening_fails(self):
         r = self.result(run(self.deployment(permitted=["ca.test", "other.test"], excluded=[]))[0])

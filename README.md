@@ -77,6 +77,8 @@ Which CAs are trusted is derived from that log, so trust store exports are deter
 verifiable.
 
 To be accepted, a CA must:
+- be a self-signed root: its issuer is its subject, it is signed with its own key, and a Key Usage extension, if it has
+  one, allows keyCertSign (the signature proves the uploader holds the key);
 - mark its Name Constraints extension critical;
 - permit at least one dNSName (or exclude all DNS names with a zero-length dNSName and permit IP ranges);
 - publish `openauthority-ca-sha512=<SHA-512 fingerprint>` as a TXT record at `_openauthority.<domain>` (or at
