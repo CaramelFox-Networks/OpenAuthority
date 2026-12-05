@@ -12,6 +12,9 @@
   of time leaves the rest to the next. `scripts/backup-to-sql.mjs` checks a day's files against the manifest and turns
   them into SQL for `wrangler d1 execute`. `docs/BACKUPS.md` covers restoring with D1 Time Travel and from the export.
 
+- **Feeds for domain owners** (roadmap #10): `/api/feeds/domain/<domain>.atom` (and `.json`, JSON Feed 1.1) lists
+  the enrollments and status changes of every CA whose permitted names reach the domain, from the log;
+  `/api/feeds/trust-store.atom` (and `.json`) lists the CAs each release added and removed.
 - **Static tlog mirror** (roadmap #8): with `TLOG_BUCKET` bound, the log is published after each checkpoint as C2SP
   tlog-tiles (hash tiles, entry bundles and a signed-note `checkpoint`) to a public R2 bucket at
   `tlog.openauthority.dev`, so monitors and other tlog clients can follow it without the API. Checkpoints are now also

@@ -222,11 +222,28 @@ All under `https://openauthority.dev/api`. Only upload and re-enrollment change 
 | `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
 | `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs (with their DNS, IP and email constraints), one CA, one CA's log entries |
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
+| `GET /feeds/domain/<domain>.atom\|.json` | Enrollments and status changes of the CAs whose permitted names reach a domain (Atom or JSON Feed) |
+| `GET /feeds/trust-store.atom\|.json` | CAs added to and removed from the trust store, release by release |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
 | `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
 | `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
+
+### Feeds for domain owners
+
+Subscribe to your domain in any feed reader to see when a CA claims a name under it:
+
+```
+https://openauthority.dev/api/feeds/domain/example.com.atom     (or .json, JSON Feed 1.1)
+```
+
+It lists, newest first, every enrollment, promotion, revocation, expiry, re-enrollment and constraint
+re-evaluation of the CAs whose permitted DNS names reach `example.com`: a constraint on the domain itself, on a
+parent (`.com`) or on a name below it (`shop.example.com`). Each item links to the CA and to the log entry's
+inclusion proof. `https://openauthority.dev/api/feeds/trust-store.atom` (or `.json`) lists each release that added
+or removed CAs, and which. Both come from the public log and releases; there is nothing to sign up for. Feeds are
+cached for five minutes.
 
 Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject, fingerprints, status and dates:
 

@@ -31,7 +31,8 @@ import {
   handleCertificateRoutes,
   handleAuditRoutes,
   handleTransparencyRoutes,
-  handleExportRoutes
+  handleExportRoutes,
+  handleFeedRoutes
 } from './routes';
 
 
@@ -99,7 +100,8 @@ export default {
         ?? await handleCertificateRoutes(request, env, corsHeaders)
         ?? await handleAuditRoutes(request, env, corsHeaders)
         ?? await handleTransparencyRoutes(request, env, corsHeaders)
-        ?? await handleExportRoutes(request, env, corsHeaders);
+        ?? await handleExportRoutes(request, env, corsHeaders)
+        ?? await handleFeedRoutes(request, env, corsHeaders);
 
       if (routeResponse) {
         return routeResponse;
