@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/precheck.schema.json",
+  "title": "Upload pre-check report",
+  "description": "POST /api/v2/precheck: every check an upload would run, without storing anything.",
+  "type": "object",
+  "required": [
+    "ok",
+    "outcome",
+    "dnsRecords",
+    "checks"
+  ],
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "enum": [
+        "new",
+        "reenrollment",
+        "rejected"
+      ]
+    },
+    "reenrolls": {
+      "type": "integer"
+    },
+    "certificate": {
+      "type": "object",
+      "required": [
+        "subject",
+        "fingerprintSha256",
+        "fingerprintSha512",
+        "notBefore",
+        "notAfter",
+        "permittedDNS",
+        "permittedIP"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string"
+        },
+        "fingerprintSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "fingerprintSha512": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        },
+        "notBefore": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "notAfter": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "permittedDNS": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "permittedIP": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "dnsRecords": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "domain",
+          "names",
+          "type",
+          "value"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "type": {
+            "const": "TXT"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "status",
+          "message"
+        ],
+        "properties": {
+          "check": {
+            "enum": [
+              "file",
+              "parse",
+              "validity",
+              "trust-store",
+              "domain",
+              "dns",
+              "dnssec",
+              "rdap"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pass",
+              "fail",
+              "warn"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "fix": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

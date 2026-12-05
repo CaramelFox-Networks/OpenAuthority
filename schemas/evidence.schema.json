@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/evidence.schema.json",
+  "title": "Verification evidence",
+  "description": "The raw DNS or RDAP responses behind one check (docs/VERIFICATION_EVIDENCE.md). Served exactly as stored: its SHA-256 is what the check's log entry names.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/dns"
+    },
+    {
+      "$ref": "#/$defs/rdap"
+    }
+  ],
+  "$defs": {
+    "dns": {
+      "type": "object",
+      "required": [
+        "type",
+        "version",
+        "domain",
+        "expected_record",
+        "captured_at",
+        "success",
+        "responses"
+      ],
+      "properties": {
+        "type": {
+          "const": "openauthority-dns-evidence"
+        },
+        "version": {
+          "const": 1
+        },
+        "domain": {
+          "type": "string"
+        },
+        "expected_record": {
+          "type": "string",
+          "pattern": "^openauthority-ca-sha512=[0-9a-f]{128}$"
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "responses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "resolver",
+              "query",
+              "ok"
+            ],
+            "properties": {
+              "resolver": {
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "response": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+                "description": "The raw DNS response (wire format)"
+              },
+              "authenticated": {
+                "type": "boolean"
+              },
+              "signatures": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "witness": {
+                "type": "boolean"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "dnssec_chain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "DNSKEY",
+                  "DS"
+                ]
+              },
+              "resolver": {
+                "type": "string"
+              },
+              "response": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "dnssec": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "proven",
+                "unsigned",
+                "unsupported",
+                "invalid"
+              ]
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "rdap": {
+      "type": "object",
+      "required": [
+        "type",
+        "version",
+        "range",
+        "expected_hash",
+        "captured_at",
+        "success"
+      ],
+      "properties": {
+        "type": {
+          "const": "openauthority-rdap-evidence"
+        },
+        "version": {
+          "const": 1
+        },
+        "range": {
+          "type": "string"
+        },
+        "expected_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{128}$"
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        },
+        "rdap_server": {
+          "type": "string"
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "handle": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            }
+          }
+        },
+        "response": {}
+      }
+    }
+  }
+}

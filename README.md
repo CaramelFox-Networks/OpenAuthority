@@ -210,6 +210,15 @@ duplicate is still probationary with nothing in the log but its enrollment, the 
 
 All under `https://openauthority.dev/api`. Only upload and re-enrollment change anything.
 
+**`/api/v2` is the stable API**: the same endpoints under `https://openauthority.dev/api/v2`, described by an
+OpenAPI 3.1 document at [`/api/v2/openapi.json`](schemas/openapi.json) with JSON Schemas (2020-12) for the release,
+evidence, log entry, checkpoint, tree head, CA, pre-check report and error documents at
+`/api/v2/schemas/<name>.schema.json` ([`schemas/`](schemas)). Changes to v2 are additive (new fields, new paths);
+anything incompatible goes to a new version. v2 only serves what the document lists, answers errors as JSON
+(`{"error": …}`), returns `consistency_proof` as an object on every checkpoint route, and sends
+`OpenAuthority-API-Version: 2`. The unversioned paths stay for existing clients. The tests validate real responses
+against the schemas.
+
 | Endpoint | Returns |
 |---|---|
 | `GET /export?format=pem\|json\|zip\|bundle\|mobileconfig` | The current trust store release |

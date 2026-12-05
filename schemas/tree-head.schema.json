@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/tree-head.schema.json",
+  "title": "Signed tree head",
+  "description": "The latest checkpoint as a signed tree head; currentTreeSize is the log's size now (the next checkpoint covers it).",
+  "type": "object",
+  "required": [
+    "version",
+    "treeSize",
+    "rootHash",
+    "timestamp",
+    "previousSTH",
+    "checkpointId",
+    "checkpointHash"
+  ],
+  "properties": {
+    "version": {
+      "type": "string"
+    },
+    "treeSize": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rootHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "previousSTH": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "const": "GENESIS"
+        }
+      ]
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+    },
+    "signatureAlgorithm": {
+      "const": "ECDSA-P256-SHA256"
+    },
+    "canonicalization": {
+      "const": "RFC8785-JCS"
+    },
+    "checkpointId": {
+      "type": "integer"
+    },
+    "checkpointHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "note": {
+      "type": "string"
+    },
+    "currentTreeSize": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

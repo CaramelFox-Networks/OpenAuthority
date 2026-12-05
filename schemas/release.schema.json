@@ -1,0 +1,339 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/release.schema.json",
+  "title": "Trust store release",
+  "description": "A signed trust store release (docs/TRUST_STORE_RELEASES.md): the manifest, its signature (ECDSA P-256, IEEE P1363, base64, over the RFC 8785 canonical JSON of manifest), and one evidence document per CA with the log entries and inclusion proofs behind it.",
+  "type": "object",
+  "required": [
+    "manifest",
+    "signature",
+    "signatureAlgorithm",
+    "manifestSha256",
+    "evidence"
+  ],
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "manifest": {
+      "$ref": "#/$defs/manifest"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signatureAlgorithm": {
+      "const": "ECDSA-P256-SHA256"
+    },
+    "manifestSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidenceDocument"
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ca_id",
+          "fingerprint_sha256",
+          "reason"
+        ],
+        "properties": {
+          "ca_id": {
+            "type": "integer"
+          },
+          "fingerprint_sha256": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "manifest": {
+      "type": "object",
+      "required": [
+        "type",
+        "release_format",
+        "version",
+        "generatedAt",
+        "checkpoint",
+        "rules",
+        "certificateCount",
+        "certificates",
+        "contentHash",
+        "canonicalization"
+      ],
+      "properties": {
+        "type": {
+          "const": "openauthority-trust-store-release"
+        },
+        "release_format": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "version": {
+          "type": "string"
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "checkpoint": {
+          "type": "object",
+          "required": [
+            "id",
+            "tree_size",
+            "root_hash",
+            "timestamp",
+            "previous_checkpoint_hash",
+            "checkpoint_hash",
+            "signature"
+          ],
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "tree_size": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "root_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "previous_checkpoint_hash": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "const": "GENESIS"
+                }
+              ]
+            },
+            "checkpoint_hash": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "signature": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "rules": {
+          "type": "object",
+          "required": [
+            "minSuccessfulVerifications",
+            "probationaryPeriodDays",
+            "verificationStalenessHours"
+          ],
+          "properties": {
+            "minSuccessfulVerifications": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "probationaryPeriodDays": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "verificationStalenessHours": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "certificateCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "certificates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "ca_id",
+              "fingerprint_sha256",
+              "fingerprint_sha512",
+              "subject",
+              "not_after",
+              "evidence_sha256"
+            ],
+            "properties": {
+              "ca_id": {
+                "type": "integer"
+              },
+              "fingerprint_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "fingerprint_sha512": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{128}$"
+              },
+              "subject": {
+                "type": "string"
+              },
+              "not_after": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "evidence_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "dnssec": {
+                "type": "object",
+                "required": [
+                  "status",
+                  "domains"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "proven",
+                      "partial",
+                      "none"
+                    ]
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "domain",
+                        "status"
+                      ],
+                      "properties": {
+                        "domain": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ip_scope": {
+                "enum": [
+                  "permitted",
+                  "excluded",
+                  "unconstrained"
+                ]
+              },
+              "trust_purposes": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "serverAuth",
+                    "clientAuth",
+                    "emailProtection"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "canonicalization": {
+          "const": "RFC8785-JCS"
+        }
+      }
+    },
+    "evidenceDocument": {
+      "type": "object",
+      "required": [
+        "fingerprint_sha256",
+        "pem",
+        "entries"
+      ],
+      "properties": {
+        "fingerprint_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "pem": {
+          "type": "string",
+          "pattern": "^-----BEGIN CERTIFICATE-----"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "log-entry.schema.json"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "inclusion_proof"
+                ],
+                "properties": {
+                  "inclusion_proof": {
+                    "type": "object",
+                    "required": [
+                      "leaf_index",
+                      "tree_size",
+                      "path"
+                    ],
+                    "properties": {
+                      "leaf_index": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "tree_size": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "path": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

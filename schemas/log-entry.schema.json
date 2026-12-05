@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/log-entry.schema.json",
+  "title": "Log entry",
+  "description": "One entry of the transparency log. Its leaf hash is SHA-256(0x00 || JCS({ca_id, check_type, target, success, details, checked_at, nonce, tree_position})) (RFC 6962, RFC 8785).",
+  "type": "object",
+  "required": [
+    "ca_id",
+    "check_type",
+    "target",
+    "success",
+    "details",
+    "checked_at",
+    "nonce",
+    "leaf_hash",
+    "tree_position"
+  ],
+  "properties": {
+    "id": {
+      "type": "integer",
+      "description": "Row id; not part of the leaf hash"
+    },
+    "ca_id": {
+      "type": "integer"
+    },
+    "check_type": {
+      "type": "string",
+      "description": "dns, whois, or a status event: certificate_added, certificate_promoted, certificate_revoked, certificate_expired, certificate_reinstated, certificate_superseded, certificate_reenrolled, constraints_reevaluated"
+    },
+    "target": {
+      "type": "string"
+    },
+    "success": {
+      "type": "boolean"
+    },
+    "details": {
+      "type": "string",
+      "description": "May end with [evidence sha256:<hex>], naming the evidence document behind the check"
+    },
+    "checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "leaf_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "tree_position": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "subject": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The CA's subject (listings only; not hashed)"
+    },
+    "fingerprint_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The CA's fingerprint (listings only; not hashed)"
+    }
+  }
+}

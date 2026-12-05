@@ -20,6 +20,12 @@
   `tlog.openauthority.dev`, so monitors and other tlog clients can follow it without the API. Checkpoints are now also
   signed as C2SP notes (ECDSA P-256, signed-note type `0x02`, the same key), stored with the checkpoint and returned as
   `note`; `/api/public-key` gives the verifier key. `docs/TLOG_MIRROR.md` describes it.
+- **Stable API** (roadmap #14): `/api/v2` serves the documented endpoints, listed in an OpenAPI 3.1 document
+  (`/api/v2/openapi.json`, `schemas/openapi.json`), with JSON Schemas for the release, evidence, log entry, checkpoint,
+  tree head, CA, pre-check report and error documents (`/api/v2/schemas/*.schema.json`). v2 serves only what the
+  document lists, answers errors as JSON, always returns `consistency_proof` parsed, and sends
+  `OpenAuthority-API-Version: 2`; its changes are additive. The unversioned `/api` paths are unchanged. Tests validate
+  real responses against the schemas.
 - **Monitor**: `oa_tiles.py` verifies the mirror on its own (signature, every tile and entry bundle, the root);
   `oa_monitor.py --mirror URL` also compares it with the API. A new conformance vector, `tlog-tiles.json`, holds the
   Worker and the monitor to the same bytes.
