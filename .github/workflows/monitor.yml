@@ -1,8 +1,8 @@
 name: Transparency monitor
 
-# Independently verifies the live log, its checkpoints and proofs, and every
-# Rekor / RFC 3161 anchor. A failing run means the log is not what it claims
-# to be, so it fails loudly (GitHub notifies the repository owner) and, with
+# Independently verifies the live log, its checkpoints and proofs, every
+# Rekor / RFC 3161 anchor, and the static tlog mirror (docs/TLOG_MIRROR.md).
+# A failing run means the log is not what it claims to be, so it fails loudly (GitHub notifies the repository owner) and, with
 # the DISCORD_WEBHOOK_URL secret set, posts the result to Discord.
 
 on:
@@ -74,6 +74,7 @@ jobs:
         run: |
           set +e
           python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
+            --mirror https://tlog.openauthority.dev \
             ${{ inputs.full && '--full' || '' }} | tee monitor-output.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 
