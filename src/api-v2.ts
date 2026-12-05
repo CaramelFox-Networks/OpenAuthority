@@ -29,13 +29,15 @@ import evidence from "../schemas/evidence.schema.json";
 import logEntry from "../schemas/log-entry.schema.json";
 import precheck from "../schemas/precheck.schema.json";
 import release from "../schemas/release.schema.json";
+import releaseSummary from "../schemas/release-summary.schema.json";
 import treeHead from "../schemas/tree-head.schema.json";
 
 export const V2_PREFIX = "/api/v2";
 export const API_VERSION_HEADER = "OpenAuthority-API-Version";
 
 export const SCHEMAS: Record<string, unknown> = {
-  certificate, checkpoint, error, evidence, "log-entry": logEntry, precheck, release, "tree-head": treeHead
+  certificate, checkpoint, error, evidence, "log-entry": logEntry, precheck, release,
+  "release-summary": releaseSummary, "tree-head": treeHead
 };
 
 interface Route { template: string; pattern: RegExp; methods: Set<string> }
@@ -71,8 +73,10 @@ export async function handleV2(request: Request, corsHeaders: Record<string, str
 
   const cacheable = { "Cache-Control": "public, max-age=3600" };
   if (route.template === "/openapi.json") return json(openapi, 200, corsHeaders, cacheable);
-  if (route.template === "/schemas/{name}.schema.json") {
-    const name = path.slice("/schemas/".length, -".schema.json".length);
+  // Each schema is served as /schemas/<name>.schema.json (its $id) and as /schemas/<name>.json
+  if (route.template === "/schemas/{name}.schema.json" || route.template === "/schemas/{name}.json") {
+    const suffix = route.template === "/schemas/{name}.json" ? ".json" : ".schema.json";
+    const name = path.slice("/schemas/".length, -suffix.length);
     const schema = Object.hasOwn(SCHEMAS, name) ? SCHEMAS[name] : undefined;
     return schema ? json(schema, 200, corsHeaders, { ...cacheable, "Content-Type": "application/schema+json" })
                   : json({ error: "Schema not found" }, 404, corsHeaders);

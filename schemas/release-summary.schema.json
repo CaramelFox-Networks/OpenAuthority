@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openauthority.dev/api/v2/schemas/release-summary.schema.json",
+  "title": "Trust store release summary",
+  "description": "GET /api/v2/release/summary: the current trust store release without PEMs, evidence or signature, for display. A convenience view of the same stored release /api/v2/export?format=json serves (same release id and contentHash); the signed release is the authoritative document. Unfiltered: every CA in the release, and every active CA the release left out with the reason.",
+  "type": "object",
+  "required": [
+    "release",
+    "certificates",
+    "excluded"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "release": {
+      "type": "object",
+      "required": [
+        "id",
+        "release_format",
+        "generatedAt",
+        "contentHash",
+        "checkpoint"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "release_format": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "SHA-256 of the PEM bundle of every certificate in the release, as in its signed manifest"
+        },
+        "checkpoint": {
+          "type": "object",
+          "required": [
+            "id",
+            "treeSize"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "treeSize": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "certificates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ca_id",
+          "fingerprint_sha256",
+          "subject",
+          "ip_scope",
+          "trust_purposes",
+          "dnssec"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "ca_id": {
+            "type": "integer"
+          },
+          "fingerprint_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "ip_scope": {
+            "enum": [
+              "permitted",
+              "excluded",
+              "unconstrained"
+            ],
+            "description": "permitted: IP ranges verified by RDAP; excluded: no IP address allowed; unconstrained: IP addresses left open (left out of exports by default)"
+          },
+          "trust_purposes": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "serverAuth",
+                "clientAuth",
+                "emailProtection"
+              ]
+            }
+          },
+          "dnssec": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "status": {
+                "enum": [
+                  "proven",
+                  "partial",
+                  "none"
+                ],
+                "description": "none also for releases before format 3, which record no DNSSEC status"
+              }
+            }
+          }
+        }
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ca_id",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "ca_id": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

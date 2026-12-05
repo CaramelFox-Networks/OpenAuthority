@@ -224,6 +224,7 @@ against the schemas.
 | Endpoint | Returns |
 |---|---|
 | `GET /export?format=pem\|json\|zip\|bundle\|mobileconfig` | The current trust store release |
+| `GET /v2/release/summary` | A summary of the current release for display (ids, scope, purposes, DNSSEC status, left-out CAs); no PEMs, evidence or signature, so not a substitute for the signed release |
 | `GET /transparency/snapshot` | The current release with its evidence and anchors |
 | `GET /transparency/tree-head` | The latest signed tree head and checkpoint |
 | `GET /transparency/checkpoints`, `GET /transparency/checkpoint/<id>` | Signed checkpoints and their Rekor and RFC 3161 anchors |

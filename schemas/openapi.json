@@ -1044,6 +1044,65 @@
         ]
       }
     },
+    "/release/summary": {
+      "get": {
+        "summary": "A summary of the current trust store release",
+        "description": "A lightweight view of the current signed release for display: release id, format, time, contentHash and checkpoint, and each CA's id, fingerprint, subject, IP scope, trust purposes and DNSSEC status, plus every active CA the release left out with the reason. No PEMs, evidence or signature: it is a convenience view, and the signed release (/export?format=json) stays the authoritative document. It reads the same stored release, so the release id and contentHash always match. Unfiltered: ip_scope, dnssec and purpose don't apply. Cached for 60 seconds, with an ETag from the release id and contentHash; If-None-Match is answered with 304.",
+        "tags": [
+          "Releases"
+        ],
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "An ETag from an earlier response",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "\"release-<id>-<contentHash>\""
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "public, max-age=60"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/release-summary.schema.json"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the release is still the one the ETag names"
+          },
+          "503": {
+            "description": "No complete release",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/feeds/trust-store.atom": {
       "get": {
         "summary": "Trust store changes, release by release (Atom)",
@@ -1453,7 +1512,48 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "release, evidence, log-entry, checkpoint, tree-head, certificate, precheck or error",
+            "description": "release, release-summary, evidence, log-entry, checkpoint, tree-head, certificate, precheck or error",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/schemas/{name}.json": {
+      "get": {
+        "summary": "A published JSON Schema (the same document, without .schema in its name)",
+        "tags": [
+          "Service"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./schemas/error.schema.json"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "As for /schemas/{name}.schema.json, e.g. release-summary",
             "schema": {
               "type": "string"
             }
