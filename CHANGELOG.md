@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 2.2.0 — 2026-12-05
+
+A security fix, so upgrading is recommended: every CA must now prove it holds its key. Also an upload pre-check,
+feeds for domain owners, a static C2SP tlog-tiles mirror of the log, a documented `/api/v2`, and daily backups.
+
+### Behaviour changes
+- **Only self-signed roots are accepted.** Uploads, re-enrollments and pre-checks refuse a certificate whose issuer
+  isn't its subject, whose signature doesn't verify with its own key, or whose Key Usage leaves out keyCertSign. The
+  constraint re-evaluation job applies the same policy to stored CAs, so a stored CA that fails it is revoked (as a
+  policy revocation, which is reinstated if the policy later allows it). All CAs on openauthority.dev pass.
+
 ### Security
 - **CAs must prove they hold their key.** A certificate was accepted without checking its signature, and
   re-enrollment identifies a CA by its public key, which is public. Someone with DNS control of any name inside a
@@ -11,6 +22,9 @@
   its own key, and keyCertSign if it has a Key Usage extension. Enforced on upload, re-enrollment and pre-check, and
   by the constraint re-evaluation job for stored CAs; the monitor checks every CA in a release and every
   re-enrollment. All CAs in the live store pass.
+- **Dependencies** (development only, nothing in the deployed Worker): minimatch and qs, pulled in by Stryker at
+  versions it pins, are overridden to fixed versions (Dependabot alerts 54, 57, 58, 59); ws is updated to 8.23.1
+  (wrangler 4.171) for a memory-exhaustion advisory. `npm audit` reports no vulnerabilities.
 
 ### Added
 - **Upload pre-check** (roadmap #17): `POST /api/precheck` runs every check an upload would run (parsing, validity,
