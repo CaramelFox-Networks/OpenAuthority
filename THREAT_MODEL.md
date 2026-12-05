@@ -59,6 +59,17 @@ Mitigations include:
 - hardened packet parsing,
 - and periodic re-verification.
 
+## Impersonating a CA by its public key
+
+A CA's public key is public: it is in every chain the CA serves. Re-enrollment identifies a CA by its key, so a
+certificate that merely carries a CA's key must not count as that CA. Otherwise someone controlling DNS for any name
+inside a CA's namespace could upload a narrower certificate with its key and replace it, and anyone with a domain of
+their own could enroll a certificate with a CA's key first, so the real CA's upload would be refused.
+
+Mitigation: every CA must be a self-signed root whose signature verifies with its own key, which only the holder of
+the private key can produce. The service checks this on every upload, re-enrollment and pre-check, and the monitor
+checks it for every CA in a release and every re-enrollment.
+
 ---
 
 ## Audit Log Tampering

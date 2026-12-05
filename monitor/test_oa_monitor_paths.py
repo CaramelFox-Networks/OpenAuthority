@@ -749,5 +749,37 @@ class ScopeAndPurposes(unittest.TestCase):
             self.assertEqual(RU.certificate_scope_and_purposes(self.cert(**kw)), want, kw)
 
 
+class SelfSigned(unittest.TestCase):
+    """A CA must be a root that signed itself (as assertSelfSignedRoot in src/certificate.ts)."""
+
+    def cert(self, signer=None, issuer=None, key_usage=None):
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "T")])
+        iss = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]) if issuer else name
+        b = (x509.CertificateBuilder().subject_name(name).issuer_name(iss).public_key(key.public_key())
+             .serial_number(1).not_valid_before(datetime(2026, 1, 1)).not_valid_after(datetime(2027, 1, 1))
+             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True))
+        if key_usage is not None:
+            flags = dict(digital_signature=False, content_commitment=False, key_encipherment=False,
+                         data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+                         encipher_only=False, decipher_only=False)
+            b = b.add_extension(x509.KeyUsage(**{**flags, **dict.fromkeys(key_usage, True)}), critical=True)
+        return b.sign(signer or key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+    def test_each_case(self):
+        other = ec.generate_private_key(ec.SECP256R1())
+        self.assertIsNone(RU.self_signed_problem(self.cert()))
+        self.assertIsNone(RU.self_signed_problem(self.cert(key_usage=["key_cert_sign", "crl_sign"])))
+        self.assertEqual(RU.self_signed_problem(self.cert(key_usage=["digital_signature"])),
+                         "its Key Usage does not allow keyCertSign")
+        self.assertEqual(RU.self_signed_problem(self.cert(issuer="Other")), "its issuer and subject differ")
+        self.assertEqual(RU.self_signed_problem(self.cert(signer=other)),
+                         "its signature does not verify with its own key")
+        self.assertEqual(RU.self_signed_problem(b"not a certificate"), "it can't be parsed")
+
+
 if __name__ == "__main__":
     unittest.main()

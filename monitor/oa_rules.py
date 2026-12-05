@@ -123,6 +123,30 @@ def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_af
     return True, ""
 
 
+def self_signed_problem(der: bytes) -> Optional[str]:
+    """Why a CA certificate is not a root that signed itself, or None (as assertSelfSignedRoot in
+    src/certificate.ts): issuer and subject are the same name, the signature verifies with the
+    certificate's own key, and a Key Usage extension, if present, allows keyCertSign. The signature
+    proves that whoever submitted the certificate holds the key it carries."""
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+    try:
+        cert = x509.load_der_x509_certificate(der)
+    except (ValueError, x509.InvalidVersion):
+        return "it can't be parsed"
+    if cert.issuer.public_bytes() != cert.subject.public_bytes():
+        return "its issuer and subject differ"
+    try:
+        cert.verify_directly_issued_by(cert)
+    except (InvalidSignature, UnsupportedAlgorithm, ValueError, TypeError):
+        return "its signature does not verify with its own key"
+    try:
+        ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+    except x509.ExtensionNotFound:
+        return None
+    return None if ku.key_cert_sign else "its Key Usage does not allow keyCertSign"
+
+
 def certificate_scope_and_purposes(der: bytes) -> tuple[str, list[str]]:
     """Release format 4, from the certificate itself (as src/certificate.ts and src/trust/release.ts):
     ip_scope "permitted" (permitted IP ranges), "excluded" (none permitted, 0.0.0.0/0 and ::/0

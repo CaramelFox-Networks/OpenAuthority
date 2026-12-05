@@ -85,6 +85,61 @@ function parseBasicConstraints(cert: x509.X509Certificate): BasicConstraints {
   }
 }
 
+/** Byte-for-byte equality of two DER encodings. */
+function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
+/**
+ * A CA in the trust store must be a self-signed root that signed itself:
+ * issuer and subject are the same name, the signature verifies with the
+ * certificate's own public key, and, if Key Usage is present, it allows
+ * keyCertSign.
+ *
+ * The signature is the proof that whoever submitted the certificate holds its
+ * private key. Without it, anyone could take a CA's public key (it is in every
+ * chain the CA serves), wrap it in a certificate of their own, and pass it off
+ * as that CA: re-enrollment, which identifies a CA by its key, would then let
+ * them replace or pre-empt it.
+ *
+ * Fails closed: a signature algorithm the runtime can't verify is refused.
+ */
+export async function assertSelfSignedRoot(cert: x509.X509Certificate): Promise<void> {
+  if (!sameBytes(cert.subjectName.toArrayBuffer(), cert.issuerName.toArrayBuffer())) {
+    throw new Error(
+      "Certificate is not self-signed: its issuer and subject differ. Upload the root certificate itself."
+    );
+  }
+
+  let valid: boolean;
+  try {
+    valid = await cert.verify({ publicKey: cert.publicKey, signatureOnly: true });
+  } catch (e: unknown) {
+    throw new Error(
+      `Certificate's self-signature could not be verified (${e instanceof Error ? e.message : String(e)}). ` +
+      "Use RSA (PKCS#1 v1.5 or PSS) or ECDSA P-256/P-384 with SHA-256 or stronger.",
+      { cause: e }
+    );
+  }
+  if (!valid) {
+    throw new Error(
+      "Certificate's self-signature does not verify with its own public key, so it was not signed by the " +
+      "holder of that key."
+    );
+  }
+
+  const keyUsage = cert.getExtension(x509.KeyUsagesExtension);
+  if (keyUsage && (keyUsage.usages & x509.KeyUsageFlags.keyCertSign) === 0) {
+    throw new Error(
+      "Certificate's Key Usage extension does not allow keyCertSign, so it cannot sign certificates " +
+      "(RFC 5280 Section 4.2.1.3)."
+    );
+  }
+}
+
 /**
  * GeneralName CHOICE tags (RFC 5280 §4.2.1.6)
  */
@@ -379,6 +434,8 @@ export async function parseCertificate(certData: string | Uint8Array<ArrayBuffer
       "See RFC 5280 Section 4.2.1.9."
     );
   }
+
+  await assertSelfSignedRoot(cert);
 
   // Use properly parsed Name Constraints
   const nameConstraints = parseNameConstraints(cert);

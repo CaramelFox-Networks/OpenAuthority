@@ -94,3 +94,39 @@ export async function makeCA(
   });
   return cert.toString("pem");
 }
+
+/**
+ * A CA certificate carrying `victimPem`'s public key but signed by a different
+ * key: what someone without the victim's private key could build. With
+ * `issuer`, the issuer name differs from the subject; with `keyUsage`, a Key
+ * Usage extension with those flags is added.
+ */
+export async function makeCertWithForeignSignature(
+  victimPem: string,
+  permitted: Name[],
+  excluded: Name[],
+  opts: { subject?: string; issuer?: string; ownKey?: boolean; keyUsage?: number } = {}
+): Promise<string> {
+  x509.cryptoProvider.set(globalThis.crypto as Crypto);
+  const own = await getKeys();
+  const publicKey = await new x509.X509Certificate(victimPem).publicKey.export(alg, ["verify"]);
+  const signer = opts.ownKey ? own : await crypto.subtle.generateKey(alg, true, ["sign", "verify"]) as CryptoKeyPair;
+  const subject = opts.subject ?? "CN=Test Constrained CA";
+  const extensions: x509.Extension[] = [
+    new x509.BasicConstraintsExtension(true, undefined, true),
+    new x509.Extension("2.5.29.30", true, nameConstraintsDER(permitted, excluded))
+  ];
+  if (opts.keyUsage !== undefined) extensions.push(new x509.KeyUsagesExtension(opts.keyUsage, true));
+  const cert = await x509.X509CertificateGenerator.create({
+    serialNumber: "7f",
+    subject,
+    issuer: opts.issuer ?? subject,
+    notBefore: new Date(Date.now() - 60_000),
+    notAfter: new Date(Date.now() + 365 * 24 * 3600 * 1000),
+    signingAlgorithm: alg,
+    publicKey,
+    signingKey: signer.privateKey,
+    extensions
+  });
+  return cert.toString("pem");
+}

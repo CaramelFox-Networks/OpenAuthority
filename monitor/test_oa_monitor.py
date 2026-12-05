@@ -207,8 +207,9 @@ class Deployment:
                                                    "previousSTH": c["previous_checkpoint_hash"]}).encode())
 
     # ---- CAs and releases ----
-    def make_ca(self, now, ca_id, key=None, permitted=None, excluded=None):
-        """A self-signed CA; permitted/excluded: strings like "a.test", "10.0.0.0/8", "email:a.test"."""
+    def make_ca(self, now, ca_id, key=None, permitted=None, excluded=None, signer=None):
+        """A self-signed CA; permitted/excluded: strings like "a.test", "10.0.0.0/8", "email:a.test".
+        With `signer`, signed by that key instead of its own (a forgery)."""
         import ipaddress
         from cryptography import x509
         from cryptography.x509.oid import NameOID
@@ -223,7 +224,7 @@ class Deployment:
                                x509.RFC822Name(x[6:]) if x.startswith("email:") else x509.DNSName(x) for x in xs]
             b = b.add_extension(x509.NameConstraints(conv(permitted or []) or None, conv(excluded or []) or None),
                                 critical=True)
-        cert = b.sign(key, hashes.SHA256())
+        cert = b.sign(signer or key, hashes.SHA256())
         der = cert.public_bytes(serialization.Encoding.DER)
         pem = cert.public_bytes(serialization.Encoding.PEM).decode()
         ca = {"id": ca_id, "pem": pem, "subject": f"CN=Test CA {ca_id}", "key": key,
@@ -233,10 +234,10 @@ class Deployment:
         self.cas.append(ca)
         return ca
 
-    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None, uploaded_at=None):
+    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None, uploaded_at=None, signer=None):
         """Re-enroll `old` as `ca_id` (the same key unless given), as src/routes/reenroll.ts logs it.
         With `uploaded_at`, the new certificate was first uploaded as a CA of its own, then adopted."""
-        new = self.make_ca(now, ca_id, key or old["key"], permitted, excluded)
+        new = self.make_ca(now, ca_id, key or old["key"], permitted, excluded, signer)
         pending = self.__dict__.setdefault("pending", [])
         if uploaded_at is not None:
             pending.append((uploaded_at, ca_id, "certificate_added", "Certificate added to trust store. "
@@ -250,8 +251,8 @@ class Deployment:
                         f"Verified [evidence sha256:{self.make_dns_evidence(new, 'ca.test')}]", True))
         return new
 
-    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None):
-        ca = self.make_ca(now, ca_id, None, permitted, excluded)
+    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None, signer=None):
+        ca = self.make_ca(now, ca_id, None, permitted, excluded, signer)
         pending = self.__dict__.setdefault("pending", [])
         def add(check_type, at, details, success=True):
             if check_type == "dns":
@@ -590,6 +591,11 @@ class EndToEnd(unittest.TestCase):
         dep = self.release_deployment(promote=False)   # CA 11 never promoted
         dep.release_ca_ids = {10, 11}
         self.assertDetects(dep, "Every CA in the release is eligible according to the log")
+
+    def test_release_with_a_ca_not_signed_by_its_own_key_fails(self):
+        dep = self.release_deployment(signer=ec.generate_private_key(ec.SECP256R1()))   # CA 11 is a forgery
+        dep.release_ca_ids = {10, 11}
+        self.assertDetects(dep, "No certificate whose certificate is not a root that signed itself")
 
     def test_release_omitting_an_eligible_ca_only_warns(self):
         dep = self.release_deployment()

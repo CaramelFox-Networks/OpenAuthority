@@ -84,7 +84,7 @@ from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_c
 from oa_tiles import DEFAULT_ORIGIN, MirrorError, http_getter, read_mirror
 from oa_rules import (
     REENROLLED_FROM, certificate_scope_and_purposes, pem_bundle, constraint_broadenings, evaluate_eligibility, history,
-    history_ca_ids, name_constraints, parse_iso,
+    history_ca_ids, name_constraints, parse_iso, self_signed_problem,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -930,6 +930,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
         der = _pem_der(doc["pem"])
         if hashlib.sha256(der).hexdigest() != fp or hashlib.sha512(der).hexdigest() != c["fingerprint_sha512"]:
             fail("PEM does not match its fingerprints")
+        if self_signed_problem(der):
+            fail("certificate is not a root that signed itself")
         if m.get("release_format", 0) >= 4:
             scope, purposes = certificate_scope_and_purposes(der)
             if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
@@ -950,7 +952,7 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
                                          [bytes.fromhex(h) for h in p["path"]], root):
                 fail("evidence entry is not proven in the checkpoint")
     for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
-                  "IP scope or trust purposes are not what its certificate says",
+                  "certificate is not a root that signed itself", "IP scope or trust purposes are not what its certificate says",
                   "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
                   "evidence entry is not proven in the checkpoint"]:
         ids = bad.get(label, [])
@@ -1072,10 +1074,13 @@ def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
             problems.append(f"{label}: a certificate can't be parsed"); continue
         if not same_key:
             problems.append(f"{label}: a different key than CA {old_id}")
+        unsigned = self_signed_problem(new_der)
+        if unsigned:
+            problems.append(f"{label}: the new certificate is not signed by that key ({unsigned})")
         wider = constraint_broadenings(name_constraints(old_der), name_constraints(new_der))
         if wider:
             problems.append(f"{label}: grants more than CA {old_id}: {'; '.join(wider)}")
-    R.add(S, "Every re-enrollment keeps the key and only narrows the constraints", not problems,
+    R.add(S, "Every re-enrollment keeps the key, proves it holds it, and only narrows the constraints", not problems,
           f"{len(entries)} re-enrollment(s)" if not problems else "; ".join(problems[:5]))
 
 
