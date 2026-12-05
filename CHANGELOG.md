@@ -30,6 +30,9 @@
   `oa_monitor.py --mirror URL` also compares it with the API. A new conformance vector, `tlog-tiles.json`, holds the
   Worker and the monitor to the same bytes.
 
+### Changed
+- The scheduled monitor workflow also checks the static tlog mirror (`--mirror https://tlog.openauthority.dev`).
+
 ### Upgrading
 - `wrangler.toml` binds a public R2 bucket for the tlog mirror, served at `tlog.openauthority.dev`: create it and
   connect the domain before deploying (see `docs/TLOG_MIRROR.md`), or remove the binding. `TLOG_ORIGIN` must match the
