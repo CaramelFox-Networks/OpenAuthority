@@ -218,7 +218,7 @@ All under `https://openauthority.dev/api`. Only upload and re-enrollment change 
 | `GET /transparency/checkpoints`, `GET /transparency/checkpoint/<id>` | Signed checkpoints and their Rekor and RFC 3161 anchors |
 | `GET /transparency/proof/<entry id>` | An inclusion proof for one log entry |
 | `GET /transparency/consistency?oldSize=&newSize=` | A consistency proof between two tree sizes |
-| `GET /transparency/public-key` | The log's signing key |
+| `GET /transparency/public-key` | The log's signing key, and its verifier key for the checkpoints' signed notes |
 | `GET /audit-log` | The log entries, paginated (`page`, `limit`, `ca_id`) |
 | `GET /certificates`, `GET /certificate/<id>`, `GET /certificate/<id>/audit` | CAs (with their DNS, IP and email constraints), one CA, one CA's log entries |
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
@@ -286,6 +286,10 @@ The transparency log can be checked by anyone. [`monitor/`](monitor/README.md) c
 re-derives every leaf, root, checkpoint and proof from the public API, verifies every Rekor and RFC 3161 anchor, and
 detects rewritten history between runs. It runs on a schedule in this repository, but its value comes from people
 other than the operator running it.
+The log is also published as static [C2SP tlog-tiles](https://c2sp.org/tlog-tiles) at `https://tlog.openauthority.dev/`,
+so monitors and other tlog clients can follow it without the API
+([`docs/TLOG_MIRROR.md`](docs/TLOG_MIRROR.md)); `monitor/oa_tiles.py` verifies it, and `oa_monitor.py --mirror`
+compares it with the API.
 [`openauthority-log-archive`](https://github.com/CaramelFox-Networks/openauthority-log-archive) keeps an independently
 verified copy of the full log, every checkpoint and all evidence, and can be forked to keep your own.
 
@@ -326,6 +330,14 @@ inline per cron run.
 
 ```bash
 wrangler queues create openauthority-verify
+```
+
+Create the public bucket for the static tlog mirror, served at a custom domain that matches `TLOG_ORIGIN` (or remove
+`TLOG_BUCKET` from `wrangler.toml`); see [docs/TLOG_MIRROR.md](docs/TLOG_MIRROR.md):
+
+```bash
+wrangler r2 bucket create openauthority-tlog
+wrangler r2 bucket domain add openauthority-tlog --domain tlog.openauthority.dev --zone-id <zone id> --min-tls 1.2
 ```
 
 Create the private bucket for the daily database export (or remove `BACKUP_BUCKET` from `wrangler.toml`). Restores,

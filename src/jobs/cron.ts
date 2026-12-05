@@ -15,6 +15,7 @@ import { publishLatestRelease } from "../trust/release";
 import { pruneRateLimits } from "../utils/rate-limit";
 import { ensureSchema } from "../db/schema";
 import { runBackup } from "./backup";
+import { runTlogMirror } from "./tlog-mirror";
 import { recordStep, checkCheckpointFreshness } from "./cron-status";
 
 export async function runCron(env: Env): Promise<void> {
@@ -60,6 +61,9 @@ export async function runCron(env: Env): Promise<void> {
 
   // 5. Publish the trust store release for the latest checkpoint.
   await step("publish release", () => publishLatestRelease(env));
+
+  // 5b. Publish the log to the static tlog mirror, up to the latest checkpoint (if TLOG_BUCKET is bound).
+  await step("tlog mirror", () => runTlogMirror(env));
 
   // 6. Fill in / regenerate consistency proofs between checkpoints.
   await step("backfill consistency proofs", () => backfillConsistencyProofs(env));

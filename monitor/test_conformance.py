@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_dns as D
 import oa_merkle as ML
 import oa_rules as RU
+import oa_tiles as TL
 
 def _vectors_dir() -> str:
     # ../conformance from monitor/; mutation testing runs a copy of the tests one directory deeper
@@ -107,6 +108,16 @@ class Conformance(unittest.TestCase):
                     with self.assertRaises(D.DnssecError) as e:
                         validator.validate(v["qname"], D.T_TXT)
                     self.assertEqual(str(e.exception), detail)
+
+    def test_tlog_tiles(self):
+        v = load("tlog-tiles.json")
+        spki = base64.b64decode(v["public_key"])
+        files = {k: base64.b64decode(b) for k, b in v["files"].items()}
+        view = TL.read_mirror(files.__getitem__, v["origin"], spki)
+        self.assertEqual(view.size, v["checkpoints"][-1]["tree_size"])
+        self.assertEqual(view.entries, [ML.canonical_entry(e).encode() for e in v["entries"]])
+        for cp in v["checkpoints"]:
+            self.assertEqual(TL.verify_note(cp["note"], v["origin"], spki), (cp["tree_size"], bytes.fromhex(cp["root_hash"])))
 
 
 if __name__ == "__main__":

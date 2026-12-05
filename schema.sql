@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS transparency_checkpoints (
   consistency_proof TEXT,
   rekor_entry_uuid TEXT,
   rekor_log_index INTEGER,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  note TEXT
 );
 CREATE TABLE IF NOT EXISTS merkle_nodes (
   level INTEGER NOT NULL,

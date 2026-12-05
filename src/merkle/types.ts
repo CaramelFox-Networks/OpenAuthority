@@ -63,6 +63,8 @@ export interface TransparencyCheckpoint {
   rekor_entry_uuid?: string;
   rekor_log_index?: number;
   consistency_proof?: string;
+  /** The checkpoint as a C2SP signed note (src/merkle/note.ts); null for checkpoints from before notes */
+  note?: string | null;
 }
 
 export interface VerifiableLogEntry {

@@ -12,7 +12,19 @@
   of time leaves the rest to the next. `scripts/backup-to-sql.mjs` checks a day's files against the manifest and turns
   them into SQL for `wrangler d1 execute`. `docs/BACKUPS.md` covers restoring with D1 Time Travel and from the export.
 
+- **Static tlog mirror** (roadmap #8): with `TLOG_BUCKET` bound, the log is published after each checkpoint as C2SP
+  tlog-tiles (hash tiles, entry bundles and a signed-note `checkpoint`) to a public R2 bucket at
+  `tlog.openauthority.dev`, so monitors and other tlog clients can follow it without the API. Checkpoints are now also
+  signed as C2SP notes (ECDSA P-256, signed-note type `0x02`, the same key), stored with the checkpoint and returned as
+  `note`; `/api/public-key` gives the verifier key. `docs/TLOG_MIRROR.md` describes it.
+- **Monitor**: `oa_tiles.py` verifies the mirror on its own (signature, every tile and entry bundle, the root);
+  `oa_monitor.py --mirror URL` also compares it with the API. A new conformance vector, `tlog-tiles.json`, holds the
+  Worker and the monitor to the same bytes.
+
 ### Upgrading
+- `wrangler.toml` binds a public R2 bucket for the tlog mirror, served at `tlog.openauthority.dev`: create it and
+  connect the domain before deploying (see `docs/TLOG_MIRROR.md`), or remove the binding. `TLOG_ORIGIN` must match the
+  domain. `transparency_checkpoints.note` is added by the Worker itself (and is in `schema.sql`).
 - `wrangler.toml` binds an R2 bucket for backups: create it before deploying
   (`wrangler r2 bucket create openauthority-backups`), or remove the binding.
 
