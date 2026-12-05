@@ -27,6 +27,15 @@ max_batch_size = 1
 max_retries = 3
 max_concurrency = 4
 
+# Daily export of every table (src/jobs/backup.ts, docs/BACKUPS.md). A
+# PRIVATE bucket: it holds everything, including the evidence. Create it
+# before deploying:
+#   wrangler r2 bucket create openauthority-backups
+# Without this block, no export is made (D1 Time Travel still applies).
+[[r2_buckets]]
+binding = "BACKUP_BUCKET"
+bucket_name = "openauthority-backups"
+
 # Cron trigger for periodic verification (runs every half hour)
 [triggers]
 crons = ["*/30 * * * *"]

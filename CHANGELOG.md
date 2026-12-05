@@ -7,6 +7,14 @@
   the trust store's view of the certificate including re-enrollment and narrowing, each domain's TXT record and
   DNSSEC status, each IP range's RDAP registration) and reports all of them, each with a fix, plus the TXT records to
   publish. Nothing is stored or logged. It has its own rate limit (30 an hour per address).
+- **Daily backups** (roadmap #27): with `BACKUP_BUCKET` bound, the first cron run each UTC day exports every table to
+  a private R2 bucket as gzipped NDJSON, with a manifest of row counts and SHA-256s written last. A run that runs out
+  of time leaves the rest to the next. `scripts/backup-to-sql.mjs` checks a day's files against the manifest and turns
+  them into SQL for `wrangler d1 execute`. `docs/BACKUPS.md` covers restoring with D1 Time Travel and from the export.
+
+### Upgrading
+- `wrangler.toml` binds an R2 bucket for backups: create it before deploying
+  (`wrangler r2 bucket create openauthority-backups`), or remove the binding.
 
 ## 2.1.0 — 2026-12-04
 

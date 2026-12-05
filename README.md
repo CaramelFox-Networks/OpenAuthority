@@ -328,6 +328,14 @@ inline per cron run.
 wrangler queues create openauthority-verify
 ```
 
+Create the private bucket for the daily database export (or remove `BACKUP_BUCKET` from `wrangler.toml`). Restores,
+from D1 Time Travel or from the export, are in [docs/BACKUPS.md](docs/BACKUPS.md).
+
+```bash
+wrangler r2 bucket create openauthority-backups
+wrangler r2 bucket lifecycle add openauthority-backups expire-backups backups/ --expire-days 90
+```
+
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
 `DISCORD_NOTIFY = "changes"` posts only failed checks and status changes (the default, `"all"`, also posts each

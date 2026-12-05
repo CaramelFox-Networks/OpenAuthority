@@ -14,6 +14,7 @@ import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
 import { pruneRateLimits } from "../utils/rate-limit";
 import { ensureSchema } from "../db/schema";
+import { runBackup } from "./backup";
 import { recordStep, checkCheckpointFreshness } from "./cron-status";
 
 export async function runCron(env: Env): Promise<void> {
@@ -68,6 +69,9 @@ export async function runCron(env: Env): Promise<void> {
 
   // 8. Alert if log entries have waited too long for a checkpoint.
   await step("checkpoint freshness", () => checkCheckpointFreshness(env));
+
+  // 9. Export every table to the private backup bucket, once a day (if BACKUP_BUCKET is bound).
+  await step("backup", () => runBackup(env));
 
   console.log("Cron tasks finished...");
 }
