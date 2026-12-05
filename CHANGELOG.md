@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+- **Upload pre-check** (roadmap #17): `POST /api/precheck` runs every check an upload would run (parsing, validity,
+  the trust store's view of the certificate including re-enrollment and narrowing, each domain's TXT record and
+  DNSSEC status, each IP range's RDAP registration) and reports all of them, each with a fix, plus the TXT records to
+  publish. Nothing is stored or logged. It has its own rate limit (30 an hour per address).
+
 ## 2.1.0 — 2026-12-04
 
 DNSSEC validation in the Worker, CA re-enrollment, exports that enforce trust purposes, queue-based verification, and

@@ -152,14 +152,24 @@ To verify a release before using it:
 
 3. For each permitted domain, publish a TXT record `openauthority-ca-sha512=<fingerprint>` at
    `_openauthority.<domain>`. For each IP range, put the same text in the remarks of the range's RDAP registration.
-4. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
+4. Optionally, check it first. The pre-check runs every check an upload would, reports each one (with what to fix),
+   lists the TXT records to publish, and stores nothing:
+
+   ```bash
+   curl -F certificate=@ca.pem https://openauthority.dev/api/precheck
+   ```
+
+   It answers `ok`, `outcome` (`new`, `reenrollment` or `rejected`), `dnsRecords`, and `checks`: one per check, each
+   `pass`, `fail` or `warn` (e.g. a zone without DNSSEC), with a `message` and, unless it passed, a `fix`. It allows
+   30 requests an hour per address, separately from uploads.
+5. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
    check fails:
 
    ```bash
    curl -F certificate=@ca.pem https://openauthority.dev/api/upload
    ```
 
-5. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
+6. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
    checks. Keep the records in place. A CA whose records disappear drops out of releases, and is revoked after 3
    failed checks in a row.
 
@@ -198,7 +208,7 @@ duplicate is still probationary with nothing in the log but its enrollment, the 
 
 ## Public API
 
-All under `https://openauthority.dev/api`. Only upload changes anything.
+All under `https://openauthority.dev/api`. Only upload and re-enrollment change anything.
 
 | Endpoint | Returns |
 |---|---|
@@ -214,6 +224,7 @@ All under `https://openauthority.dev/api`. Only upload changes anything.
 | `GET /evidence/<sha256>` | The raw DNS or RDAP evidence behind a check |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
+| `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
 | `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
 

@@ -14,66 +14,55 @@
 // reading an uploaded certificate, and verifying its permitted names and
 // IP ranges.
 
-import { Env, ParsedCertificate, VerificationResult } from "../types";
+import { CertificateAuthority, Env, ParsedCertificate, VerificationResult } from "../types";
 import { MAX_CERT_SIZE } from "../config";
 import { safeDNSLookup, validateDomainStrict, errorMessage } from "../utils";
-import { parseCertificate } from "../certificate";
+import { parseCertificate, publicKeyHex } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS } from "../verification";
 import { dnsEvidence, rdapEvidence } from "../services";
 
-/**
- * Read and check the uploaded certificate (form field "certificate", PEM or
- * DER): size, parse, CA and name constraint rules, validity period.
- */
-export async function readCertificate(
-  formData: FormData, responseHeaders: Record<string, string>
-): Promise<ParsedCertificate | Response> {
+/** Why an uploaded certificate couldn't be read: which check failed, and the message for the client. */
+export interface CertificateReadFailure { check: "file" | "parse" | "validity"; error: string }
+
+/** Read and parse the "certificate" form field (PEM or DER) and check it is currently valid. */
+export async function loadCertificate(formData: FormData, now = new Date()): Promise<ParsedCertificate | CertificateReadFailure> {
   const certFile = formData.get("certificate");
-
   if (!certFile || !(certFile instanceof File)) {
-    return new Response(
-      JSON.stringify({ error: "No certificate file provided" }),
-      { status: 400, headers: responseHeaders }
-    );
+    return { check: "file", error: "No certificate file provided" };
   }
-
   if (certFile.size > MAX_CERT_SIZE) {
-    return new Response(
-      JSON.stringify({ error: `Certificate file too large. Maximum size is ${MAX_CERT_SIZE / 1024}KB.` }),
-      { status: 400, headers: responseHeaders }
-    );
+    return { check: "file", error: `Certificate file too large. Maximum size is ${MAX_CERT_SIZE / 1024}KB.` };
   }
 
-  const arrayBuffer = await certFile.arrayBuffer();
-  const uint8Array = new Uint8Array(arrayBuffer);
+  const uint8Array = new Uint8Array(await certFile.arrayBuffer());
   const isPEM = uint8Array[0] === 45 && uint8Array[1] === 45 && uint8Array[2] === 45;
-
-  let certData: string | Uint8Array<ArrayBuffer>;
-  if (isPEM) {
-    certData = new TextDecoder().decode(uint8Array);
-  } else {
-    certData = uint8Array;
-  }
+  const certData: string | Uint8Array<ArrayBuffer> = isPEM ? new TextDecoder().decode(uint8Array) : uint8Array;
 
   let parsed: ParsedCertificate;
   try {
     parsed = await parseCertificate(certData);
   } catch (e: unknown) {
-    return new Response(
-      JSON.stringify({ error: `Certificate parsing failed: ${errorMessage(e)}` }),
-      { status: 400, headers: responseHeaders }
-    );
+    return { check: "parse", error: `Certificate parsing failed: ${errorMessage(e)}` };
   }
 
-  const nowDate = new Date();
-  if (parsed.notAfter <= nowDate || parsed.notBefore > nowDate) {
-    return new Response(
-      JSON.stringify({ error: `Certificate is not currently valid (valid ${parsed.notBefore.toISOString()} to ${parsed.notAfter.toISOString()})` }),
-      { status: 400, headers: responseHeaders }
-    );
+  if (parsed.notAfter <= now || parsed.notBefore > now) {
+    return {
+      check: "validity",
+      error: `Certificate is not currently valid (valid ${parsed.notBefore.toISOString()} to ${parsed.notAfter.toISOString()})`
+    };
   }
-
   return parsed;
+}
+
+/** loadCertificate, with a failure as a 400 response. */
+export async function readCertificate(
+  formData: FormData, responseHeaders: Record<string, string>
+): Promise<ParsedCertificate | Response> {
+  const loaded = await loadCertificate(formData);
+  if ("check" in loaded) {
+    return new Response(JSON.stringify({ error: loaded.error }), { status: 400, headers: responseHeaders });
+  }
+  return loaded;
 }
 
 export interface ConstraintVerifications {
@@ -171,4 +160,12 @@ export async function verifyCertificateConstraints(
   }
 
   return { dnsVerifications, dnsResults, ipVerifications, ipResults };
+}
+
+/** The active or probationary CAs, not yet re-enrolled, whose certificates have this certificate's key. */
+export async function sameKeyCAs(env: Env, pem: string): Promise<CertificateAuthority[]> {
+  const key = publicKeyHex(pem);
+  const rows = await env.DB.prepare(`SELECT * FROM certificate_authorities
+    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL ORDER BY id`).all<CertificateAuthority>();
+  return rows.results.filter(r => publicKeyHex(r.pem_data) === key);
 }

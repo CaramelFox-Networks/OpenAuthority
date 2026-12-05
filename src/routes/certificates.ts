@@ -13,7 +13,7 @@
 import { Env, CertificateAuthority, CertificateDetails } from "../types";
 import { RATE_LIMIT_WINDOW_SECONDS, PROBATIONARY_PERIOD_DAYS, PROBATIONARY_CHECK_HOURS, ACTIVE_CHECK_HOURS } from "../config";
 import { checkRateLimit, normalizeHeaders, pagination, paginationFromURL } from "../utils";
-import { certificateProfile, publicKeyHex } from "../certificate";
+import { certificateProfile } from "../certificate";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { ensureSchema } from "../db/schema";
 
@@ -21,15 +21,8 @@ class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility, REENROLLED_FROM, lineage } from '../trust';
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
-import { readCertificate, verifyCertificateConstraints } from './certificate-intake';
-
-/** The active or probationary CAs, not yet re-enrolled, whose certificates have this certificate's key. */
-async function sameKeyCAs(env: Env, pem: string): Promise<CertificateAuthority[]> {
-  const key = publicKeyHex(pem);
-  const rows = await env.DB.prepare(`SELECT * FROM certificate_authorities
-    WHERE status IN ('active', 'probationary') AND superseded_by IS NULL ORDER BY id`).all<CertificateAuthority>();
-  return rows.results.filter(r => publicKeyHex(r.pem_data) === key);
-}
+import { readCertificate, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
+import { handlePrecheck } from './precheck';
 
 export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
   const responseHeaders = { ...corsHeaders, "Content-Type": "application/json" };
@@ -406,6 +399,10 @@ export async function handleCertificateRoutes(
       env,
       headers
     );
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/precheck') {
+    return handlePrecheck(request, env, headers);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/reenroll') {

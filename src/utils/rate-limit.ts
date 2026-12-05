@@ -20,15 +20,18 @@ import { ensureSchema } from "../db/schema";
 // could with the earlier KV get-then-put). Client addresses are stored only
 // as SHA-256 hashes.
 
-async function clientKey(ip: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`upload:${ip}`));
-  return "upload:" + [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function clientKey(bucket: string, ip: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${bucket}:${ip}`));
+  return `${bucket}:` + [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Count a request from `ip` in `bucket` ("upload" by default), allowing `max` per window. */
 export async function checkRateLimit(
   env: Env,
   ip: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  bucket = "upload",
+  max = RATE_LIMIT_MAX_REQUESTS
 ): Promise<{ allowed: boolean; remaining: number }> {
   await ensureSchema(env);
   const now = Math.floor(nowMs / 1000);
@@ -38,12 +41,12 @@ export async function checkRateLimit(
       count = CASE WHEN window_start <= ?3 THEN 1 ELSE count + 1 END,
       window_start = CASE WHEN window_start <= ?3 THEN ?2 ELSE window_start END
     RETURNING count
-  `).bind(await clientKey(ip), now, now - RATE_LIMIT_WINDOW_SECONDS).first<{ count: number }>();
+  `).bind(await clientKey(bucket, ip), now, now - RATE_LIMIT_WINDOW_SECONDS).first<{ count: number }>();
 
   const count = row?.count ?? Number.MAX_SAFE_INTEGER;
   return {
-    allowed: count <= RATE_LIMIT_MAX_REQUESTS,
-    remaining: Math.max(RATE_LIMIT_MAX_REQUESTS - count, 0)
+    allowed: count <= max,
+    remaining: Math.max(max - count, 0)
   };
 }
 
