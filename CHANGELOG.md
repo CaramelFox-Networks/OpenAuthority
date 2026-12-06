@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+- **Release summary**: `GET /api/v2/release/summary` (also `/api/release/summary`) is a lightweight view of the
+  current release for the website: its id, format, time, contentHash and checkpoint; each CA's id, SHA-256
+  fingerprint, subject, IP scope, trust purposes and DNSSEC status; and every active CA the release left out, with the
+  reason. It reads the same stored release as `/api/export?format=json`, so the two always agree, but carries no PEMs,
+  evidence or signature: the signed release stays the authoritative document. It ignores export filters. Responses
+  carry `Cache-Control: public, max-age=60` and an `ETag` of the release id and contentHash, and `If-None-Match` is
+  answered with 304. Its JSON Schema is `/api/v2/schemas/release-summary.schema.json`; every schema is now also
+  served without `.schema` in its name (`/api/v2/schemas/release-summary.json`).
+
 ## 2.2.0 — 2026-12-05
 
 A security fix, so upgrading is recommended: every CA must now prove it holds its key. Also an upload pre-check,

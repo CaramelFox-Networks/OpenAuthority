@@ -124,6 +124,96 @@ function selected(c: ReturnType<typeof describe>, f: ExportFilter): boolean {
   return true;
 }
 
+// ============================================
+// RELEASE SUMMARY
+// ============================================
+//
+// GET /api/v2/release/summary: the current release without PEMs, evidence or
+// signature, for pages that only show what is in the trust store. It reads the
+// same stored release as /api/export?format=json (getOrPublishLatestRelease),
+// so the two always name the same release id and contentHash. It is a
+// convenience view: the signed release stays the authoritative document. It
+// takes no filter: it lists every CA in the release, and every active CA the
+// release left out, with the reason.
+
+export interface ReleaseSummary {
+  release: {
+    id: number;
+    release_format: number;
+    generatedAt: string;
+    contentHash: string;
+    checkpoint: { id: number; treeSize: number };
+  };
+  certificates: Array<{
+    ca_id: number;
+    fingerprint_sha256: string;
+    subject: string;
+    ip_scope: string;
+    trust_purposes: string[];
+    dnssec: { status: string };
+  }>;
+  excluded: Array<{ ca_id: number; reason: string }>;
+}
+
+export function releaseSummary(release: Release): ReleaseSummary {
+  const m = release.manifest;
+  const docs = new Map(release.evidence.map(d => [d.fingerprint_sha256, d]));
+  return {
+    release: {
+      id: release.id!,
+      release_format: m.release_format,
+      generatedAt: m.generatedAt,
+      contentHash: m.contentHash,
+      checkpoint: { id: m.checkpoint.id, treeSize: m.checkpoint.tree_size }
+    },
+    certificates: m.certificates.map(c => {
+      const d = describe(c, docs.get(c.fingerprint_sha256)!.pem);
+      return {
+        ca_id: d.ca_id,
+        fingerprint_sha256: d.fingerprint_sha256,
+        subject: d.subject,
+        ip_scope: d.ip_scope,
+        trust_purposes: d.trust_purposes,
+        dnssec: { status: d.dnssec?.status ?? "none" }
+      };
+    }),
+    excluded: release.excluded.map(e => ({ ca_id: e.ca_id, reason: e.reason }))
+  };
+}
+
+/** Whether an If-None-Match header names this entity tag (or is "*"). Weak comparison, as RFC 9110 §13.1.2. */
+export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const strip = (t: string) => t.trim().replace(/^W\//, "");
+  return ifNoneMatch.split(",").some(t => t.trim() === "*" || strip(t) === strip(etag));
+}
+
+export async function handleReleaseSummary(
+  env: Env, request: Request, corsHeaders: Record<string, string>
+): Promise<Response> {
+  let release: Release | null;
+  try {
+    release = await getOrPublishLatestRelease(env);
+  } catch (e) {
+    if (e instanceof ReleaseUnavailableError) return releaseUnavailable(corsHeaders);
+    throw e;
+  }
+  if (!release) return noRelease(corsHeaders);
+
+  const etag = `"release-${release.id}-${release.manifest.contentHash}"`;
+  const headers = {
+    ...corsHeaders,
+    "ETag": etag,
+    "Cache-Control": "public, max-age=60",
+    "X-Release-Id": String(release.id),
+    "X-Content-Hash": release.manifest.contentHash
+  };
+  if (etagMatches(request.headers.get("If-None-Match"), etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(JSON.stringify(releaseSummary(release), null, 2), { headers: { ...headers, ...JSON_HEADERS } });
+}
+
 export async function handleExport(
   env: Env, format: string, corsHeaders: Record<string, string>, filter: ExportFilter = DEFAULT_EXPORT_FILTER
 ): Promise<Response> {
@@ -399,6 +489,10 @@ export async function handleExportRoutes(
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const headers = normalizeHeaders(corsHeaders);
+
+  if (request.method === 'GET' && url.pathname === '/api/release/summary') {
+    return handleReleaseSummary(env, request, headers);
+  }
 
   if (
     request.method === 'GET' &&

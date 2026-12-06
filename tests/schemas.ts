@@ -155,6 +155,9 @@ describe("responses match their schemas", () => {
     const exp = await get("/export?format=json");
     expect(exp.release.manifest.certificateCount).toBe(2);
     check("release", exp.release);
+    const summary = await get("/release/summary");
+    check("release-summary", summary);
+    expect(summary.release).toMatchObject({ id: exp.release.id, contentHash: exp.release.manifest.contentHash });
     const snap = await get("/transparency/snapshot");
     check("release", { manifest: snap.manifest, signature: snap.signature, signatureAlgorithm: snap.signatureAlgorithm,
                        manifestSha256: snap.manifestSha256, evidence: snap.evidence });
