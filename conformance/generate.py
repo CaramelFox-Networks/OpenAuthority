@@ -209,6 +209,19 @@ def eligibility_cases():
     case("adopted: a separately enrolled certificate takes over the history", h, fp=FP_C)
     revoked = copy.deepcopy(h).add(3, "certificate_revoked", AS_OF - dt.timedelta(minutes=30), "Revoked")
     case("adopted, then revoked", revoked, fp=FP_C)
+
+    # Freshness is per target: every domain or IP range that passed since the identity entry
+    h = eligible_history().add(1, "dns", day(4), "Verified", True, "second.example")
+    case("one of two domains has not passed recently", copy.deepcopy(h))
+    h.add(1, "dns", AS_OF - dt.timedelta(hours=3), "TXT record missing", False, "second.example")
+    case("a failed check doesn't refresh a domain", copy.deepcopy(h))
+    case("both domains passed recently", copy.deepcopy(h).add(1, "dns", AS_OF - dt.timedelta(hours=1), "Verified", True,
+                                                              "second.example"))
+    h = eligible_history(start=40).add(1, "dns", day(5), "Verified", True, "dropped.example")
+    reenroll(h, 1, FP_A, 2, FP_B, day(2))
+    case("re-enrolled: nothing has passed since", copy.deepcopy(h), fp=FP_B)
+    h.checks(2, 1, AS_OF - dt.timedelta(hours=1))
+    case("re-enrolled: a domain only the old certificate had no longer counts", h, fp=FP_B)
     return {"as_of": iso(AS_OF), "rules": RULES, "cases": cases}
 
 

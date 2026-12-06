@@ -87,8 +87,9 @@ To be accepted, a CA must:
 - keep any rfc822Name (email) constraints within its permitted DNS names.
 
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
-active CAs are checked every 24 hours. A CA drops out of exports if its last successful check is more than 48 hours
-old, and is revoked after 3 consecutive failed checks.
+active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
+more than 48 hours ago, and is revoked after 3 consecutive failed checks. (The 28 checks are counted over the CA's
+whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record.)
 
 ---
 
@@ -264,7 +265,7 @@ Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject,
 | `name_constraints_dns`, `name_constraints_ip`, `name_constraints_email` | Permitted DNS names, IP ranges and email (rfc822Name) constraints |
 | `ip_scope` | `permitted`: IP ranges are permitted, each RDAP-verified. `excluded`: no permitted ranges, and all of IPv4 and IPv6 (`0.0.0.0/0`, `::/0`) excluded, so the CA can't issue for any IP address. `unconstrained`: anything else, including partial exclusions; the CA can sign for IP addresses nothing verifies. |
 | `key` | `{ type, bits?, curve?, signature_algorithm }`, e.g. `{ "type": "RSA", "bits": 4096, "signature_algorithm": "sha512WithRSAEncryption" }` or `{ "type": "EC", "curve": "P-256", "signature_algorithm": "ecdsa-with-SHA256" }`. `null` if the stored certificate doesn't parse. |
-| `last_success_at` | The latest successful DNS or RDAP check, or `null` if there has been none. A CA drops out of releases 48 hours after it. (`verified_at` is set only at enrollment; `last_check_at` includes failed checks.) |
+| `last_success_at` | The latest successful DNS or RDAP check, or `null` if there has been none. A CA drops out of releases 48 hours after it, or sooner if one of its other domains or IP ranges stopped passing. (`verified_at` is set only at enrollment; `last_check_at` includes failed checks.) |
 | `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
 | `superseded_by`, `reenrolled_from` | (details only) the re-enrollment that replaced this CA, or that it replaced; a replaced CA's `status` is `superseded` |
 | `history_ca_ids` | (details only) this CA and those it was re-enrolled from, whose entries make up `audit_log` and the totals |

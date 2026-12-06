@@ -126,7 +126,7 @@ describe("conformance: tlog-tiles mirror", () => {
         ...await appendLeavesStatements(env, size, hashes, "2026-12-01T00:00:00.000Z") as any[]
       ]);
       db.raw.prepare(`INSERT INTO transparency_checkpoints (tree_size, root_hash, timestamp, previous_checkpoint_hash, checkpoint_hash, note)
-                      VALUES (?, ?, '2026-12-01T00:00:00.000Z', 'GENESIS', ?, ?)`).run(cp.tree_size, cp.root_hash, cp.root_hash, cp.note);
+                      VALUES (?, ?, '2026-12-01T00:00:00.000Z', ?, ?, ?)`).run(cp.tree_size, cp.root_hash, `prev-${cp.root_hash}`, cp.root_hash, cp.note);
       expect(await runTlogMirror(env)).toMatchObject({ size: cp.tree_size, complete: true });
       size = cp.tree_size;
     }

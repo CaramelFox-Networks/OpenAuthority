@@ -110,7 +110,7 @@ describe("domain feeds", () => {
 describe("trust store feed", () => {
   function release(checkpointId: number, fps: string[], createdAt: string) {
     db.raw.prepare(`INSERT INTO transparency_checkpoints (id, tree_size, root_hash, timestamp, previous_checkpoint_hash, checkpoint_hash)
-                    VALUES (?, ?, 'r', ?, 'GENESIS', ?)`).run(checkpointId, checkpointId, createdAt, `h${checkpointId}`);
+                    VALUES (?, ?, 'r', ?, ?, ?)`).run(checkpointId, checkpointId, createdAt, `prev-of-h${checkpointId}`, `h${checkpointId}`);
     const r = db.raw.prepare(`INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, certificate_count, created_at)
                               VALUES (?, '{}', 'x', ?, ?)`).run(checkpointId, fps.length, createdAt);
     for (const fp of fps) {

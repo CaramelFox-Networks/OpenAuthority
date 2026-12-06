@@ -3,7 +3,7 @@ import { createTestD1 } from "../helpers/d1";
 import { computeLeafHash } from "../../src/merkle/tree";
 import { generateConsistencyProof } from "../../src/merkle/consistency";
 import { createIncrementalMerkleTree } from "../../src/merkle/incremental";
-import { createCheckpoint } from "../../src/merkle/checkpoints";
+import { createCheckpoint, CheckpointConsistencyError } from "../../src/merkle/checkpoints";
 import { CONSISTENCY_PROOF_VERSION } from "../../src/config";
 
 let db: ReturnType<typeof createTestD1>;
@@ -60,7 +60,7 @@ describe("createCheckpoint consistency proofs", () => {
     expect(stored.proof.proof).toHaveLength(1);
   });
 
-  it("stores no proof if the log no longer reproduces the previous root", async () => {
+  it("refuses to sign, store or anchor a checkpoint the log no longer reproduces", async () => {
     await append(5);
     await createCheckpoint(env);
     // Rewrite history in the tree itself (the source checkpoints are built from)
@@ -68,8 +68,19 @@ describe("createCheckpoint consistency proofs", () => {
     db.raw.prepare("UPDATE merkle_nodes SET hash = ? WHERE level = 2 AND idx = 0")
       .run(await computeLeafHash("rewritten"));
     await append(3);
+    vi.mocked(fetch).mockClear();
 
-    const cp = await createCheckpoint(env);
-    expect(cp!.consistency_proof).toBeNull();
+    await expect(createCheckpoint(env)).rejects.toThrow(CheckpointConsistencyError);
+    await expect(createCheckpoint(env)).rejects.toThrow(/does not reproduce the previous checkpoint's root at size 5/);
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM transparency_checkpoints").get()).toEqual({ n: 1 });
+    expect(fetch).not.toHaveBeenCalled();   // nothing anchored
+  });
+
+  it("refuses a checkpoint whose tree shrank", async () => {
+    await append(5);
+    await createCheckpoint(env);
+    db.raw.prepare("DELETE FROM merkle_nodes WHERE level = 0 AND idx >= 3").run();
+    await expect(createCheckpoint(env)).rejects.toThrow(/log has 3 entries, fewer than the 5 of the previous checkpoint/);
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM transparency_checkpoints").get()).toEqual({ n: 1 });
   });
 });

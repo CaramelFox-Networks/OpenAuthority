@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_previous_unique ON transparency_checkpoints(previous_checkpoint_hash);

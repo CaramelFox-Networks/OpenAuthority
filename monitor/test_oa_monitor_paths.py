@@ -106,7 +106,7 @@ class Eligibility(unittest.TestCase):
         out = []
         for i, (t, days, extra) in enumerate(events):
             out.append({"tree_position": i, "check_type": t, "leaf_hash": "x", "nonce": "n", "success": True,
-                        "checked_at": iso(T0 + timedelta(days=days)), "details": extra})
+                        "target": "example.com", "checked_at": iso(T0 + timedelta(days=days)), "details": extra})
         return out
 
     def evaluate(self, entries, as_of_days=20, not_after=None, fp=FP):
@@ -128,8 +128,18 @@ class Eligibility(unittest.TestCase):
                          "certificate_added names another certificate")
         self.assertEqual(self.evaluate(self.entries(*self.good()), as_of_days=5)[1], "in probation")
         self.assertEqual(self.evaluate(self.entries(*self.good()[:3]))[1], "1 successful checks")
-        self.assertEqual(self.evaluate(self.entries(*self.good()), as_of_days=30)[1], "last check too old")
+        self.assertEqual(self.evaluate(self.entries(*self.good()), as_of_days=30)[1], "last check of dns example.com too old")
         self.assertEqual(self.evaluate(self.entries(*self.good()), not_after=iso(T0))[1], "expired")
+
+    def test_freshness_per_target(self):
+        e = self.entries(*self.good(), ("dns", 19, "ok"))
+        e[-1]["target"] = "second.example"
+        self.assertEqual(self.evaluate(e), (True, ""))
+        e[-1]["checked_at"] = iso(T0 + timedelta(days=17))
+        self.assertEqual(self.evaluate(e)[1], "last check of dns second.example too old")
+        # only targets checked after the identity entry count
+        e = self.entries(*self.good(), ("certificate_reenrolled", 19, f"Fingerprint: {self.FP}"))
+        self.assertEqual(self.evaluate(e)[1], "no successful check since certificate_reenrolled")
 
     def test_status_replay(self):
         g = self.good()

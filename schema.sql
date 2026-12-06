@@ -67,6 +67,7 @@ CREATE INDEX IF NOT EXISTS idx_log_ca_success ON verification_log(ca_id, success
 CREATE INDEX IF NOT EXISTS idx_merkle_level ON merkle_nodes(level);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_log_tree_position_unique ON verification_log(tree_position);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkpoints_previous_unique ON transparency_checkpoints(previous_checkpoint_hash);
 
 CREATE TABLE IF NOT EXISTS trust_store_releases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

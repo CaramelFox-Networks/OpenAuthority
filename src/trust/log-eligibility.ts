@@ -29,8 +29,13 @@ import { canonicalizeJSON } from "../utils/json";
 //      recomputes from the entry
 //   2. a certificate_added entry names this certificate's SHA-256 fingerprint
 //   3. replaying status events gives "active"
-//   4. at least MIN_SUCCESSFUL_VERIFICATIONS successful dns/whois checks
-//   5. the most recent successful check is within VERIFICATION_STALENESS_HOURS
+//   4. at least MIN_SUCCESSFUL_VERIFICATIONS successful dns/whois checks over
+//      the CA's whole history (re-enrollment carries them on; the probation
+//      period, rule 6, is what actually requires a sustained record)
+//   5. every target (domain or IP range) that has passed a check since the
+//      certificate was added or last re-enrolled has passed one within
+//      VERIFICATION_STALENESS_HOURS: one domain that stopped verifying makes
+//      the CA stale, however recently its other domains passed
 //   6. PROBATIONARY_PERIOD_DAYS have passed since certificate_added
 //   7. the certificate has not expired
 
@@ -160,7 +165,6 @@ export async function evaluateEligibility(
   const statusEvents = sorted.filter(e => (STATUS_EVENTS as readonly string[]).includes(e.check_type));
   const checks = sorted.filter(e => e.check_type === 'dns' || e.check_type === 'whois');
   const successes = checks.filter(isSuccess);
-  const latestSuccess = successes[successes.length - 1];
   const latestPerTarget = new Map<string, LogEntryRow>();
   for (const e of successes) latestPerTarget.set(`${e.check_type} ${e.target}`, e);
   const evidence = [...statusEvents, ...latestPerTarget.values()].sort((a, b) => a.tree_position - b.tree_position);
@@ -201,11 +205,21 @@ export async function evaluateEligibility(
       `Insufficient verifications: ${successes.length}/${rules.minSuccessfulVerifications}`);
   }
 
-  // 5. Recently verified
-  if (!latestSuccess) return result(false, status, 'No successful verification in the log');
-  const age = asOf.getTime() - new Date(latestSuccess.checked_at).getTime();
+  // 5. Every current target recently verified: the latest success of each
+  //    target checked since this certificate's identity entry
+  const current = new Map<string, LogEntryRow>();
+  for (const e of successes) {
+    if (e.tree_position > identity.tree_position) current.set(`${e.check_type} ${e.target}`, e);
+  }
+  if (current.size === 0) {
+    return result(false, status, `No successful verification since the ${identity.check_type} entry`);
+  }
+  const stalest = [...current.values()].reduce((a, b) =>
+    new Date(b.checked_at).getTime() < new Date(a.checked_at).getTime() ? b : a);
+  const age = asOf.getTime() - new Date(stalest.checked_at).getTime();
   if (age > rules.verificationStalenessHours * 3600_000) {
-    return result(false, status, `Last successful verification too old: ${latestSuccess.checked_at}`);
+    return result(false, status,
+      `Last successful verification too old: ${stalest.checked_at} (${stalest.check_type} ${stalest.target})`);
   }
 
   // 7. Not expired

@@ -74,7 +74,7 @@ describe("log eligibility edge cases", () => {
     ];
     const r = await evaluateEligibility(entries, { fingerprint_sha256: fp, not_after: "2030-01-01T00:00:00Z" },
       new Date("2026-01-10T01:00:00Z"), { minSuccessfulVerifications: 0, probationaryPeriodDays: 7, verificationStalenessHours: 48 });
-    expect(r).toMatchObject({ eligible: false, reason: "No successful verification in the log" });
+    expect(r).toMatchObject({ eligible: false, reason: "No successful verification since the certificate_added entry" });
   });
 });
 

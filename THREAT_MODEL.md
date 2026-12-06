@@ -164,7 +164,12 @@ Mitigations:
   there are no unpublished signed views;
 - the monitor checks that every Rekor entry under the log key is a published checkpoint or a declared retired epoch
   (`docs/LOG_EPOCHS.md`);
-- trust store releases are bound to a checkpoint and can be recomputed from the log (`docs/TRUST_STORE_RELEASES.md`).
+- trust store releases are bound to a checkpoint and can be recomputed from the log (`docs/TRUST_STORE_RELEASES.md`);
+- a checkpoint is signed only after the stored tree is shown to extend the previous checkpoint (a consistency proof
+  that checks out); if it doesn't, nothing is signed, anchored or released and the cron step fails loudly;
+- at most one checkpoint can chain from each previous one (an atomic insert and a unique index), and a checkpoint is
+  anchored only after it is stored, so overlapping cron runs can't fork the chain or anchor a checkpoint that was
+  never published.
 
 Not yet mitigated: two monitors are only protected against being shown different views if they compare what they
 see. Publishing checkpoints to an independent witness network is future work.
