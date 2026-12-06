@@ -5,7 +5,7 @@ import { appendAt, insertCA, eligibleHistory, signingKeys, DAY, HOUR, TestCA } f
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { computeLeafHash } from "../../src/merkle/tree";
 import { verifyCertificateEligibility } from "../../src/trust/eligibility";
-import { replayStatus, canonicalEntry, LogEntryRow } from "../../src/trust/log-eligibility";
+import { replayStatus, canonicalEntry, evaluateEligibility, LogEntryRow } from "../../src/trust/log-eligibility";
 
 let db: ReturnType<typeof createTestD1>;
 let env: any;
@@ -133,6 +133,42 @@ describe("log-derived eligibility (fail closed)", () => {
     await eligibleHistory(env, ca);
     await createCheckpoint(env);
     expect((await eligibility()).reason).toMatch(/expired/);
+  });
+
+  it("requires every domain to be fresh, not just the most recently checked one", async () => {
+    await eligibleHistory(env, ca);                                   // example.com, 2 hours ago
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: "second.example", checkedAt: new Date(Date.now() - 60 * HOUR), details: "Verified" });
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: "second.example", checkedAt: new Date(Date.now() - HOUR), success: false, details: "TXT record missing" });
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: "example.com", checkedAt: new Date(Date.now() - HOUR), details: "Verified" });
+    await createCheckpoint(env);
+    expect((await eligibility()).reason).toMatch(/too old: .* \(dns second\.example\)$/);
+
+    // second.example passes again: eligible
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: "second.example", checkedAt: new Date(Date.now() - HOUR / 2), details: "Verified" });
+    await createCheckpoint(env);
+    expect(await eligibility()).toEqual({ eligible: true });
+  });
+
+  it("counts only targets checked since the certificate was re-enrolled", async () => {
+    const next = await insertCA(db, { dns: "next.example", serial: "02" });
+    await eligibleHistory(env, ca);
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: "dropped.example", checkedAt: new Date(Date.now() - 5 * DAY), details: "Verified" });
+    await appendAt(env, { caId: ca.id, checkType: "certificate_superseded", target: ca.subject, checkedAt: new Date(Date.now() - DAY),
+      details: `Superseded by CA ${next.id}` });
+    const reenrolled = { caId: next.id, checkType: "certificate_reenrolled", target: next.subject, checkedAt: new Date(Date.now() - DAY),
+      details: `Re-enrolled from CA ${ca.id} (fingerprint sha256 ${ca.fingerprint_sha256}). Subject: ${next.subject}, Fingerprint: ${next.fingerprint_sha256}` };
+    await appendAt(env, reenrolled);
+    const rows = () => db.raw.prepare("SELECT * FROM verification_log ORDER BY tree_position").all() as unknown as LogEntryRow[];
+    const cert = { fingerprint_sha256: next.fingerprint_sha256, not_after: new Date(Date.now() + 365 * DAY).toISOString() };
+
+    // Nothing has passed since the re-enrollment
+    expect((await evaluateEligibility(rows(), cert, new Date())).reason)
+      .toBe("No successful verification since the certificate_reenrolled entry");
+
+    // The domain the new certificate dropped no longer counts; the history's verifications still do
+    await appendAt(env, { caId: next.id, checkType: "dns", target: "example.com", checkedAt: new Date(Date.now() - HOUR), details: "Verified" });
+    const decision = await evaluateEligibility(rows(), cert, new Date());
+    expect(decision).toMatchObject({ eligible: true, status: "active", successfulVerifications: 30 });
   });
 
   it("is not eligible before any checkpoint exists", async () => {

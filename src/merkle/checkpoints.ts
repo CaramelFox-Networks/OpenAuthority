@@ -108,6 +108,28 @@ export function checkpointAsTreeHead(cp: TransparencyCheckpoint): PublishedTreeH
 // CHECKPOINT MANAGEMENT
 // ============================================================
 
+/**
+ * A checkpoint the log can't reconcile with the previous one: the tree shrank,
+ * or the log no longer reproduces the previous root. Nothing is signed,
+ * anchored or released; the cron step fails (alert, /health) until a human
+ * has looked.
+ */
+export class CheckpointConsistencyError extends Error {}
+
+/**
+ * Sign, store and anchor a checkpoint of the current tree, chained to the
+ * previous one. In this order, so nothing inconsistent or duplicated is ever
+ * signed or anchored:
+ *
+ *  1. The log must still reproduce the previous checkpoint's root and extend
+ *     it (a consistency proof that checks out), or this throws before anything
+ *     is signed.
+ *  2. The row is inserted only if no checkpoint chains from the same previous
+ *     one yet (one atomic statement; the unique index from migration 0007
+ *     enforces it as well). A concurrent run that lost the race returns null,
+ *     having anchored nothing, so the chain can't fork.
+ *  3. Only then is it anchored in Rekor and timestamped, and the anchors added.
+ */
 export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint | null> {
   const store = createMerkleStore(env);
   const treeSize = await store.size();
@@ -126,6 +148,35 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
     return null; // nothing new to checkpoint
   }
 
+  let consistencyProof: string | null = null;
+  if (prevCheckpoint) {
+    if (treeSize < prevCheckpoint.tree_size) {
+      throw new CheckpointConsistencyError(
+        `Refusing to checkpoint: the log has ${treeSize} entries, fewer than the ` +
+        `${prevCheckpoint.tree_size} of the previous checkpoint`
+      );
+    }
+    const proof = await store.consistencyProof(prevCheckpoint.tree_size, treeSize);
+    if (proof.oldRoot !== prevCheckpoint.root_hash || proof.newRoot !== root) {
+      throw new CheckpointConsistencyError(
+        `Refusing to checkpoint at size ${treeSize}: the log does not reproduce the ` +
+        `previous checkpoint's root at size ${prevCheckpoint.tree_size}`
+      );
+    }
+    consistencyProof = JSON.stringify({
+      proof_version: CONSISTENCY_PROOF_VERSION,
+      from_tree_size: prevCheckpoint.tree_size,
+      to_tree_size: treeSize,
+      proof: {
+        oldSize: prevCheckpoint.tree_size,
+        newSize: treeSize,
+        oldRoot: proof.oldRoot,
+        newRoot: proof.newRoot,
+        proof: proof.proof
+      }
+    });
+  }
+
   const previousCheckpointHash = prevCheckpoint?.checkpoint_hash || 'GENESIS';
 
   const sth = await createSignedTreeHead(env, treeSize, root, previousCheckpointHash);
@@ -138,50 +189,40 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   };
   const checkpointData = canonicalizeJSON(checkpointDataObj);
   const checkpointHash = await sha256(checkpointData);
-
-  let consistencyProof: string | null = null;
-
-  if (prevCheckpoint) {
-    const proof = await store.consistencyProof(prevCheckpoint.tree_size, treeSize);
-
-    // Only publish a proof if the log still reproduces the previous tree head.
-    // Otherwise leave it null: backfillConsistencyProofs will report the
-    // mismatch on every run rather than us storing a misleading proof.
-    if (proof.oldRoot === prevCheckpoint.root_hash && proof.newRoot === root) {
-      consistencyProof = JSON.stringify({
-        proof_version: CONSISTENCY_PROOF_VERSION,
-        from_tree_size: prevCheckpoint.tree_size,
-        to_tree_size: treeSize,
-        proof: {
-          oldSize: prevCheckpoint.tree_size,
-          newSize: treeSize,
-          oldRoot: proof.oldRoot,
-          newRoot: proof.newRoot,
-          proof: proof.proof
-        }
-      });
-    } else {
-      console.error(
-        `Consistency check failed creating checkpoint at size ${treeSize}: ` +
-        `log does not reproduce previous root at size ${prevCheckpoint.tree_size}`
-      );
-    }
-  }
-
-  const { anchors: externalAnchors, rekorEntry } = await anchor(env, checkpointHash, checkpointData, true, true);
   const note = await signCheckpointNote(env, treeSize, root);
 
   await ensureSchema(env);   // note
+  let inserted: number;
+  try {
+    const result = await env.DB.prepare(`
+      INSERT INTO transparency_checkpoints (
+        tree_size, root_hash, timestamp, signature,
+        previous_checkpoint_hash, checkpoint_hash, external_anchors,
+        consistency_proof, rekor_entry_uuid, rekor_log_index, note
+      )
+      SELECT ?, ?, ?, ?, ?, ?, '[]', ?, NULL, NULL, ?
+      WHERE NOT EXISTS (SELECT 1 FROM transparency_checkpoints WHERE previous_checkpoint_hash = ?)
+    `).bind(
+      treeSize, root, sth.timestamp, sth.signature ?? null,
+      previousCheckpointHash, checkpointHash, consistencyProof, note, previousCheckpointHash
+    ).run();
+    inserted = result.meta?.changes ?? 1;
+  } catch (e) {
+    if (!/UNIQUE constraint/i.test(String(e))) throw e;
+    inserted = 0;
+  }
+  if (inserted === 0) {
+    console.warn(`Checkpoint at size ${treeSize} not created: another run already extended checkpoint ${previousCheckpointHash.substring(0, 16)}...`);
+    return null;
+  }
+
+  const { anchors: externalAnchors, rekorEntry } = await anchor(env, checkpointHash, checkpointData, true, true);
   await env.DB.prepare(`
-    INSERT INTO transparency_checkpoints (
-      tree_size, root_hash, timestamp, signature,
-      previous_checkpoint_hash, checkpoint_hash, external_anchors,
-      consistency_proof, rekor_entry_uuid, rekor_log_index, note
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    UPDATE transparency_checkpoints
+    SET external_anchors = ?, rekor_entry_uuid = ?, rekor_log_index = ?
+    WHERE checkpoint_hash = ?
   `).bind(
-    treeSize, root, sth.timestamp, sth.signature ?? null,
-    previousCheckpointHash, checkpointHash, JSON.stringify(externalAnchors),
-    consistencyProof, rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null, note
+    JSON.stringify(externalAnchors), rekorEntry?.uuid ?? null, rekorEntry?.logIndex ?? null, checkpointHash
   ).run();
 
   console.log(`Checkpoint created: tree_size=${treeSize}, root=${root.substring(0, 16)}...`);

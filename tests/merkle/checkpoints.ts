@@ -98,6 +98,67 @@ describe("createCheckpoint", () => {
   });
 });
 
+describe("createCheckpoint under concurrency", () => {
+  it("lets only one of two overlapping runs extend a checkpoint, and anchors only that one", async () => {
+    await entries(2);
+    const first = (await createCheckpoint(env))!;
+    await entries(2);
+    vi.mocked(submitToRekor).mockClear();
+    const results = await Promise.all([createCheckpoint(env), createCheckpoint(env), createCheckpoint(env)]);
+    const created = results.filter(r => r !== null);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.previous_checkpoint_hash).toBe(first.checkpoint_hash);
+    expect(checkpoints()).toHaveLength(2);
+    expect(submitToRekor).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(submitToRekor).mock.calls[0][1]).toBe(created[0]!.checkpoint_hash);
+  });
+
+  it("returns null without anchoring when the unique index rejects the insert", async () => {
+    await entries(1);
+    const prepare = db.prepare;
+    env.DB = { ...db, prepare: (sql: string) => {
+      if (/INSERT INTO transparency_checkpoints/.test(sql)) {
+        return { bind: () => ({ run: async () => { throw new Error("D1_ERROR: UNIQUE constraint failed: transparency_checkpoints.previous_checkpoint_hash"); } }) };
+      }
+      return prepare(sql);
+    } };
+    expect(await createCheckpoint(env)).toBeNull();
+    expect(submitToRekor).not.toHaveBeenCalled();
+    expect(checkpoints()).toHaveLength(0);
+  });
+
+  it("does not swallow other insert errors", async () => {
+    await entries(1);
+    const prepare = db.prepare;
+    env.DB = { ...db, prepare: (sql: string) => /INSERT INTO transparency_checkpoints/.test(sql)
+      ? { bind: () => ({ run: async () => { throw new Error("D1_ERROR: database is locked"); } }) }
+      : prepare(sql) };
+    await expect(createCheckpoint(env)).rejects.toThrow(/database is locked/);
+    expect(submitToRekor).not.toHaveBeenCalled();
+  });
+
+  it("migration 0007 rejects a second checkpoint chained from the same one", async () => {
+    await entries(1);
+    const cp = (await createCheckpoint(env))!;
+    expect(() => db.raw.prepare(`
+      INSERT INTO transparency_checkpoints (tree_size, root_hash, timestamp, previous_checkpoint_hash, checkpoint_hash)
+      VALUES (1, ?, ?, 'GENESIS', 'other')
+    `).run(cp.root_hash, cp.timestamp)).toThrow(/UNIQUE constraint/);
+  });
+
+  it("keeps the checkpoint, unanchored, if anchoring throws, for the retry to pick up", async () => {
+    vi.mocked(submitToRekor).mockRejectedValue(new Error("rekor exploded"));
+    await entries(1);
+    await expect(createCheckpoint(env)).rejects.toThrow(/rekor exploded/);
+    const [row] = checkpoints();
+    expect(row.external_anchors).toBe("[]");
+    expect(row.rekor_entry_uuid).toBeNull();
+    vi.mocked(submitToRekor).mockResolvedValue(null);
+    vi.mocked(createRFC3161Timestamp).mockResolvedValue({ type: "rfc3161", timestamp: "t", proof: "p" } as any);
+    expect(await retryMissingAnchors(env)).toBe(1);
+  });
+});
+
 describe("retrying missing anchors", () => {
   const rekor = { uuid: "late", logIndex: 7, integratedTime: 1_800_000_000, inclusionProof: { hashes: [] }, submittedBody: "b" } as any;
   const token = { type: "rfc3161", timestamp: "t", proof: "p" } as any;

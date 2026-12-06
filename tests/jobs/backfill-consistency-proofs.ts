@@ -18,8 +18,8 @@ function insertCheckpoint(id: number, treeSize: number, root: string, proof: str
   db.raw.prepare(`
     INSERT INTO transparency_checkpoints
       (id, tree_size, root_hash, timestamp, previous_checkpoint_hash, checkpoint_hash, consistency_proof)
-    VALUES (?, ?, ?, '2026-01-01T00:00:00.000Z', 'prev', ?, ?)
-  `).run(id, treeSize, root, `cp-${id}`, proof);
+    VALUES (?, ?, ?, '2026-01-01T00:00:00.000Z', ?, ?, ?)
+  `).run(id, treeSize, root, id === 1 ? "GENESIS" : `cp-${id - 1}`, `cp-${id}`, proof);
 }
 
 function storedProof(id: number) {

@@ -116,8 +116,13 @@ def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_af
     ok = [e for e in entries if e["check_type"] in ("dns", "whois") and bool(e["success"])]
     if len(ok) < rules["minSuccessfulVerifications"]:
         return False, f"{len(ok)} successful checks"
-    if not ok or as_of - parse_iso(ok[-1]["checked_at"]) > timedelta(hours=rules["verificationStalenessHours"]):
-        return False, "last check too old"
+    # Every target that has passed since the identity entry has passed recently, not just one of them
+    current = {(e["check_type"], e["target"]): e for e in ok if e["tree_position"] > identity["tree_position"]}
+    if not current:
+        return False, f"no successful check since {identity['check_type']}"
+    stalest = min(current.values(), key=lambda e: parse_iso(e["checked_at"]))
+    if as_of - parse_iso(stalest["checked_at"]) > timedelta(hours=rules["verificationStalenessHours"]):
+        return False, f"last check of {stalest['check_type']} {stalest['target']} too old"
     if not_after is not None and not parse_iso(not_after) > as_of:
         return False, "expired"
     return True, ""

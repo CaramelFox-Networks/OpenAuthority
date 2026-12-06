@@ -492,7 +492,7 @@
    "expected": {
     "eligible": false,
     "status": "active",
-    "monitor_reason": "last check too old"
+    "monitor_reason": "last check of dns example.com too old"
    }
   },
   {
@@ -2112,6 +2112,649 @@
     "eligible": false,
     "status": "revoked",
     "monitor_reason": "log status is revoked"
+   }
+  },
+  {
+   "name": "one of two domains has not passed recently",
+   "entries": [
+    {
+     "ca_id": 1,
+     "check_type": "certificate_added",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "checked_at": "2026-11-21T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000000",
+     "tree_position": 0,
+     "leaf_hash": "697e680305d1b3488999f5d54de8c11858bca2b0587f5a3bf6b2360ecd2f0699"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000001",
+     "tree_position": 1,
+     "leaf_hash": "9dd9290b78e91c251df30fb34b158cf3c3e6d2effe20f33f5daa43d98f7f8315"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T18:00:00.000Z",
+     "nonce": "00000000000000000000000000000002",
+     "tree_position": 2,
+     "leaf_hash": "bcb5ec0144cc685a0a5d1ccf899024f5fe2430f8b6921036733302297cf1f828"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-25T00:00:00.000Z",
+     "nonce": "00000000000000000000000000000003",
+     "tree_position": 3,
+     "leaf_hash": "0c351b81eeb4524f2a9d859b9bf5198856a3089a139d216564f0bda4584d147c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_promoted",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Promoted to active",
+     "checked_at": "2026-11-28T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000004",
+     "tree_position": 4,
+     "leaf_hash": "853d3592f0c8df5569fdf05dfa65f56d39e7f8e796fdfb6eb25d75c3935797b5"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-30T22:00:00.000Z",
+     "nonce": "00000000000000000000000000000005",
+     "tree_position": 5,
+     "leaf_hash": "3b69452f204230f0f0a585cad7773908e1a0babc593ec24d82b7a2ae79e0a83c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T04:00:00.000Z",
+     "nonce": "00000000000000000000000000000006",
+     "tree_position": 6,
+     "leaf_hash": "0b6c233cea1aa50de612547f3f56d099374bca7a6b8b9245c31e938f21ce764c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T10:00:00.000Z",
+     "nonce": "00000000000000000000000000000007",
+     "tree_position": 7,
+     "leaf_hash": "7046993c4f7dc82d1d063964e19f31b7f07a0b069331358ac9762dd9dbfabc7c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-27T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000008",
+     "tree_position": 8,
+     "leaf_hash": "b341c190c7b48e83f8a0664bc13c4623d1a624367f90b088dd9f612bf33d1d65"
+    }
+   ],
+   "fingerprint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "not_after": "2036-01-01T00:00:00.000Z",
+   "expected": {
+    "eligible": false,
+    "status": "active",
+    "monitor_reason": "last check of dns second.example too old"
+   }
+  },
+  {
+   "name": "a failed check doesn't refresh a domain",
+   "entries": [
+    {
+     "ca_id": 1,
+     "check_type": "certificate_added",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "checked_at": "2026-11-21T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000000",
+     "tree_position": 0,
+     "leaf_hash": "697e680305d1b3488999f5d54de8c11858bca2b0587f5a3bf6b2360ecd2f0699"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000001",
+     "tree_position": 1,
+     "leaf_hash": "9dd9290b78e91c251df30fb34b158cf3c3e6d2effe20f33f5daa43d98f7f8315"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T18:00:00.000Z",
+     "nonce": "00000000000000000000000000000002",
+     "tree_position": 2,
+     "leaf_hash": "bcb5ec0144cc685a0a5d1ccf899024f5fe2430f8b6921036733302297cf1f828"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-25T00:00:00.000Z",
+     "nonce": "00000000000000000000000000000003",
+     "tree_position": 3,
+     "leaf_hash": "0c351b81eeb4524f2a9d859b9bf5198856a3089a139d216564f0bda4584d147c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_promoted",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Promoted to active",
+     "checked_at": "2026-11-28T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000004",
+     "tree_position": 4,
+     "leaf_hash": "853d3592f0c8df5569fdf05dfa65f56d39e7f8e796fdfb6eb25d75c3935797b5"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-30T22:00:00.000Z",
+     "nonce": "00000000000000000000000000000005",
+     "tree_position": 5,
+     "leaf_hash": "3b69452f204230f0f0a585cad7773908e1a0babc593ec24d82b7a2ae79e0a83c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T04:00:00.000Z",
+     "nonce": "00000000000000000000000000000006",
+     "tree_position": 6,
+     "leaf_hash": "0b6c233cea1aa50de612547f3f56d099374bca7a6b8b9245c31e938f21ce764c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T10:00:00.000Z",
+     "nonce": "00000000000000000000000000000007",
+     "tree_position": 7,
+     "leaf_hash": "7046993c4f7dc82d1d063964e19f31b7f07a0b069331358ac9762dd9dbfabc7c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-27T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000008",
+     "tree_position": 8,
+     "leaf_hash": "b341c190c7b48e83f8a0664bc13c4623d1a624367f90b088dd9f612bf33d1d65"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": false,
+     "details": "TXT record missing",
+     "checked_at": "2026-12-01T09:00:00.000Z",
+     "nonce": "00000000000000000000000000000009",
+     "tree_position": 9,
+     "leaf_hash": "c560b6731e7481684757ddec94153e93fa475cbec768092802ad7fdf0ed333ee"
+    }
+   ],
+   "fingerprint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "not_after": "2036-01-01T00:00:00.000Z",
+   "expected": {
+    "eligible": false,
+    "status": "active",
+    "monitor_reason": "last check of dns second.example too old"
+   }
+  },
+  {
+   "name": "both domains passed recently",
+   "entries": [
+    {
+     "ca_id": 1,
+     "check_type": "certificate_added",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "checked_at": "2026-11-21T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000000",
+     "tree_position": 0,
+     "leaf_hash": "697e680305d1b3488999f5d54de8c11858bca2b0587f5a3bf6b2360ecd2f0699"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000001",
+     "tree_position": 1,
+     "leaf_hash": "9dd9290b78e91c251df30fb34b158cf3c3e6d2effe20f33f5daa43d98f7f8315"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-24T18:00:00.000Z",
+     "nonce": "00000000000000000000000000000002",
+     "tree_position": 2,
+     "leaf_hash": "bcb5ec0144cc685a0a5d1ccf899024f5fe2430f8b6921036733302297cf1f828"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-25T00:00:00.000Z",
+     "nonce": "00000000000000000000000000000003",
+     "tree_position": 3,
+     "leaf_hash": "0c351b81eeb4524f2a9d859b9bf5198856a3089a139d216564f0bda4584d147c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_promoted",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Promoted to active",
+     "checked_at": "2026-11-28T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000004",
+     "tree_position": 4,
+     "leaf_hash": "853d3592f0c8df5569fdf05dfa65f56d39e7f8e796fdfb6eb25d75c3935797b5"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-30T22:00:00.000Z",
+     "nonce": "00000000000000000000000000000005",
+     "tree_position": 5,
+     "leaf_hash": "3b69452f204230f0f0a585cad7773908e1a0babc593ec24d82b7a2ae79e0a83c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T04:00:00.000Z",
+     "nonce": "00000000000000000000000000000006",
+     "tree_position": 6,
+     "leaf_hash": "0b6c233cea1aa50de612547f3f56d099374bca7a6b8b9245c31e938f21ce764c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T10:00:00.000Z",
+     "nonce": "00000000000000000000000000000007",
+     "tree_position": 7,
+     "leaf_hash": "7046993c4f7dc82d1d063964e19f31b7f07a0b069331358ac9762dd9dbfabc7c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-27T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000008",
+     "tree_position": 8,
+     "leaf_hash": "b341c190c7b48e83f8a0664bc13c4623d1a624367f90b088dd9f612bf33d1d65"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": false,
+     "details": "TXT record missing",
+     "checked_at": "2026-12-01T09:00:00.000Z",
+     "nonce": "00000000000000000000000000000009",
+     "tree_position": 9,
+     "leaf_hash": "c560b6731e7481684757ddec94153e93fa475cbec768092802ad7fdf0ed333ee"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "second.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T11:00:00.000Z",
+     "nonce": "0000000000000000000000000000000a",
+     "tree_position": 10,
+     "leaf_hash": "b72dacc1419a8543eb56ac03578ef88ffcd5e2a0d2de949f6d6fd5683cd62ffc"
+    }
+   ],
+   "fingerprint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "not_after": "2036-01-01T00:00:00.000Z",
+   "expected": {
+    "eligible": true,
+    "status": "active",
+    "monitor_reason": ""
+   }
+  },
+  {
+   "name": "re-enrolled: nothing has passed since",
+   "entries": [
+    {
+     "ca_id": 1,
+     "check_type": "certificate_added",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "checked_at": "2026-10-22T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000000",
+     "tree_position": 0,
+     "leaf_hash": "81a2ed4c5c32d71f2ae92ad551244139b7fc39ed43262f0bd4c760cdb60f9e01"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-25T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000001",
+     "tree_position": 1,
+     "leaf_hash": "45c5154dafa964eb852fc6701ab629109e30371d770d21901bb7b34b06c083b8"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-25T18:00:00.000Z",
+     "nonce": "00000000000000000000000000000002",
+     "tree_position": 2,
+     "leaf_hash": "100fe4f780cf07ea881d99eaa748de5a30b130ba6c8aff0a3ad7bb83743ce1ea"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-26T00:00:00.000Z",
+     "nonce": "00000000000000000000000000000003",
+     "tree_position": 3,
+     "leaf_hash": "2a63ea1b4a07612496b3107d9984d65645880d9d4fca5f63f796515385c6ef63"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_promoted",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Promoted to active",
+     "checked_at": "2026-11-28T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000004",
+     "tree_position": 4,
+     "leaf_hash": "853d3592f0c8df5569fdf05dfa65f56d39e7f8e796fdfb6eb25d75c3935797b5"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-30T22:00:00.000Z",
+     "nonce": "00000000000000000000000000000005",
+     "tree_position": 5,
+     "leaf_hash": "3b69452f204230f0f0a585cad7773908e1a0babc593ec24d82b7a2ae79e0a83c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T04:00:00.000Z",
+     "nonce": "00000000000000000000000000000006",
+     "tree_position": 6,
+     "leaf_hash": "0b6c233cea1aa50de612547f3f56d099374bca7a6b8b9245c31e938f21ce764c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T10:00:00.000Z",
+     "nonce": "00000000000000000000000000000007",
+     "tree_position": 7,
+     "leaf_hash": "7046993c4f7dc82d1d063964e19f31b7f07a0b069331358ac9762dd9dbfabc7c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "dropped.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-26T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000008",
+     "tree_position": 8,
+     "leaf_hash": "2be2bcbb945851102d87bc2f69e056a60f4cc68229249149a8d758833260affd"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_superseded",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Superseded by CA 2 (Fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)",
+     "checked_at": "2026-11-29T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000009",
+     "tree_position": 9,
+     "leaf_hash": "e6f08bda93be08f25dc351a7484b4957734d8f85c83a13a401647ed167330d02"
+    },
+    {
+     "ca_id": 2,
+     "check_type": "certificate_reenrolled",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Re-enrolled from CA 1 (fingerprint sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa). Subject: CN=Example Root CA, Fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "checked_at": "2026-11-29T12:00:01.000Z",
+     "nonce": "0000000000000000000000000000000a",
+     "tree_position": 10,
+     "leaf_hash": "16918f07003810f3111ec3c913c633b1387a2c1c221e063997674e60eac32685"
+    }
+   ],
+   "fingerprint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "not_after": "2036-01-01T00:00:00.000Z",
+   "expected": {
+    "eligible": false,
+    "status": "active",
+    "monitor_reason": "no successful check since certificate_reenrolled"
+   }
+  },
+  {
+   "name": "re-enrolled: a domain only the old certificate had no longer counts",
+   "entries": [
+    {
+     "ca_id": 1,
+     "check_type": "certificate_added",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Certificate added to trust store. Subject: CN=Example Root CA, Fingerprint: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "checked_at": "2026-10-22T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000000",
+     "tree_position": 0,
+     "leaf_hash": "81a2ed4c5c32d71f2ae92ad551244139b7fc39ed43262f0bd4c760cdb60f9e01"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-25T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000001",
+     "tree_position": 1,
+     "leaf_hash": "45c5154dafa964eb852fc6701ab629109e30371d770d21901bb7b34b06c083b8"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-25T18:00:00.000Z",
+     "nonce": "00000000000000000000000000000002",
+     "tree_position": 2,
+     "leaf_hash": "100fe4f780cf07ea881d99eaa748de5a30b130ba6c8aff0a3ad7bb83743ce1ea"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-10-26T00:00:00.000Z",
+     "nonce": "00000000000000000000000000000003",
+     "tree_position": 3,
+     "leaf_hash": "2a63ea1b4a07612496b3107d9984d65645880d9d4fca5f63f796515385c6ef63"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_promoted",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Promoted to active",
+     "checked_at": "2026-11-28T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000004",
+     "tree_position": 4,
+     "leaf_hash": "853d3592f0c8df5569fdf05dfa65f56d39e7f8e796fdfb6eb25d75c3935797b5"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-30T22:00:00.000Z",
+     "nonce": "00000000000000000000000000000005",
+     "tree_position": 5,
+     "leaf_hash": "3b69452f204230f0f0a585cad7773908e1a0babc593ec24d82b7a2ae79e0a83c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T04:00:00.000Z",
+     "nonce": "00000000000000000000000000000006",
+     "tree_position": 6,
+     "leaf_hash": "0b6c233cea1aa50de612547f3f56d099374bca7a6b8b9245c31e938f21ce764c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T10:00:00.000Z",
+     "nonce": "00000000000000000000000000000007",
+     "tree_position": 7,
+     "leaf_hash": "7046993c4f7dc82d1d063964e19f31b7f07a0b069331358ac9762dd9dbfabc7c"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "dns",
+     "target": "dropped.example",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-11-26T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000008",
+     "tree_position": 8,
+     "leaf_hash": "2be2bcbb945851102d87bc2f69e056a60f4cc68229249149a8d758833260affd"
+    },
+    {
+     "ca_id": 1,
+     "check_type": "certificate_superseded",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Superseded by CA 2 (Fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)",
+     "checked_at": "2026-11-29T12:00:00.000Z",
+     "nonce": "00000000000000000000000000000009",
+     "tree_position": 9,
+     "leaf_hash": "e6f08bda93be08f25dc351a7484b4957734d8f85c83a13a401647ed167330d02"
+    },
+    {
+     "ca_id": 2,
+     "check_type": "certificate_reenrolled",
+     "target": "CN=Example Root CA",
+     "success": true,
+     "details": "Re-enrolled from CA 1 (fingerprint sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa). Subject: CN=Example Root CA, Fingerprint: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "checked_at": "2026-11-29T12:00:01.000Z",
+     "nonce": "0000000000000000000000000000000a",
+     "tree_position": 10,
+     "leaf_hash": "16918f07003810f3111ec3c913c633b1387a2c1c221e063997674e60eac32685"
+    },
+    {
+     "ca_id": 2,
+     "check_type": "dns",
+     "target": "example.com",
+     "success": true,
+     "details": "Verified",
+     "checked_at": "2026-12-01T11:00:00.000Z",
+     "nonce": "0000000000000000000000000000000b",
+     "tree_position": 11,
+     "leaf_hash": "1b2f5c696db9e78787a14ce18fd06ed9b70846e8487068593cb71c91d88b1275"
+    }
+   ],
+   "fingerprint_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "not_after": "2036-01-01T00:00:00.000Z",
+   "expected": {
+    "eligible": true,
+    "status": "active",
+    "monitor_reason": ""
    }
   }
  ]

@@ -12,6 +12,26 @@
   answered with 304. Its JSON Schema is `/api/v2/schemas/release-summary.schema.json`; every schema is now also
   served without `.schema` in its name (`/api/v2/schemas/release-summary.json`).
 
+### Security
+- **A checkpoint the log can't reconcile is refused, not published.** If the stored tree no longer reproduces the
+  previous checkpoint's root, or has shrunk, `createCheckpoint` now throws before signing anything: no signature, no
+  Rekor entry, no new release. Previously it signed, anchored and stored the checkpoint and only left its consistency
+  proof empty, so a corrupted or rewritten tree could still get a signed head on the public record. The checkpoint cron
+  step fails (alert and `/api/health`) until a human has looked.
+- **Overlapping cron runs can't fork the checkpoint chain.** A checkpoint is inserted only if no checkpoint chains from
+  the same previous one yet (one atomic statement, plus a unique index in migration 0007), and is anchored in Rekor
+  and timestamped only after its insert succeeded. A run that loses the race does nothing. Before, two runs could both
+  sign and anchor a checkpoint over the same previous one. If anchoring fails after the insert, the checkpoint stays
+  and the existing anchor retry fills it in.
+- **Freshness is per domain.** A CA is in a release only if *every* domain and IP range that has passed a check since
+  it was added (or last re-enrolled) passed one within 48 hours. Previously one fresh domain kept a CA in releases
+  even while another of its domains had stopped verifying, until the 3-failure revocation. The monitor, the offline
+  release verifier and the conformance vectors apply the same rule. Both CAs on openauthority.dev pass.
+
+### Upgrading
+- Apply migration 0007 (`npm run db:migrate -- --remote`). It fails if the checkpoint chain has already forked; see
+  `migrations/README.md` for the query to check first. Without it the atomic insert still prevents forks.
+
 ## 2.2.0 — 2026-12-05
 
 A security fix, so upgrading is recommended: every CA must now prove it holds its key. Also an upload pre-check,

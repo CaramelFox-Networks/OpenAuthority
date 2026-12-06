@@ -26,6 +26,9 @@ import { Env } from "../types";
 // The UNIQUE(tree_position) index (migration 0001) is not created here: it
 // fails if the log already has duplicate positions, which needs a human.
 // Appends stay safe without it (the merkle_nodes primary key also guards).
+// Nor is the UNIQUE(previous_checkpoint_hash) index (migration 0007), for the
+// same reason; createCheckpoint inserts only if no checkpoint chains from the
+// same previous one, so the chain can't fork without it either.
 
 export const RUNTIME_SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS trust_store_releases (
