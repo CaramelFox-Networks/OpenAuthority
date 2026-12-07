@@ -159,6 +159,10 @@ class Deployment:
         self.evidence_record = None     # override the TXT record the resolvers return
         self.extra_responses = []       # responses added to synthetic evidence: (resolver, url host, witness)
         self.retired = []
+        self.hybrid = None           # (Ed25519, ML-DSA-65) private keys, once the operator configures them
+        self.pin_hybrid = True       # known-epochs.json pins the hybrid keys
+        self.pin_transition = False  # ...and the key transition
+        self.p256_after_transition = False   # misbehaviour: keep signing with P-256 after the transition
         self.add_entries(n_entries, checkpoint_every)
 
     # ---- OpenAuthority side ----
@@ -199,12 +203,31 @@ class Deployment:
         self.anchor(c, int(ts.timestamp()) + 1)
         self.checkpoints.append(c)
 
+    def start_hybrid(self, seed=1):
+        """Configure hybrid Ed25519 + ML-DSA-65 log keys: the next checkpoint is the key transition."""
+        from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
+        self.hybrid = (ed25519.Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32),
+                       mldsa.MLDSA65PrivateKey.from_seed_bytes(bytes([seed + 100]) * 32))
+
+    def hybrid_public(self):
+        ed, pq = self.hybrid
+        return {"ed25519": base64.b64encode(ed.public_key().public_bytes_raw()).decode(),
+                "ml-dsa-65": base64.b64encode(pq.public_key().public_bytes_raw()).decode()}
+
+    def hybrid_sign(self, msg: bytes):
+        ed, pq = self.hybrid
+        return {"ed25519": base64.b64encode(ed.sign(msg)).decode(), "ml-dsa-65": base64.b64encode(pq.sign(msg)).decode()}
+
     def sign_checkpoint(self, c):
         data = M.checkpoint_data(c)
         c["checkpoint_hash"] = hashlib.sha256(data).hexdigest()
-        c["signature"] = p1363(self.oa_key, ML.jcs({"version": "1.0.0", "treeSize": c["tree_size"],
-                                                   "rootHash": c["root_hash"], "timestamp": c["timestamp"],
-                                                   "previousSTH": c["previous_checkpoint_hash"]}).encode())
+        msg = ML.jcs({"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
+                      "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"]}).encode()
+        transitioned = any(x.get("signatures") for x in self.checkpoints if x["id"] != c["id"])
+        # P-256 up to and including the key transition, the hybrid keys from it on
+        c["signature"] = p1363(self.oa_key, msg) if not transitioned or self.p256_after_transition else None
+        if self.hybrid:
+            c["signatures"] = self.hybrid_sign(msg)
 
     # ---- CAs and releases ----
     def make_ca(self, now, ca_id, key=None, permitted=None, excluded=None, signer=None):
@@ -350,14 +373,20 @@ class Deployment:
         bundle = "\n\n".join(f"# Subject: {x['subject']}\n# Fingerprint: {x['fingerprint_sha256']}\n"
                                f"# Trust: {', '.join(x['trust_purposes'])} (never code signing)\n{d['pem']}"
                                for x, d in zip(certs, docs, strict=True))
-        manifest = {"type": "openauthority-trust-store-release", "release_format": 4, "version": "1.0.0",
+        hybrid = bool(c.get("signatures"))
+        checkpoint = {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",
+                                        "previous_checkpoint_hash", "checkpoint_hash", "signature")}
+        if hybrid:
+            checkpoint["signatures"] = c["signatures"]
+        manifest = {"type": "openauthority-trust-store-release", "release_format": 5 if hybrid else 4, "version": "1.0.0",
                     "generatedAt": c["timestamp"],
-                    "checkpoint": {k: c[k] for k in ("id", "tree_size", "root_hash", "timestamp",
-                                                     "previous_checkpoint_hash", "checkpoint_hash", "signature")},
+                    "checkpoint": checkpoint,
                     "rules": rules, "certificateCount": len(certs), "certificates": certs,
                     "contentHash": hashlib.sha256(bundle.encode()).hexdigest(), "canonicalization": "RFC8785-JCS"}
-        rel = {"id": 1, "manifest": manifest, "signature": p1363(self.oa_key, ML.jcs(manifest).encode()),
-               "signatureAlgorithm": "ECDSA-P256-SHA256",
+        rel = {"id": 1, "manifest": manifest,
+               "signature": None if hybrid else p1363(self.oa_key, ML.jcs(manifest).encode()),
+               "signatures": self.hybrid_sign(ML.jcs(manifest).encode()) if hybrid else None,
+               "signatureAlgorithm": "Ed25519+ML-DSA-65" if hybrid else "ECDSA-P256-SHA256",
                "manifestSha256": hashlib.sha256(ML.jcs(manifest).encode()).hexdigest(), "evidence": docs}
         if self.release_mutator:
             self.release_mutator(rel)
@@ -407,10 +436,16 @@ class Deployment:
     # ---- Epoch file ----
     def epochs(self):
         g = self.checkpoints[0]
-        return {"log_public_key": base64.b64encode(spki(self.oa_key.public_key())).decode(), "epochs": [
+        out = {"log_public_key": base64.b64encode(spki(self.oa_key.public_key())).decode(), "epochs": [
             {"epoch": 0, "status": "retired", "rekor_entries": [{"uuid": u} for u in self.retired]},
             {"epoch": 1, "status": "current", "genesis": {"checkpoint_id": g["id"],
                                                           "checkpoint_hash": g["checkpoint_hash"]}}]}
+        if self.hybrid and self.pin_hybrid:
+            out["log_keys"] = self.hybrid_public()
+        t = M.key_transition(self.checkpoints)
+        if self.pin_transition and t:
+            out["key_transition"] = {"checkpoint_id": t["id"], "checkpoint_hash": t["checkpoint_hash"]}
+        return out
 
     # ---- HTTP ----
     def transport(self):
@@ -472,10 +507,14 @@ class Deployment:
                     "version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode())
                 return th
             c = self.checkpoints[-1]
-            return {"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
-                    "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"],
-                    "signature": c["signature"], "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"],
-                    "currentTreeSize": n}
+            th = {"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
+                  "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"],
+                  "checkpointId": c["id"], "checkpointHash": c["checkpoint_hash"], "currentTreeSize": n}
+            if c.get("signature"):
+                th["signature"] = c["signature"]
+            if c.get("signatures"):
+                th["signatures"] = c["signatures"]
+            return th
         if path == "/export":
             if self.release_ca_ids is None:
                 raise NET.FetchError(f"{url}: HTTP 503")
@@ -490,7 +529,10 @@ class Deployment:
                 raise NET.FetchError(f"{url}: HTTP 404")
             return {"id": ca["id"], "pem_data": ca["pem"]}
         if path == "/transparency/public-key":
-            return {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
+            out = {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
+            if self.hybrid:
+                out["logKeys"] = {k: {"publicKey": v} for k, v in self.hybrid_public().items()}
+            return out
         if path == "/audit/export":
             return {"logs": copy.deepcopy(self.entries), "merkle_tree": {"root": t.root(n).hex(), "size": n}}
         if path == "/transparency/checkpoints":

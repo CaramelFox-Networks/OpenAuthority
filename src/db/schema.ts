@@ -83,7 +83,10 @@ export const RUNTIME_COLUMNS: ReadonlyArray<{ table: string; column: string; def
   // certificate re-enrollment (src/routes/reenroll.ts): the CA that replaced this one
   { table: "certificate_authorities", column: "superseded_by", definition: "INTEGER REFERENCES certificate_authorities(id)" },
   // the checkpoint as a C2SP signed note, for the tlog mirror (src/merkle/note.ts)
-  { table: "transparency_checkpoints", column: "note", definition: "TEXT" }
+  { table: "transparency_checkpoints", column: "note", definition: "TEXT" },
+  // hybrid signatures (src/crypto/log-keys.ts): JSON {"ed25519": base64, "ml-dsa-65": base64}
+  { table: "transparency_checkpoints", column: "signatures", definition: "TEXT" },
+  { table: "trust_store_releases", column: "signatures", definition: "TEXT" }
 ];
 
 async function ensureColumns(env: Env): Promise<void> {

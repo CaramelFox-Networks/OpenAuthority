@@ -1,2 +1,2 @@
-# Tested version; the monitor only needs ECDSA P-256 and SPKI parsing.
+# Tested version; the monitor needs ECDSA P-256, SPKI parsing, Ed25519 and ML-DSA-65 (FIPS 204).
 cryptography==50.0.2

@@ -42,7 +42,8 @@
     },
     "signature": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+      "description": "ECDSA P-256 (IEEE P1363, base64); absent after the key transition"
     },
     "signatureAlgorithm": {
       "const": "ECDSA-P256-SHA256"
@@ -63,6 +64,29 @@
     "currentTreeSize": {
       "type": "integer",
       "minimum": 0
+    },
+    "signatures": {
+      "$ref": "#/$defs/hybridSignatures"
+    }
+  },
+  "$defs": {
+    "hybridSignatures": {
+      "type": "object",
+      "description": "Hybrid signatures over the same message (docs/LOG_KEYS.md): Ed25519 (RFC 8032, raw 64 bytes) and ML-DSA-65 (FIPS 204, raw 3309 bytes), each base64. Both must verify.",
+      "required": [
+        "ed25519",
+        "ml-dsa-65"
+      ],
+      "properties": {
+        "ed25519": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "ml-dsa-65": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
     }
   }
 }

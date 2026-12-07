@@ -36,13 +36,14 @@ from typing import Callable, Optional
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
 from oa_http import FetchError, HttpTransport
 from oa_merkle import Tree, leaf_hash, sha256
 
 DEFAULT_ORIGIN = "tlog.openauthority.dev"
 WIDTH = 256
+SIG_TYPE_ED25519 = 0x01
 SIG_TYPE_ECDSA = 0x02
 DEFAULT_EPOCHS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-epochs.json")
 
@@ -74,8 +75,15 @@ def note_key_id(spki_der: bytes) -> bytes:
     return hashlib.sha256(spki_der).digest()[:4]
 
 
-def verify_note(note: str, origin: str, spki_der: bytes) -> tuple[int, bytes]:
-    """Verify a checkpoint note's ECDSA (type 0x02) signature by this key; return its size and root."""
+def ed25519_note_key_id(origin: str, public_key: bytes) -> bytes:
+    """c2sp.org/signed-note: SHA-256(name || "\\n" || 0x01 || key)[:4]."""
+    return hashlib.sha256(origin.encode() + b"\n" + bytes([SIG_TYPE_ED25519]) + public_key).digest()[:4]
+
+
+def verify_note(note: str, origin: str, spki_der: bytes, ed25519_raw: Optional[bytes] = None) -> tuple[int, bytes]:
+    """Verify a checkpoint note's signature by the log key: ECDSA (type 0x02) by the P-256 key, or, with
+    `ed25519_raw` (the pinned hybrid Ed25519 key, after the key transition), Ed25519 (type 0x01).
+    Return its size and root."""
     sep = note.rfind("\n\n")
     if sep < 0 or not note.endswith("\n"):
         raise MirrorError("checkpoint is not a signed note")
@@ -91,6 +99,7 @@ def verify_note(note: str, origin: str, spki_der: bytes) -> tuple[int, bytes]:
         raise MirrorError("checkpoint root is not a base64 SHA-256 hash")
     pub = serialization.load_der_public_key(spki_der)
     key_id = note_key_id(spki_der)
+    ed_id = ed25519_note_key_id(origin, ed25519_raw) if ed25519_raw is not None else None
     for line in note[sep + 2:-1].split("\n"):
         m = re.fullmatch(r"— (\S+) ([A-Za-z0-9+/=]+)", line)
         if not m or m.group(1) != origin:
@@ -99,10 +108,13 @@ def verify_note(note: str, origin: str, spki_der: bytes) -> tuple[int, bytes]:
             raw = base64.b64decode(m.group(2), validate=True)
         except binascii.Error:
             continue
-        if raw[:4] != key_id or len(raw) < 5:
+        if len(raw) < 5 or raw[:4] not in (key_id, ed_id):
             continue
         try:
-            pub.verify(raw[4:], body.encode(), ec.ECDSA(hashes.SHA256()))
+            if raw[:4] == key_id:
+                pub.verify(raw[4:], body.encode(), ec.ECDSA(hashes.SHA256()))
+            else:
+                ed25519.Ed25519PublicKey.from_public_bytes(ed25519_raw).verify(raw[4:], body.encode())
         except (InvalidSignature, ValueError) as e:
             raise MirrorError("checkpoint signature does not verify") from e
         return int(lines[1]), root
@@ -133,10 +145,11 @@ class MirrorView:
     tree: Tree
 
 
-def read_mirror(get: Callable[[str], bytes], origin: str, spki_der: bytes) -> MirrorView:
+def read_mirror(get: Callable[[str], bytes], origin: str, spki_der: bytes,
+                ed25519_raw: Optional[bytes] = None) -> MirrorView:
     """Fetch the whole mirror through `get(path)` and verify it. Raises MirrorError or FetchError."""
     note = get("checkpoint").decode("utf-8", "replace")
-    size, root = verify_note(note, origin, spki_der)
+    size, root = verify_note(note, origin, spki_der, ed25519_raw)
     entries: list[bytes] = []
     leaves: list[bytes] = []
     for n in range((size + WIDTH - 1) // WIDTH):
@@ -178,9 +191,11 @@ def main(argv: Optional[list[str]] = None, http: Optional[HttpTransport] = None)
     ap.add_argument("--epochs", default=DEFAULT_EPOCHS, help="known-epochs.json, for the pinned log key")
     args = ap.parse_args(argv)
     with open(args.epochs, encoding="utf-8") as f:
-        spki = base64.b64decode(json.load(f)["log_public_key"])
+        epochs = json.load(f)
+    spki = base64.b64decode(epochs["log_public_key"])
+    ed = base64.b64decode(epochs["log_keys"]["ed25519"]) if epochs.get("log_keys") else None
     try:
-        view = read_mirror(http_getter(http or HttpTransport(), args.mirror), args.origin, spki)
+        view = read_mirror(http_getter(http or HttpTransport(), args.mirror), args.origin, spki, ed)
     except FetchError as e:
         print(f"fetch error: {e}", file=sys.stderr)
         return 2

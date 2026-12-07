@@ -20,16 +20,24 @@
 //
 //   <origin>\n<tree size>\n<base64 root hash>\n\n— <origin> <base64(key ID || signature)>\n
 //
-// signed with the log's ECDSA P-256 key, signature type 0x02: an ASN.1 DER
-// ECDSA signature over SHA-256 of the note text (the three body lines,
-// including the final newline), and key ID = the first four bytes of
-// SHA-256 of the key's DER SPKI. The note commits to the same size and root
-// as the checkpoint's JSON signature; it is stored with the checkpoint and
-// served by the API, so it is on the public record like every other
-// signature over a tree head.
+// Up to the key transition (docs/LOG_KEYS.md) it is signed with the log's
+// ECDSA P-256 key, signature type 0x02: an ASN.1 DER ECDSA signature over
+// SHA-256 of the note text (the three body lines, including the final
+// newline), and key ID = the first four bytes of SHA-256 of the key's DER
+// SPKI. From the transition on it is signed with the hybrid log keys' Ed25519
+// key, the standard signature type 0x01: key ID = SHA-256(origin || "\n" ||
+// 0x01 || public key)[:4], signature = Ed25519 over the note text. The
+// transition checkpoint's note carries both. (Signed notes define no ML-DSA
+// type, so the ML-DSA-65 signature is only on the checkpoint's JSON.)
+//
+// The note commits to the same size and root as the checkpoint's JSON
+// signature; it is stored with the checkpoint and served by the API, so it is
+// on the public record like every other signature over a tree head.
 
 import { Env } from "../types";
+import type { LogKeys } from "../crypto/log-keys";
 
+export const NOTE_SIGNATURE_TYPE_ED25519 = 0x01;
 export const NOTE_SIGNATURE_TYPE_ECDSA = 0x02;
 export const DEFAULT_TLOG_ORIGIN = "tlog.openauthority.dev";
 
@@ -60,6 +68,19 @@ export async function noteVerifierKey(origin: string, spkiB64: string): Promise<
   const spki = unb64(spkiB64);
   const id = [...await noteKeyId(spki)].map(b => b.toString(16).padStart(2, "0")).join("");
   return `${origin}+${id}+${b64(new Uint8Array([NOTE_SIGNATURE_TYPE_ECDSA, ...spki]))}`;
+}
+
+/** Key ID of an Ed25519 note key (c2sp.org/signed-note): SHA-256(name || "\n" || 0x01 || key)[:4]. */
+export async function ed25519NoteKeyId(origin: string, publicKey: Uint8Array): Promise<Uint8Array> {
+  const data = new Uint8Array([...new TextEncoder().encode(`${origin}\n`), NOTE_SIGNATURE_TYPE_ED25519, ...publicKey]);
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", data)).slice(0, 4);
+}
+
+/** The Ed25519 verifier key string: <name>+<hex key ID>+base64(0x01 || public key). */
+export async function ed25519NoteVerifierKey(origin: string, publicKeyB64: string): Promise<string> {
+  const pub = unb64(publicKeyB64);
+  const id = [...await ed25519NoteKeyId(origin, pub)].map(b => b.toString(16).padStart(2, "0")).join("");
+  return `${origin}+${id}+${b64(new Uint8Array([NOTE_SIGNATURE_TYPE_ED25519, ...pub]))}`;
 }
 
 /** An ASN.1 DER INTEGER from a big-endian unsigned value. */
@@ -106,27 +127,41 @@ export async function signNoteBody(body: string, privateKeyB64: string, publicKe
   return b64(new Uint8Array([...await noteKeyId(unb64(publicKeyB64)), ...p1363ToDer(sig)]));
 }
 
-/** A complete signed note, or null if no signing key is configured. */
-export async function signCheckpointNote(env: Env, treeSize: number, rootHashHex: string): Promise<string | null> {
-  if (!env.SIGNING_PRIVATE_KEY || !env.SIGNING_PUBLIC_KEY) return null;
+/**
+ * A complete signed note, or null if no signature could be made. Signed with
+ * the P-256 key when `ecdsa` (and it is configured), and with the Ed25519 log
+ * key when `ed25519` is given, in that order.
+ */
+export async function signCheckpointNote(
+  env: Env, treeSize: number, rootHashHex: string,
+  keys: { ecdsa?: boolean; ed25519?: LogKeys | null } = { ecdsa: true }
+): Promise<string | null> {
   const origin = tlogOrigin(env);
   const body = checkpointBody(origin, treeSize, rootHashHex);
-  return `${body}\n— ${origin} ${await signNoteBody(body, env.SIGNING_PRIVATE_KEY, env.SIGNING_PUBLIC_KEY)}\n`;
+  const lines: string[] = [];
+  if (keys.ecdsa && env.SIGNING_PRIVATE_KEY && env.SIGNING_PUBLIC_KEY) {
+    lines.push(`— ${origin} ${await signNoteBody(body, env.SIGNING_PRIVATE_KEY, env.SIGNING_PUBLIC_KEY)}\n`);
+  }
+  if (keys.ed25519) {
+    const id = await ed25519NoteKeyId(origin, unb64(keys.ed25519.publicKeys.ed25519));
+    lines.push(`— ${origin} ${b64(new Uint8Array([...id, ...await keys.ed25519.signEd25519(body)]))}\n`);
+  }
+  return lines.length ? `${body}\n${lines.join("")}` : null;
 }
 
-/** Verify a checkpoint note's signature by this key, and return its size and root (hex). */
+/**
+ * Verify a checkpoint note's signature by this key, and return its size and
+ * root (hex). The key is the P-256 key (base64 SPKI) or { ed25519: base64 raw key }.
+ */
 export async function verifyCheckpointNote(
-  note: string, origin: string, publicKeyB64: string
+  note: string, origin: string, publicKey: string | { ed25519: string }
 ): Promise<{ treeSize: number; rootHash: string }> {
-  const sep = note.lastIndexOf("\n\n");
-  if (sep < 0 || !note.endsWith("\n")) throw new Error("not a signed note");
-  const body = note.slice(0, sep + 1);
-  const lines = body.slice(0, -1).split("\n");
-  if (lines.length < 3 || lines[0] !== origin || !/^(0|[1-9]\d*)$/.test(lines[1])) throw new Error("not a checkpoint for this log");
-  const spki = unb64(publicKeyB64);
+  if (typeof publicKey !== "string") return verifyEd25519Note(note, origin, publicKey.ed25519);
+  const { body, lines, sigLines } = noteParts(note, origin);
+  const spki = unb64(publicKey);
   const keyId = await noteKeyId(spki);
   const key = await crypto.subtle.importKey("spki", spki, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  for (const line of note.slice(sep + 2, -1).split("\n")) {
+  for (const line of sigLines) {
     const m = /^— (\S+) ([A-Za-z0-9+/=]+)$/.exec(line);
     if (!m || m[1] !== origin) continue;
     const raw = unb64(m[2]);
@@ -136,9 +171,40 @@ export async function verifyCheckpointNote(
     if (!await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, sig, new TextEncoder().encode(body))) {
       throw new Error("checkpoint signature does not verify");
     }
-    const root = unb64(lines[2]);
-    if (root.length !== 32) throw new Error("checkpoint root is not a SHA-256 hash");
-    return { treeSize: Number(lines[1]), rootHash: [...root].map(b => b.toString(16).padStart(2, "0")).join("") };
+    return noteResult(lines);
+  }
+  throw new Error("checkpoint has no signature by this log's key");
+}
+
+function noteParts(note: string, origin: string): { body: string; lines: string[]; sigLines: string[] } {
+  const sep = note.lastIndexOf("\n\n");
+  if (sep < 0 || !note.endsWith("\n")) throw new Error("not a signed note");
+  const body = note.slice(0, sep + 1);
+  const lines = body.slice(0, -1).split("\n");
+  if (lines.length < 3 || lines[0] !== origin || !/^(0|[1-9]\d*)$/.test(lines[1])) throw new Error("not a checkpoint for this log");
+  return { body, lines, sigLines: note.slice(sep + 2, -1).split("\n") };
+}
+
+function noteResult(lines: string[]): { treeSize: number; rootHash: string } {
+  const root = unb64(lines[2]);
+  if (root.length !== 32) throw new Error("checkpoint root is not a SHA-256 hash");
+  return { treeSize: Number(lines[1]), rootHash: [...root].map(b => b.toString(16).padStart(2, "0")).join("") };
+}
+
+async function verifyEd25519Note(note: string, origin: string, publicKeyB64: string): Promise<{ treeSize: number; rootHash: string }> {
+  const { body, lines, sigLines } = noteParts(note, origin);
+  const pub = unb64(publicKeyB64);
+  const keyId = await ed25519NoteKeyId(origin, pub);
+  const key = await crypto.subtle.importKey("raw", pub, { name: "Ed25519" }, false, ["verify"]);
+  for (const line of sigLines) {
+    const m = /^— (\S+) ([A-Za-z0-9+/=]+)$/.exec(line);
+    if (!m || m[1] !== origin) continue;
+    const raw = unb64(m[2]);
+    if (raw.length < 5 || raw.slice(0, 4).some((b, i) => b !== keyId[i])) continue;
+    if (raw.length !== 68 || !await crypto.subtle.verify({ name: "Ed25519" }, key, raw.slice(4), new TextEncoder().encode(body))) {
+      throw new Error("checkpoint signature does not verify");
+    }
+    return noteResult(lines);
   }
   throw new Error("checkpoint has no signature by this log's key");
 }

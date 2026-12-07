@@ -36,6 +36,9 @@ export interface Env {
   SIGNING_PRIVATE_KEY?: string;
   SIGNING_PUBLIC_KEY?: string;
   SIGNING_PUBLIC_KEY_PEM?: string; 
+  /** Hybrid log keys (src/crypto/log-keys.ts, docs/LOG_KEYS.md): 32-byte seeds, base64 */
+  LOG_ED25519_SEED?: string;
+  LOG_MLDSA65_SEED?: string;
   TIMESTAMP_SERVICE_URL?: string;
   REKOR_URL?: string;
   /** "report" = log name-constraint re-evaluation results without changing data. Default: enforce. */

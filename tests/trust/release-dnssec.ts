@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { insertCA, eligibleHistory, appendAt, signingKeys, TestCA, HOUR } from "../helpers/log";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
-import { buildRelease, verifyRelease, RELEASE_FORMAT } from "../../src/trust/release";
+import { buildRelease, verifyRelease, LEGACY_RELEASE_FORMAT } from "../../src/trust/release";
 import { storeEvidence, dnsEvidence } from "../../src/services/evidence";
 
 // Each CA's DNSSEC status in the release manifest (release format 3).
@@ -41,7 +41,7 @@ describe("DNSSEC status in releases", () => {
     await check(ca, "example.com", "proven");          // the latest check counts
     await check(ca, "b.example", "proven");
     const r = await release();
-    expect(r.manifest.release_format).toBe(RELEASE_FORMAT);
+    expect(r.manifest.release_format).toBe(LEGACY_RELEASE_FORMAT);
     expect(r.manifest.certificates[0].dnssec).toEqual({
       status: "proven", domains: [{ domain: "b.example", status: "proven" }, { domain: "example.com", status: "proven" }]
     });

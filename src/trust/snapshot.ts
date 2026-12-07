@@ -13,7 +13,8 @@
 import { Env } from "../types";
 import { TransparencyCheckpoint } from "../merkle/types";
 import { checkpointAsTreeHead, PublishedTreeHead } from "../merkle/checkpoints";
-import { getOrPublishLatestRelease, verifyRelease, Release, EvidenceDocument, ReleaseManifest } from "./release";
+import { getOrPublishLatestRelease, verifyRelease, Release, EvidenceDocument, ReleaseManifest, ReleaseSignatureAlgorithm, ReleaseVerificationKeys } from "./release";
+import type { HybridSignatures } from "../crypto/log-keys";
 
 // ============================================================
 // TRUST STORE SNAPSHOT
@@ -33,7 +34,9 @@ export interface TrustStoreSnapshot {
   releaseId: number;
   manifest: ReleaseManifest;
   signature: string | null;
-  signatureAlgorithm: "ECDSA-P256-SHA256";
+  /** Release format 5: Ed25519 + ML-DSA-65 over the canonical manifest */
+  signatures?: HybridSignatures | null;
+  signatureAlgorithm: ReleaseSignatureAlgorithm;
   manifestSha256: string;
   evidence: EvidenceDocument[];
   treeHead: PublishedTreeHead;
@@ -54,6 +57,7 @@ export async function generateTrustStoreSnapshot(env: Env): Promise<TrustStoreSn
     releaseId: release.id!,
     manifest: release.manifest,
     signature: release.signature,
+    signatures: release.signatures ?? null,
     signatureAlgorithm: release.signatureAlgorithm,
     manifestSha256: release.manifestSha256,
     evidence: release.evidence,
@@ -64,12 +68,12 @@ export async function generateTrustStoreSnapshot(env: Env): Promise<TrustStoreSn
 }
 
 export async function verifyTrustStoreSnapshot(
-  snapshot: Pick<Release, "manifest" | "signature" | "evidence">,
-  publicKeyBase64?: string
+  snapshot: Pick<Release, "manifest" | "signature" | "evidence" | "signatures">,
+  keys?: string | ReleaseVerificationKeys
 ): Promise<{ valid: boolean; errors: string[]; certificateCount: number }> {
   if (!snapshot?.manifest || !Array.isArray(snapshot.manifest.certificates) || !Array.isArray(snapshot.evidence)) {
     return { valid: false, errors: ["Not a trust store snapshot (missing manifest, certificates or evidence)"], certificateCount: 0 };
   }
-  const r = await verifyRelease(snapshot, publicKeyBase64);
+  const r = await verifyRelease(snapshot, keys);
   return { ...r, certificateCount: snapshot.manifest.certificates.length };
 }

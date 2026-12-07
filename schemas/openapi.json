@@ -78,7 +78,7 @@
                         "string",
                         "null"
                       ],
-                      "description": "SPKI DER, base64 (ECDSA P-256)"
+                      "description": "SPKI DER, base64 (ECDSA P-256): signs checkpoints up to and including the key transition, and Rekor anchors"
                     },
                     "tlogOrigin": {
                       "type": "string"
@@ -88,6 +88,84 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "logKeys": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "The hybrid log keys (docs/LOG_KEYS.md), or null if not configured",
+                      "properties": {
+                        "algorithm": {
+                          "const": "Ed25519+ML-DSA-65"
+                        },
+                        "usage": {
+                          "type": "string"
+                        },
+                        "ed25519": {
+                          "type": "object",
+                          "required": [
+                            "publicKey",
+                            "format",
+                            "keyId"
+                          ],
+                          "properties": {
+                            "publicKey": {
+                              "type": "string"
+                            },
+                            "format": {
+                              "type": "string"
+                            },
+                            "keyId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "ml-dsa-65": {
+                          "type": "object",
+                          "required": [
+                            "publicKey",
+                            "format",
+                            "keyId"
+                          ],
+                          "properties": {
+                            "publicKey": {
+                              "type": "string"
+                            },
+                            "format": {
+                              "type": "string"
+                            },
+                            "keyId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "noteVerifierKey": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "keyTransition": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "The first checkpoint signed with the hybrid keys, or null before it",
+                      "required": [
+                        "checkpointId",
+                        "checkpointHash"
+                      ],
+                      "properties": {
+                        "checkpointId": {
+                          "type": "integer"
+                        },
+                        "checkpointHash": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
                     }
                   }
                 }
@@ -119,7 +197,7 @@
                         "string",
                         "null"
                       ],
-                      "description": "SPKI DER, base64 (ECDSA P-256)"
+                      "description": "SPKI DER, base64 (ECDSA P-256): signs checkpoints up to and including the key transition, and Rekor anchors"
                     },
                     "tlogOrigin": {
                       "type": "string"
@@ -129,6 +207,84 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "logKeys": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "The hybrid log keys (docs/LOG_KEYS.md), or null if not configured",
+                      "properties": {
+                        "algorithm": {
+                          "const": "Ed25519+ML-DSA-65"
+                        },
+                        "usage": {
+                          "type": "string"
+                        },
+                        "ed25519": {
+                          "type": "object",
+                          "required": [
+                            "publicKey",
+                            "format",
+                            "keyId"
+                          ],
+                          "properties": {
+                            "publicKey": {
+                              "type": "string"
+                            },
+                            "format": {
+                              "type": "string"
+                            },
+                            "keyId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "ml-dsa-65": {
+                          "type": "object",
+                          "required": [
+                            "publicKey",
+                            "format",
+                            "keyId"
+                          ],
+                          "properties": {
+                            "publicKey": {
+                              "type": "string"
+                            },
+                            "format": {
+                              "type": "string"
+                            },
+                            "keyId": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "noteVerifierKey": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "keyTransition": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "description": "The first checkpoint signed with the hybrid keys, or null before it",
+                      "required": [
+                        "checkpointId",
+                        "checkpointHash"
+                      ],
+                      "properties": {
+                        "checkpointId": {
+                          "type": "integer"
+                        },
+                        "checkpointHash": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
                     }
                   }
                 }

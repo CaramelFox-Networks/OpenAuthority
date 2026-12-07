@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS transparency_checkpoints (
   rekor_entry_uuid TEXT,
   rekor_log_index INTEGER,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  note TEXT
+  note TEXT,
+  signatures TEXT
 );
 CREATE TABLE IF NOT EXISTS merkle_nodes (
   level INTEGER NOT NULL,
@@ -77,7 +78,8 @@ CREATE TABLE IF NOT EXISTS trust_store_releases (
   signature TEXT,
   certificate_count INTEGER NOT NULL,
   excluded TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  signatures TEXT
 );
 
 CREATE TABLE IF NOT EXISTS trust_store_release_certificates (

@@ -186,7 +186,8 @@ being caught by a monitor:
 | Rewrite, delete or backdate past entries | Yes: checkpoints are anchored in Rekor with independent times. |
 | Put a CA in the trust store that the log doesn't support | Yes: the monitor recomputes every release from the log. |
 | Sign a tree head that isn't a published checkpoint | Yes, if it surfaces: only checkpoints are signed, and all are in Rekor. |
-| Swap the signing key | Yes: the key is pinned in `monitor/known-epochs.json`. |
+| Swap the signing key | Yes: the keys are pinned in `monitor/known-epochs.json`. |
+| Use a broken P-256 key to sign new history | Yes, after the key transition: anything after it needs both hybrid signatures (Ed25519 and ML-DSA-65), and a P-256-only checkpoint is refused whether or not it verifies (`docs/LOG_KEYS.md`). |
 | Log a fabricated successful DNS check | For DNSSEC-signed zones, yes: the monitor validates the stored answer to the root trust anchor. For unsigned zones, only by the domain owner; the monitor warns if a zone with unsigned evidence is signed today. |
 | Show different views to different monitors | Only if monitors compare notes (see above). |
 
@@ -217,7 +218,9 @@ The current design assumes:
 - Cloudflare Workers and D1 behave correctly
 - External timestamp services are independently operated
 - Audit log observers independently verify exported state
-- Export signing keys remain uncompromised
+- Export signing keys remain uncompromised. After the key transition, this means the Ed25519 key and the ML-DSA-65
+  key are not both compromised; breaking one algorithm alone forges nothing (`docs/LOG_KEYS.md`). Rekor anchors are
+  still signed with P-256.
 
 Compromise of signing infrastructure may allow:
 - malicious trust exports,

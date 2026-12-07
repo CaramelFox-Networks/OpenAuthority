@@ -15,6 +15,9 @@ import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
 import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
 import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
+import { loadLogKeys } from '../crypto/log-keys';
+import { keyTransition } from '../merkle/checkpoints';
+import type { ReleaseVerificationKeys } from '../trust/release';
 import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError, ReleaseManifest, trustPurposes } from '../trust';
 import { buildOpenSSLTrusted, buildP11Kit } from '../trust/trust-formats';
 import { certificateProfile } from '../certificate';
@@ -42,7 +45,9 @@ function releaseHeaders(release: Release): Record<string, string> {
     "X-Release-Id": String(release.id),
     "X-Manifest-SHA256": release.manifestSha256,
     "X-Content-Hash": m.contentHash,
-    "X-Manifest-Signature": release.signature || "unsigned",
+    // A hybrid signature is too large for a header (ML-DSA-65 is 3309 bytes): it is in the JSON export
+    "X-Manifest-Signature": release.signature || (release.signatures ? "hybrid" : "unsigned"),
+    "X-Manifest-Signature-Algorithm": release.signature || release.signatures ? release.signatureAlgorithm : "none",
     "X-Checkpoint-Id": String(m.checkpoint.id),
     "X-Tree-Size": String(m.checkpoint.tree_size),
     "X-Tree-Root": m.checkpoint.root_hash,
@@ -54,8 +59,8 @@ function releaseHeaders(release: Release): Record<string, string> {
 }
 
 const VERIFICATION_PROCEDURE = [
-  "1. Verify the manifest signature: ECDSA-P256-SHA256 over the RFC 8785 canonical JSON of `manifest`, with the key from /api/transparency/public-key (IEEE P1363 signature, base64).",
-  "2. Verify the checkpoint signature over {version, treeSize, rootHash, timestamp, previousSTH} and that SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash}) equals checkpoint_hash. Find it in Rekor.",
+  "1. Verify the manifest signatures over the RFC 8785 canonical JSON of `manifest`, with the keys from /api/transparency/public-key. Release format 5: BOTH `signatures.ed25519` (Ed25519) and `signatures[\"ml-dsa-65\"]` (ML-DSA-65) must verify with `logKeys`. Formats up to 4: `signature`, ECDSA-P256-SHA256 (IEEE P1363, base64) with `publicKey`, and only for a checkpoint before `keyTransition`.",
+  "2. Verify the checkpoint's signatures (the same rule: format 5 `checkpoint.signatures`, earlier formats `checkpoint.signature`) over {version, treeSize, rootHash, timestamp, previousSTH} and that SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash}) equals checkpoint_hash. Find it in Rekor.",
   "3. For each certificate: SHA-256(JCS(evidence)) equals evidence_sha256; the PEM's DER hashes to fingerprint_sha256 / fingerprint_sha512.",
   "4. For each evidence entry: SHA-256(0x00 || JCS(entry fields)) equals leaf_hash, and its inclusion proof verifies (RFC 9162) against the checkpoint root.",
   "5. Re-check the decision from the evidence: certificate_added names the fingerprint, replayed status is active, probation is over and the latest successful check is fresh at the checkpoint time.",
@@ -325,7 +330,8 @@ Installation:
 For more information: https://openauthority.dev
 `;
     files.push({ name: 'README.txt', data: encoder.encode(readme) });
-    const signed = { manifest: m, signature: release.signature, signatureAlgorithm: release.signatureAlgorithm, manifestSha256: release.manifestSha256 };
+    const signed = { manifest: m, signature: release.signature, ...(release.signatures ? { signatures: release.signatures } : {}),
+      signatureAlgorithm: release.signatureAlgorithm, manifestSha256: release.manifestSha256 };
     files.push({ name: 'manifest.json', data: encoder.encode(JSON.stringify({ ...signed, verification: VERIFICATION_PROCEDURE }, null, 2)) });
     files.push({ name: 'manifest.canonical.json', data: encoder.encode(canonicalizeJSON(m)) });
     files.push({ name: 'openauthority-trusted.pem', data: encoder.encode(buildOpenSSLTrusted(purposeCerts)) });
@@ -373,12 +379,14 @@ For more information: https://openauthority.dev
       manifest: {
         ...m,
         signature: release.signature ?? undefined,
-        signatureAlgorithm: release.signature ? release.signatureAlgorithm : undefined
+        signatures: release.signatures ?? undefined,
+        signatureAlgorithm: release.signature || release.signatures ? release.signatureAlgorithm : undefined
       },
       release: {
         id: release.id,
         manifest: m,
         signature: release.signature,
+        signatures: release.signatures ?? null,
         signatureAlgorithm: release.signatureAlgorithm,
         manifestSha256: release.manifestSha256,
         evidence: release.evidence
@@ -408,7 +416,7 @@ For more information: https://openauthority.dev
         reproducible: true
       },
       _verification: {
-        signatureAlgorithm: "ECDSA-P256-SHA256",
+        signatureAlgorithm: release.signatureAlgorithm,
         canonicalization: "RFC8785-JCS",
         signedObject: "release.manifest (the manifest without signature fields)",
         procedure: VERIFICATION_PROCEDURE,
@@ -458,7 +466,7 @@ export async function handleVerifySnapshot(
     return new Response(JSON.stringify({ error: "Request body too large" }),
       { status: 413, headers: { ...corsHeaders, ...JSON_HEADERS } });
   }
-  let body: { snapshot?: any; publicKey?: string };
+  let body: { snapshot?: any; publicKey?: string; logKeys?: { ed25519?: string; "ml-dsa-65"?: string } };
   try {
     body = await request.json();
   } catch {
@@ -469,8 +477,15 @@ export async function handleVerifySnapshot(
     return new Response(JSON.stringify({ error: "Missing snapshot in request body" }),
       { status: 400, headers: { ...corsHeaders, ...JSON_HEADERS } });
   }
-  // Verify against the caller's key if given, else this log's published key.
-  const result = await verifyTrustStoreSnapshot(body.snapshot, body.publicKey || env.SIGNING_PUBLIC_KEY);
+  // Verify against the caller's keys if given, else this log's published keys.
+  const callerHybrid = body.logKeys?.ed25519 && body.logKeys["ml-dsa-65"]
+    ? { ed25519: body.logKeys.ed25519, "ml-dsa-65": body.logKeys["ml-dsa-65"] } : undefined;
+  const keys: ReleaseVerificationKeys = body.publicKey || callerHybrid
+    ? { p256: body.publicKey, logKeys: callerHybrid }
+    : { p256: env.SIGNING_PUBLIC_KEY, logKeys: (await loadLogKeys(env))?.publicKeys };
+  const transition = await keyTransition(env);
+  if (transition) keys.transitionCheckpointId = transition.id;
+  const result = await verifyTrustStoreSnapshot(body.snapshot, keys);
   return new Response(JSON.stringify({
     ...result,
     verifiedAt: new Date().toISOString(),

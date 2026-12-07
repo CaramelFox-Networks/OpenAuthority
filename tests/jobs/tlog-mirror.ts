@@ -2,7 +2,9 @@ import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createHash, createPublicKey, verify as nodeVerify } from "node:crypto";
 import { createTestD1 } from "../helpers/d1";
-import { insertCA, appendAt, signingKeys } from "../helpers/log";
+import { insertCA, appendAt, signingKeys, hybridSeeds } from "../helpers/log";
+import { loadLogKeys } from "../../src/crypto/log-keys";
+import { verifyCheckpointNote, ed25519NoteVerifierKey } from "../../src/merkle/note";
 import { runTlogMirror, tilesBetween, tileIndexPath, tilePath } from "../../src/jobs/tlog-mirror";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { runCron } from "../../src/jobs/cron";
@@ -179,6 +181,30 @@ describe("tlog mirror", () => {
     expect(bucket.objects.has("tile/0/001.p/44")).toBe(true);
     seen = verifyMirror(bucket, "tlog.example", env.SIGNING_PUBLIC_KEY);
     expect(seen.size).toBe(310);
+  });
+
+  it("publishes the Ed25519 note key after the key transition", async () => {
+    await append(3);
+    await createCheckpoint(env);
+    await runTlogMirror(env);
+    const hybridEnv = { ...env, ...hybridSeeds() };
+    const keys = (await loadLogKeys(hybridEnv))!;
+    await append(2);
+    await createCheckpoint(hybridEnv);                   // the transition: P-256 and Ed25519
+    await append(2);
+    await createCheckpoint(hybridEnv);                   // Ed25519 only
+    expect(await runTlogMirror(hybridEnv)).toMatchObject({ size: 7, complete: true });
+    const note = bucket.fetch("checkpoint").toString();
+    expect(await verifyCheckpointNote(note, "tlog.example", { ed25519: keys.publicKeys.ed25519 })).toMatchObject({ treeSize: 7 });
+    expect(bucket.fetch("public-key.txt").toString())
+      .toBe(`${await ed25519NoteVerifierKey("tlog.example", keys.publicKeys.ed25519)}\n${keys.publicKeys.ed25519}\n`);
+
+    // A hybrid checkpoint without a note gets an Ed25519 note, not a P-256 one
+    db.raw.prepare("UPDATE transparency_checkpoints SET note = NULL WHERE id = 3").run();
+    await runTlogMirror(hybridEnv);
+    const { note: renoted } = db.raw.prepare("SELECT note FROM transparency_checkpoints WHERE id = 3").get() as any;
+    expect(renoted.match(/^— /gm)).toHaveLength(1);
+    expect(await verifyCheckpointNote(renoted, "tlog.example", { ed25519: keys.publicKeys.ed25519 })).toMatchObject({ treeSize: 7 });
   });
 
   it("signs and stores a note for a checkpoint from before notes", async () => {

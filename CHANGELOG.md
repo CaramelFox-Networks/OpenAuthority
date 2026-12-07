@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Added
+- **Hybrid log keys: Ed25519 + ML-DSA-65.** The log can sign with two keys at once, Ed25519 (RFC 8032) and
+  ML-DSA-65 (FIPS 204, post-quantum), set as `LOG_ED25519_SEED` and `LOG_MLDSA65_SEED` (32-byte seeds, generated with
+  `scripts/generate-log-keys.py`). A signature counts only if both verify. The first checkpoint signed with them is the
+  key transition. It is cross-signed with the P-256 key, and from then on checkpoints, tree heads and releases carry
+  hybrid `signatures` and no P-256 signature. Signed notes carry an Ed25519 line (type `0x01`).
+  `/api/public-key` gains `logKeys` and `keyTransition`. Checkpoints gain `signatures` (migration-free: the column is
+  added at runtime). See [docs/LOG_KEYS.md](docs/LOG_KEYS.md).
+- **Release format 5**: signed with the hybrid keys (`signatures`, `signatureAlgorithm: "Ed25519+ML-DSA-65"`), with
+  the checkpoint's hybrid signatures in the manifest. `verifyRelease()` and `POST /api/transparency/verify-snapshot`
+  take the hybrid public keys (`logKeys`). A format 4 (P-256) release is refused for a checkpoint at or after the
+  transition.
+- **The monitor checks the transition**: hybrid signatures against the keys pinned in `known-epochs.json`
+  (`log_keys`), that nothing after the transition is P-256-signed, and that the transition is the one pinned there
+  (`key_transition`). `oa_tiles.py` verifies Ed25519 note signatures.
 - **Release summary**: `GET /api/v2/release/summary` (also `/api/release/summary`) is a lightweight view of the
   current release for the website: its id, format, time, contentHash and checkpoint; each CA's id, SHA-256
   fingerprint, subject, IP scope, trust purposes and DNSSEC status; and every active CA the release left out, with the

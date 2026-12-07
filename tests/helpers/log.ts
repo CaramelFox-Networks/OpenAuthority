@@ -25,6 +25,14 @@ export async function signingKeys(): Promise<{ SIGNING_PRIVATE_KEY: string; SIGN
   };
 }
 
+/** Hybrid log key seeds (src/crypto/log-keys.ts): fixed, so tests can pin the public keys. */
+export function hybridSeeds(n = 1): { LOG_ED25519_SEED: string; LOG_MLDSA65_SEED: string } {
+  return {
+    LOG_ED25519_SEED: Buffer.alloc(32, n).toString("base64"),
+    LOG_MLDSA65_SEED: Buffer.alloc(32, n + 100).toString("base64")
+  };
+}
+
 let nonceCounter = 0;
 
 /** Append a log entry with an explicit timestamp, atomically, as production does. */

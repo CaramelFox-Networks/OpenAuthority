@@ -25,6 +25,8 @@ import { ensureSchema } from "../db/schema";
 import { getEvidence } from "../services/evidence";
 import { certificateProfile, CertificateProfile } from "../certificate";
 import { IpScope } from "../types";
+import { HybridPublicKeys, HybridSignatures, HYBRID_ALGORITHM, loadLogKeys, parseHybridSignatures, verifyHybrid } from "../crypto/log-keys";
+import { treeHeadMessage } from "../merkle/checkpoints";
 
 // ============================================================
 // TRUST STORE RELEASES
@@ -44,7 +46,12 @@ import { IpScope } from "../types";
 // CA in a release is there because of entries in the signed, anchored log —
 // and a monitor holding the whole log can recompute the release exactly.
 
-export const RELEASE_FORMAT = 4;
+// Release format 5 is format 4 signed with the hybrid log keys (docs/LOG_KEYS.md):
+// a release for a checkpoint from the key transition on. Its manifest carries
+// the checkpoint's hybrid signatures, and the manifest itself is signed with
+// both Ed25519 and ML-DSA-65 (Release.signatures) instead of P-256.
+export const RELEASE_FORMAT = 5;
+export const LEGACY_RELEASE_FORMAT = 4;
 
 export interface ReleaseCheckpoint {
   id: number;
@@ -53,7 +60,10 @@ export interface ReleaseCheckpoint {
   timestamp: string;
   previous_checkpoint_hash: string;
   checkpoint_hash: string;
+  /** The checkpoint's P-256 signature: up to and including the key transition */
   signature: string | null;
+  /** Since release format 5: the checkpoint's hybrid signatures */
+  signatures?: HybridSignatures;
 }
 
 export interface ReleaseManifest {
@@ -132,11 +142,16 @@ export interface EvidenceDocument {
   entries: EvidenceEntry[];
 }
 
+export type ReleaseSignatureAlgorithm = "ECDSA-P256-SHA256" | typeof HYBRID_ALGORITHM;
+
 export interface Release {
   id?: number;
   manifest: ReleaseManifest;
+  /** P-256 over the canonical manifest: release formats up to 4 */
   signature: string | null;
-  signatureAlgorithm: "ECDSA-P256-SHA256";
+  /** Ed25519 + ML-DSA-65 over the canonical manifest: release format 5 */
+  signatures?: HybridSignatures | null;
+  signatureAlgorithm: ReleaseSignatureAlgorithm;
   manifestSha256: string;
   evidence: EvidenceDocument[];
   excluded: Array<{ ca_id: number; fingerprint_sha256: string; reason: string }>;
@@ -178,6 +193,13 @@ export function trustPurposes(profile: CertificateProfile): TrustPurpose[] {
     : ["serverAuth", "clientAuth"];
 }
 
+/** Sign a format 5 manifest with the hybrid keys, which a hybrid checkpoint implies are configured. */
+async function signHybrid(env: Env, canonical: string): Promise<HybridSignatures> {
+  const keys = await loadLogKeys(env);
+  if (!keys) throw new Error("The checkpoint is signed with the hybrid log keys, but LOG_ED25519_SEED and LOG_MLDSA65_SEED are not configured");
+  return keys.sign(canonical);
+}
+
 async function signCanonical(env: Env, canonical: string): Promise<string | null> {
   if (!env.SIGNING_PRIVATE_KEY) {
     console.warn("SIGNING_PRIVATE_KEY not configured: trust store release is unsigned");
@@ -190,6 +212,7 @@ async function signCanonical(env: Env, canonical: string): Promise<string | null
 }
 
 export function releaseCheckpoint(cp: TransparencyCheckpoint): ReleaseCheckpoint {
+  const signatures = parseHybridSignatures(cp.signatures);
   return {
     id: cp.id,
     tree_size: cp.tree_size,
@@ -197,7 +220,8 @@ export function releaseCheckpoint(cp: TransparencyCheckpoint): ReleaseCheckpoint
     timestamp: cp.timestamp,
     previous_checkpoint_hash: cp.previous_checkpoint_hash,
     checkpoint_hash: cp.checkpoint_hash,
-    signature: cp.signature ?? null
+    signature: cp.signature ?? null,
+    ...(signatures ? { signatures } : {})
   };
 }
 
@@ -343,12 +367,14 @@ export async function buildRelease(
     subject: included[i].subject, fingerprint_sha256: d.fingerprint_sha256, pem: d.pem, trust_purposes: included[i].trust_purposes
   })));
 
+  const checkpoint = releaseCheckpoint(cp);
+  const hybrid = Boolean(checkpoint.signatures);
   const manifest: ReleaseManifest = {
     type: "openauthority-trust-store-release",
-    release_format: RELEASE_FORMAT,
+    release_format: hybrid ? RELEASE_FORMAT : LEGACY_RELEASE_FORMAT,
     version: MERKLE_TREE_VERSION,
     generatedAt: cp.timestamp,
-    checkpoint: releaseCheckpoint(cp),
+    checkpoint,
     rules,
     certificateCount: included.length,
     certificates: included,
@@ -359,8 +385,9 @@ export async function buildRelease(
 
   return {
     manifest,
-    signature: await signCanonical(env, canonical),
-    signatureAlgorithm: "ECDSA-P256-SHA256",
+    signature: hybrid ? null : await signCanonical(env, canonical),
+    signatures: hybrid ? await signHybrid(env, canonical) : null,
+    signatureAlgorithm: hybrid ? HYBRID_ALGORITHM : "ECDSA-P256-SHA256",
     manifestSha256: await sha256Hex(canonical),
     evidence,
     excluded
@@ -376,9 +403,10 @@ export async function buildRelease(
 function releaseStatements(env: Env, cp: TransparencyCheckpoint, release: Release, now: string) {
   return [
     env.DB.prepare(`
-      INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, signature, certificate_count, excluded, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO trust_store_releases (checkpoint_id, manifest, manifest_sha256, signature, signatures, certificate_count, excluded, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(cp.id, canonicalizeJSON(release.manifest), release.manifestSha256, release.signature,
+            release.signatures ? JSON.stringify(release.signatures) : null,
             release.manifest.certificateCount, JSON.stringify(release.excluded), now),
     ...release.evidence.map(doc =>
       env.DB.prepare(`
@@ -432,13 +460,14 @@ type ReleaseRead =
  * that it is whole: exactly one evidence document per listed certificate.
  */
 async function readRelease(env: Env, checkpointId?: number): Promise<ReleaseRead> {
+  await ensureSchema(env);   // signatures
   const row = await env.DB.prepare(`
-    SELECT id, manifest, manifest_sha256, signature, excluded
+    SELECT id, manifest, manifest_sha256, signature, signatures, excluded
     FROM trust_store_releases
     ${checkpointId === undefined ? "" : "WHERE checkpoint_id = ?"}
     ORDER BY checkpoint_id DESC LIMIT 1
   `).bind(...(checkpointId === undefined ? [] : [checkpointId]))
-    .first<{ id: number; manifest: string; manifest_sha256: string; signature: string | null; excluded: string | null }>();
+    .first<{ id: number; manifest: string; manifest_sha256: string; signature: string | null; signatures: string | null; excluded: string | null }>();
   if (!row) return { kind: "none" };
 
   const docs = await env.DB.prepare(`
@@ -459,7 +488,8 @@ async function readRelease(env: Env, checkpointId?: number): Promise<ReleaseRead
       id: row.id,
       manifest,
       signature: row.signature,
-      signatureAlgorithm: "ECDSA-P256-SHA256",
+      signatures: parseHybridSignatures(row.signatures),
+      signatureAlgorithm: row.signatures ? HYBRID_ALGORITHM : "ECDSA-P256-SHA256",
       manifestSha256: row.manifest_sha256,
       evidence: docs.results.map(d => JSON.parse(d.evidence)),
       excluded: row.excluded ? JSON.parse(row.excluded) : []
@@ -567,24 +597,52 @@ async function verifyP1363(publicKeyB64: string, sigB64: string, message: string
  * This cannot re-check the verification COUNT (the evidence carries only the
  * latest successful check of each target); monitors with the full log recompute that.
  */
+/**
+ * The keys to check a release's signatures with: the P-256 key (base64 SPKI)
+ * for release formats up to 4, the hybrid log keys for format 5, and the key
+ * transition's checkpoint id, if known: a release for that checkpoint or a
+ * later one signed only with P-256 is refused, so a P-256 forgery can't pass
+ * for a new release.
+ */
+export interface ReleaseVerificationKeys {
+  p256?: string;
+  logKeys?: HybridPublicKeys;
+  transitionCheckpointId?: number;
+}
+
 export async function verifyRelease(
-  release: Pick<Release, "manifest" | "signature" | "evidence">,
-  publicKeyB64?: string
+  release: Pick<Release, "manifest" | "signature" | "evidence"> & { signatures?: HybridSignatures | null },
+  keys?: string | ReleaseVerificationKeys
 ): Promise<{ valid: boolean; errors: string[] }> {
   const errors: string[] = [];
   const m = release.manifest;
+  const k: ReleaseVerificationKeys = typeof keys === "string" ? { p256: keys } : keys ?? {};
+  const cp = m.checkpoint;
+  const cpMsg = treeHeadMessage({
+    version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
+    timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash
+  });
 
-  if (publicKeyB64) {
-    if (!release.signature || !await verifyP1363(publicKeyB64, release.signature, canonicalizeJSON(m))) {
-      errors.push("Manifest signature does not verify");
+  if (m.release_format >= RELEASE_FORMAT) {
+    if (k.logKeys) {
+      const manifestProblem = await verifyHybrid(k.logKeys, release.signatures, canonicalizeJSON(m));
+      if (manifestProblem) errors.push(`Manifest signature does not verify: ${manifestProblem}`);
+      const cpProblem = await verifyHybrid(k.logKeys, cp.signatures, cpMsg);
+      if (cpProblem) errors.push(`Checkpoint signature does not verify: ${cpProblem}`);
+    } else if (k.p256) {
+      errors.push(`Release format ${m.release_format} is signed with the hybrid log keys (Ed25519 + ML-DSA-65), not P-256; their public keys are needed to verify it`);
     }
-    const cp = m.checkpoint;
-    const cpMsg = canonicalizeJSON({
-      version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
-      timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash
-    });
-    if (!cp.signature || !await verifyP1363(publicKeyB64, cp.signature, cpMsg)) {
-      errors.push("Checkpoint signature does not verify");
+  } else {
+    if (k.transitionCheckpointId !== undefined && cp.id >= k.transitionCheckpointId) {
+      errors.push(`Signed only with the P-256 key, but checkpoint ${cp.id} is not before the key transition (checkpoint ${k.transitionCheckpointId})`);
+    }
+    if (k.p256) {
+      if (!release.signature || !await verifyP1363(k.p256, release.signature, canonicalizeJSON(m))) {
+        errors.push("Manifest signature does not verify");
+      }
+      if (!cp.signature || !await verifyP1363(k.p256, cp.signature, cpMsg)) {
+        errors.push("Checkpoint signature does not verify");
+      }
     }
   }
   const cpHash = await sha256Hex(canonicalizeJSON({
