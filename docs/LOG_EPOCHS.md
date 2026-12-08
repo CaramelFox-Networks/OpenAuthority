@@ -10,7 +10,8 @@ current log or are listed there as retired. Anything else is reported as unexpla
 
 ## Log key
 
-The same key signs both epochs. Keeping the key is deliberate: the retired entries can only have been produced by the
+The same P-256 key signs both epochs. The log is moving to hybrid Ed25519 + ML-DSA-65 keys within epoch 1; that is a
+key transition, not a new epoch, and is described in [`LOG_KEYS.md`](LOG_KEYS.md). Keeping the key is deliberate: the retired entries can only have been produced by the
 holder of the current key, so the reset is attributable to the operator rather than to someone else.
 
 ```

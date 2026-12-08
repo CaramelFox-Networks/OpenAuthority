@@ -13,19 +13,41 @@
 import { Env } from "../types";
 import { createMerkleStore, getLatestTreeHead } from "../merkle";
 import { normalizeHeaders, validateDomainStrict } from "../utils";
-import { noteVerifierKey, tlogOrigin } from "../merkle/note";
+import { noteVerifierKey, ed25519NoteVerifierKey, tlogOrigin } from "../merkle/note";
+import { keyTransition } from "../merkle/checkpoints";
+import { HYBRID_ALGORITHM, keyId, loadLogKeys } from "../crypto/log-keys";
 
+/**
+ * The log's keys (docs/LOG_KEYS.md): the ECDSA P-256 key, which signed
+ * checkpoints and releases up to the key transition and still signs Rekor
+ * anchors, and the hybrid Ed25519 + ML-DSA-65 keys that sign from the
+ * transition on. `noteVerifierKey` is the key that signs new checkpoint notes.
+ */
 export async function handleGetPublicKey(env: Env, corsHeaders: Record<string, string>): Promise<Response> {
+  const origin = tlogOrigin(env);
+  const hybrid = await loadLogKeys(env);
+  const transition = await keyTransition(env);
+  const p256Note = env.SIGNING_PUBLIC_KEY ? await noteVerifierKey(origin, env.SIGNING_PUBLIC_KEY) : null;
+  const edNote = hybrid ? await ed25519NoteVerifierKey(origin, hybrid.publicKeys.ed25519) : null;
   return new Response(JSON.stringify({
     algorithm: "ECDSA-P256",
     format: "SPKI-Base64",
     publicKey: env.SIGNING_PUBLIC_KEY || null,
     canonicalization: "RFC8785-JCS",
     signatureAlgorithm: "ECDSA-P256-SHA256",
-    usage: "Verify signatures on tree heads, checkpoints, manifests, and snapshots",
-    // The same key, for the checkpoints' C2SP signed notes (the tlog mirror)
-    tlogOrigin: tlogOrigin(env),
-    noteVerifierKey: env.SIGNING_PUBLIC_KEY ? await noteVerifierKey(tlogOrigin(env), env.SIGNING_PUBLIC_KEY) : null
+    usage: transition
+      ? `Checkpoints and releases up to and including checkpoint ${transition.id} (the key transition), and Rekor anchors`
+      : "Verify signatures on tree heads, checkpoints, manifests, and snapshots, and Rekor anchors",
+    tlogOrigin: origin,
+    noteVerifierKey: transition && edNote ? edNote : p256Note,
+    logKeys: hybrid ? {
+      algorithm: HYBRID_ALGORITHM,
+      usage: "Both sign every checkpoint and release from the key transition on; a verifier requires both signatures",
+      ed25519: { publicKey: hybrid.publicKeys.ed25519, format: "raw, base64 (RFC 8032)", keyId: await keyId(hybrid.publicKeys.ed25519) },
+      "ml-dsa-65": { publicKey: hybrid.publicKeys["ml-dsa-65"], format: "raw, base64 (FIPS 204)", keyId: await keyId(hybrid.publicKeys["ml-dsa-65"]) },
+      noteVerifierKey: edNote
+    } : null,
+    keyTransition: transition ? { checkpointId: transition.id, checkpointHash: transition.checkpoint_hash } : null
   }, null, 2), {
     headers: { ...corsHeaders, "Content-Type": "application/json" }
   });

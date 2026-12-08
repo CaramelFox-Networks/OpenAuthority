@@ -45,6 +45,8 @@ class Reenrollment(unittest.TestCase):
         r = self.result(run(self.deployment(key=ec.generate_private_key(ec.SECP256R1())))[0])
         self.assertFalse(r.ok)
         self.assertIn("CA 11: a different key than CA 10", r.detail)
+        self.assertIn("CA 11: the new certificate's key or signature algorithm is not accepted "
+                      "(ECDSA P-256 keys are not accepted (use P-384))", r.detail)
 
     def test_a_certificate_with_the_key_but_not_signed_by_it_fails(self):
         # Someone with the old CA's public key but not its private key

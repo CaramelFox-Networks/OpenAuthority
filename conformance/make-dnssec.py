@@ -28,14 +28,15 @@ import dns.rrset  # noqa: E402
 
 def vector(name, z, doc, anchors=None):
     anchors = anchors or z.anchors()
-    status, detail = T.validate(doc, anchors)
+    with T.mock.patch.object(T.D, "ROOT_TRUST_ANCHORS", anchors):
+        status, detail, weak_links = M.assess_dns_evidence(doc)
     return {
         "name": name,
         "at": int(M.parse_iso(doc["captured_at"]).timestamp()),
         "qname": doc["responses"][0]["query"],
         "anchors": [{"keyTag": t, "algorithm": a, "digestType": d, "digest": h} for t, a, d, h in anchors],
         "messages": [doc["responses"][0]["response"]] + [e["response"] for e in doc.get("dnssec_chain", [])],
-        "monitor": {"status": status, "detail": detail},
+        "monitor": {"status": status, "detail": detail, "weak_links": weak_links},
     }
 
 
@@ -45,7 +46,8 @@ def replace_chain(doc, name, rtype, response):
 
 
 out = []
-for alg, root_alg, digest in [(8, 8, 2), (10, 8, 4), (13, 8, 1), (14, 13, 2), (15, 15, 2), (7, 5, 2), (16, 8, 2)]:
+for alg, root_alg, digest in [(8, 8, 2), (10, 8, 4), (13, 8, 1), (13, 8, 2), (14, 13, 2), (15, 15, 2), (15, 8, 1),
+                              (7, 5, 2), (16, 8, 2)]:
     z = T.SignedZones(alg=alg, root_alg=root_alg, ds_digest=digest)
     out.append(vector(f"algorithm {alg}, root {root_alg}, DS digest {digest}", z, z.evidence()))
 

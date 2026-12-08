@@ -24,17 +24,17 @@ describe("certificate profile: keys", () => {
   });
 
   it("falls back to OIDs it doesn't know, and sizes RSA-PSS keys", async () => {
-    const rsa = asn(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL], { rsaBits: 2048 }));
+    const rsa = asn(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL], { rsaBits: 3072 }));
     rsa.tbsCertificate.subjectPublicKeyInfo.algorithm.algorithm = "1.2.840.113549.1.1.10";
     rsa.signatureAlgorithm.algorithm = "1.2.3.4";
-    expect(keyInfo(rsa)).toEqual({ type: "RSA-PSS", bits: 2048, signature_algorithm: "1.2.3.4" });
+    expect(keyInfo(rsa)).toEqual({ type: "RSA-PSS", bits: 3072, signature_algorithm: "1.2.3.4" });
 
     const ec = asn(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL]));
     ec.tbsCertificate.subjectPublicKeyInfo.algorithm.parameters =
       new asn1js.ObjectIdentifier({ value: "1.3.36.3.3.2.8.1.1.7" }).toBER();     // brainpoolP256r1
     expect(keyInfo(ec).curve).toBe("1.3.36.3.3.2.8.1.1.7");
     ec.tbsCertificate.subjectPublicKeyInfo.algorithm.algorithm = "1.2.3.5";
-    expect(keyInfo(ec)).toEqual({ type: "1.2.3.5", signature_algorithm: "ecdsa-with-SHA256" });
+    expect(keyInfo(ec)).toEqual({ type: "1.2.3.5", signature_algorithm: "ecdsa-with-SHA384" });
   });
 });
 

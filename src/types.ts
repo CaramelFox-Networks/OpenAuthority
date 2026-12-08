@@ -11,6 +11,7 @@
  */
 
 import { D1Database, Queue, R2Bucket } from "@cloudflare/workers-types/experimental";
+import type { WeakLink } from "./dnssec";
 
 export interface Env {
   DB: D1Database;
@@ -36,6 +37,9 @@ export interface Env {
   SIGNING_PRIVATE_KEY?: string;
   SIGNING_PUBLIC_KEY?: string;
   SIGNING_PUBLIC_KEY_PEM?: string; 
+  /** Hybrid log keys (src/crypto/log-keys.ts, docs/LOG_KEYS.md): 32-byte seeds, base64 */
+  LOG_ED25519_SEED?: string;
+  LOG_MLDSA65_SEED?: string;
   TIMESTAMP_SERVICE_URL?: string;
   REKOR_URL?: string;
   /** "report" = log name-constraint re-evaluation results without changing data. Default: enforce. */
@@ -114,7 +118,13 @@ export interface VerificationResult {
  * unsupported: signed only with algorithms WebCrypto lacks (Ed448), so not checked.
  * invalid: a signed zone, but no answer validated (the check fails).
  */
-export interface DnssecStatus { status: "proven" | "unsigned" | "unsupported" | "invalid"; detail?: string }
+export interface DnssecStatus {
+  /** "weak": validates to the root, but a zone below the TLD uses a weak algorithm (src/dnssec.ts) */
+  status: "proven" | "weak" | "unsigned" | "unsupported" | "invalid";
+  detail?: string;
+  /** For "proven" and "weak" (evidence since December 2026): every weak link of the chain, the TLD and root included */
+  weak_links?: WeakLink[];
+}
 
 /** One DNSKEY or DS answer of a DNSSEC chain, as a resolver returned it. */
 export interface DnssecChainEntry {

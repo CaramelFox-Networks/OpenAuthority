@@ -7,7 +7,7 @@ import { createTestD1 } from "../helpers/d1";
 import { insertCA, eligibleHistory, signingKeys, TestCA } from "../helpers/log";
 import { V4_ALL } from "../helpers/certs";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
-import { publishLatestRelease, verifyRelease, RELEASE_FORMAT } from "../../src/trust/release";
+import { publishLatestRelease, verifyRelease, LEGACY_RELEASE_FORMAT } from "../../src/trust/release";
 import { handleExport, handleExportRoutes, parseExportFilter, DEFAULT_EXPORT_FILTER } from "../../src/routes/exports";
 
 // Release format 4 (IP scope, trust purposes), export filters, and the purpose-restricted formats.
@@ -36,7 +36,7 @@ const fp = (...cas: TestCA[]) => cas.map(c => c.fingerprint_sha256).sort();
 describe("release format 4", () => {
   it("records each CA's IP scope and trust purposes, and verifies them offline", async () => {
     const r = (await publishLatestRelease(env))!;
-    expect(r.manifest.release_format).toBe(RELEASE_FORMAT);
+    expect(r.manifest.release_format).toBe(LEGACY_RELEASE_FORMAT);
     const by = Object.fromEntries(r.manifest.certificates.map(c => [c.ca_id, c]));
     expect(by[excluded.id]).toMatchObject({ ip_scope: "excluded", trust_purposes: ["serverAuth", "clientAuth"] });
     expect(by[open.id]).toMatchObject({ ip_scope: "unconstrained", trust_purposes: ["serverAuth", "clientAuth"] });

@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import { createTestD1 } from "./helpers/d1";
-import { insertCA, eligibleHistory, signingKeys, TestCA } from "./helpers/log";
+import { insertCA, eligibleHistory, signingKeys, hybridSeeds, TestCA } from "./helpers/log";
 import { makeCA, V4_ALL, V6_ALL } from "./helpers/certs";
 import { createCheckpoint } from "../src/merkle/checkpoints";
 import { publishLatestRelease } from "../src/trust/release";
@@ -135,6 +135,34 @@ describe("responses match their schemas", () => {
     check("error", await get("/transparency/checkpoint/x", 400));
   });
 
+  it("after the key transition: hybrid signatures and release format 5", async () => {
+    a = await insertCA(db, { dns: "a.example", serial: "01" });
+    await eligibleHistory(env, a);
+    await createCheckpoint(env);
+    Object.assign(env, hybridSeeds());
+    const b = await insertCA(db, { dns: "b.example", serial: "02" });
+    await eligibleHistory(env, b);
+    await createCheckpoint(env);      // the transition: P-256 and hybrid
+    await eligibleHistory(env, a);
+    await createCheckpoint(env);      // hybrid only
+    await publishLatestRelease(env);
+    const pk = await get("/public-key");
+    expect(pk.logKeys.algorithm).toBe("Ed25519+ML-DSA-65");
+    expect(pk.keyTransition.checkpointId).toBe(2);
+    const head = await get("/transparency/tree-head");
+    check("tree-head", head);
+    expect(head.signature).toBeUndefined();
+    expect(Object.keys(head.signatures)).toEqual(["ed25519", "ml-dsa-65"]);
+    const list = await get("/transparency/checkpoints");
+    expect(list.checkpoints.map((c: any) => [Boolean(c.signature), Boolean(c.signatures)]))
+      .toEqual([[false, true], [true, true], [true, false]]);
+    for (const cp of list.checkpoints) check("checkpoint", cp);
+    const exp = await get("/export?format=json");
+    expect(exp.release.manifest.release_format).toBe(5);
+    expect(exp.release.signatureAlgorithm).toBe("Ed25519+ML-DSA-65");
+    check("release", exp.release);
+  });
+
   it("the log and CAs", async () => {
     await populate();
     const logs = await get("/audit-log?limit=100");
@@ -177,7 +205,7 @@ describe("responses match their schemas", () => {
 
   it("pre-check reports", async () => {
     const form = new FormData();
-    form.append("certificate", new File([await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 })], "ca.pem"));
+    form.append("certificate", new File([await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 3072 })], "ca.pem"));
     const res = await v2("/precheck", { method: "POST", body: form, headers: { "CF-Connecting-IP": "192.0.2.1" } });
     const body = await res.json() as any;
     expect(body.checks.length).toBeGreaterThan(2);

@@ -23,6 +23,7 @@ import { ParsedCertificate, NameConstraints, BasicConstraints, KeyInfo, IpScope 
 import { MAX_NAME_CONSTRAINTS } from "./config/constants";
 import { ipRangeFromConstraintBytes, parseCIDR, rangeCovers } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
+import { caKeyPolicyProblem, CA_KEY_POLICY } from "./certificates/key-policy";
 
 // OID for Name Constraints extension
 const NAME_CONSTRAINTS_OID = "2.5.29.30";
@@ -136,6 +137,21 @@ export async function assertSelfSignedRoot(cert: x509.X509Certificate): Promise<
     throw new Error(
       "Certificate's Key Usage extension does not allow keyCertSign, so it cannot sign certificates " +
       "(RFC 5280 Section 4.2.1.3)."
+    );
+  }
+}
+
+/**
+ * The CA's key and signature algorithm must be ones the trust store accepts
+ * (src/certificates/key-policy.ts, docs/CA_POLICY.md). Stored CAs are held to
+ * it too: the constraint re-evaluation job re-parses them on every cron run.
+ */
+export function assertKeyPolicy(der: ArrayBuffer): void {
+  const problem = caKeyPolicyProblem(der);
+  if (problem) {
+    throw new Error(
+      `Certificate's key or signature algorithm is not accepted: ${problem}. ` +
+      `The trust store accepts ${CA_KEY_POLICY} (docs/CA_POLICY.md).`
     );
   }
 }
@@ -435,6 +451,7 @@ export async function parseCertificate(certData: string | Uint8Array<ArrayBuffer
     );
   }
 
+  assertKeyPolicy(cert.rawData);
   await assertSelfSignedRoot(cert);
 
   // Use properly parsed Name Constraints

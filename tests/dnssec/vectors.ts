@@ -17,9 +17,10 @@ describe("DNSSEC vectors (agree with the monitor)", () => {
         // Ed448 isn't in WebCrypto: not validated here, and reported as unsupported
         await expect(result).rejects.toThrow("verifies the signature (alg 16)");
         expect(validator.hasSupportedSignature(v.qname, T_TXT)).toBe(false);
-      } else if (v.monitor.status === "proven") {
+      } else if (v.monitor.status === "proven" || v.monitor.status === "weak") {
         expect(await result).toBe(zone);
         expect(validator.hasSupportedSignature(v.qname, T_TXT)).toBe(true);
+        expect(validator.weakLinks(zone)).toEqual(v.monitor.weak_links);
       } else if (v.monitor.status === "unsigned") {
         await expect(result).rejects.toThrow(`${v.qname} type 16: unsigned`);
       } else {

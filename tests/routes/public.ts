@@ -23,8 +23,10 @@ function env() {
   return {
     SIGNING_PUBLIC_KEY: "PUBKEY",
     DB: {
-      prepare: () => ({
-        first: async () => ({
+      batch: async () => [],
+      prepare: (sql: string) => ({
+        all: async () => ({ results: [] }),
+        first: async () => /signatures IS NOT NULL/.test(sql) ? null : ({
           checkpoint_hash: "CHECKPOINT",
         }),
       }),

@@ -77,6 +77,9 @@ Which CAs are trusted is derived from that log, so trust store exports are deter
 verifiable.
 
 To be accepted, a CA must:
+- use a modern key and signature algorithm: RSA of at least 3072 bits signing with SHA-256, SHA-384 or SHA-512
+  (PKCS#1 v1.5 or PSS), or ECDSA P-384 signing with SHA-384. No P-256, SHA-1, Ed25519 or anything a root program
+  wouldn't accept ([docs/CA_POLICY.md](docs/CA_POLICY.md)). CAs already enrolled are held to it too;
 - be a self-signed root: its issuer is its subject, it is signed with its own key, and a Key Usage extension, if it has
   one, allows keyCertSign (the signature proves the uploader holds the key);
 - mark its Name Constraints extension critical;
@@ -121,7 +124,7 @@ for everything; use them only where you restrict purposes yourself.
 | Parameter | Values |
 |---|---|
 | `ip_scope` | `bounded` (default), or `any` for every CA in the release |
-| `dnssec` | `any` (default), or `proven` for only CAs whose every domain is DNSSEC-proven |
+| `dnssec` | `any` (default), or `proven` for only CAs whose every domain is DNSSEC-proven (a zone signed with a weak algorithm, such as ECDSA P-256, is not) |
 | `purpose` | `any` (default), or `email` for only CAs trusted for S/MIME |
 
 For example `?format=pem&ip_scope=any` is every CA. The signed release always covers every CA; an export is a subset
@@ -133,7 +136,8 @@ Other formats: `zip` (each certificate, both restricted formats, the signed mani
 
 To verify a release before using it:
 
-1. Check the manifest signature with the log key, pinned in [`monitor/known-epochs.json`](monitor/known-epochs.json).
+1. Check the manifest signature with the log keys, pinned in [`monitor/known-epochs.json`](monitor/known-epochs.json):
+   both Ed25519 and ML-DSA-65 for release format 5 ([`docs/LOG_KEYS.md`](docs/LOG_KEYS.md)), P-256 before it.
 2. Check that its checkpoint is signed, chained and anchored in Rekor.
 3. Check each CA's log entries against the checkpoint root with their inclusion proofs.
 
@@ -353,6 +357,10 @@ signing keys as secrets (`SIGNING_PRIVATE_KEY`, PKCS#8 base64; `SIGNING_PUBLIC_K
 wrangler secret put SIGNING_PRIVATE_KEY
 wrangler secret put SIGNING_PUBLIC_KEY
 ```
+
+The log moves to hybrid Ed25519 + ML-DSA-65 keys (`LOG_ED25519_SEED`, `LOG_MLDSA65_SEED`, generated with
+`scripts/generate-log-keys.py`); the P-256 key cross-signs the transition and keeps signing Rekor anchors. See
+[docs/LOG_KEYS.md](docs/LOG_KEYS.md) for the procedure.
 
 Create the queue the per-CA checks run on (once, before the first deploy). Each cron run queues the CAs that are due,
 and each is checked in its own invocation. Without the queue bindings in `wrangler.toml`, up to 20 CAs are checked

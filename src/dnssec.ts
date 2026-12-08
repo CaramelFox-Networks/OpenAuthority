@@ -18,6 +18,11 @@
 // Signature algorithms: RSA/SHA-1 (5, 7), RSA/SHA-256 (8), RSA/SHA-512 (10),
 // ECDSA P-256 (13) and P-384 (14), Ed25519 (15). Ed448 (16) is not available
 // in WebCrypto; an answer signed only with it is reported as unsupported.
+//
+// Weak links: a chain that validates can still rest on algorithms this
+// project no longer trusts (weakLinks): RSA/SHA-1 (5, 7), ECDSA P-256 (13),
+// RSA keys under 2048 bits, and DS records whose only matching digest is
+// SHA-1. docs/VERIFICATION_EVIDENCE.md says how they affect a check's status.
 
 /** IANA root zone KSKs as DS data: KSK-2017 and KSK-2024 (data.iana.org/root-anchors). */
 export const ROOT_TRUST_ANCHORS: readonly TrustAnchor[] = [
@@ -33,6 +38,37 @@ const DNSKEY_ZONE = 0x0100, DNSKEY_REVOKE = 0x0080;
 const SUPPORTED_ALGORITHMS = new Set([5, 7, 8, 10, 13, 14, 15]);
 
 export class DnssecError extends Error {}
+
+/** A zone of a validated chain that relies on an algorithm this project considers weak. */
+export interface WeakLink { zone: string; problem: string }
+
+/** Whether a zone is below the TLD: one the domain's owner (or a registrar for them) runs. */
+export const isOwnZone = (zone: string) => zone !== "." && zone.includes(".");
+
+export const MIN_DNSSEC_RSA_BITS = 2048;
+
+/** Why a DNSKEY is weak, or null. */
+export function dnskeyWeakness(rdata: Uint8Array): string | null {
+  const alg = rdata[3];
+  switch (alg) {
+    case 1: return "RSA/MD5 (alg 1)";
+    case 3: case 6: return `DSA (alg ${alg})`;
+    case 5: case 7: return `RSA/SHA-1 (alg ${alg})`;
+    case 12: return "GOST (alg 12)";
+    case 13: return "ECDSA P-256 (alg 13)";
+    case 8: case 10: {
+      // RFC 3110: exponent length (1 byte, or 0 then 2 bytes), exponent, modulus
+      const key = rdata.subarray(4);
+      const [elen, off] = key[0] === 0 ? [u16(key, 1), 3] : [key[0], 1];
+      const modulus = key.subarray(off + elen);
+      let i = 0;
+      while (i < modulus.length && modulus[i] === 0) i++;
+      const bits = i === modulus.length ? 0 : (modulus.length - i - 1) * 8 + (32 - Math.clz32(modulus[i]));
+      return bits < MIN_DNSSEC_RSA_BITS ? `RSA key of ${bits} bits (alg ${alg})` : null;
+    }
+    default: return null;
+  }
+}
 
 interface RR {
   name: string;         // lower case, no trailing dot; "" is the root
@@ -204,6 +240,9 @@ interface RRset { class: number; rdatas: Uint8Array[]; sigs: RRSIG[] }
 export class DnssecValidator {
   private pool = new Map<string, RRset>();
   private keys = new Map<string, Uint8Array[]>();
+  /** Per validated zone: the DS digest types that matched one of its keys, and its parent */
+  private dsTypes = new Map<string, Set<number>>();
+  private parentOf = new Map<string, string>();
 
   constructor(messages: Uint8Array[], private at: number, private anchors: readonly TrustAnchor[] = ROOT_TRUST_ANCHORS) {
     for (const m of messages) {
@@ -271,6 +310,8 @@ export class DnssecValidator {
     const dnskeys = this.rrset(zone, T_DNSKEY).rdatas.filter(k => k.length > 4 && k[2] === 3);
     if (dnskeys.length === 0) throw new DnssecError(`no DNSKEY for ${show(zone)} in the chain`);
     const trusted: Uint8Array[] = [];
+    const digests = new Set<number>();
+    let parent: string | null = null;
     if (zone === "") {
       for (const k of dnskeys) {
         for (const a of this.anchors) {
@@ -281,10 +322,13 @@ export class DnssecValidator {
     } else {
       const ds = this.rrset(zone, T_DS);
       if (ds.rdatas.length === 0) throw new DnssecError(`no DS for ${zone} in the chain`);
-      const parent = await this.verifyDS(zone, depth);
+      parent = await this.verifyDS(zone, depth);
       for (const d of ds.rdatas) {
         for (const k of dnskeys) {
-          if (keyTag(k) === u16(d, 0) && k[3] === d[2] && await dsDigest(zone, k, d[3]) === hex(d.subarray(4))) trusted.push(k);
+          if (keyTag(k) === u16(d, 0) && k[3] === d[2] && await dsDigest(zone, k, d[3]) === hex(d.subarray(4))) {
+            trusted.push(k);
+            digests.add(d[3]);
+          }
         }
       }
       if (trusted.length === 0) throw new DnssecError(`no DNSKEY of ${zone} matches its DS in ${show(parent)}`);
@@ -293,7 +337,30 @@ export class DnssecValidator {
     const flags = (k: Uint8Array) => u16(k, 0);
     const keys = dnskeys.filter(k => (flags(k) & DNSKEY_ZONE) && !(flags(k) & DNSKEY_REVOKE));
     this.keys.set(zone, keys);
+    this.dsTypes.set(zone, digests);
+    if (parent !== null) this.parentOf.set(zone, parent);
     return keys;
+  }
+
+  /**
+   * The weak links of the chain that validated `signer` (as validate()
+   * returned it), from the signer up to the root: each zone's keys that use a
+   * weak algorithm, and a DS whose only matching digest is SHA-1. Every key
+   * in a zone's DNSKEY set counts, since a validator accepts a signature by
+   * any of them.
+   */
+  weakLinks(signer: string): WeakLink[] {
+    const out: WeakLink[] = [];
+    for (let zone: string | undefined = signer; zone !== undefined; zone = this.parentOf.get(zone)) {
+      const problems = new Set<string>();
+      for (const k of this.keys.get(zone) ?? []) {
+        const p = dnskeyWeakness(k);
+        if (p) problems.add(p);
+      }
+      if (zone !== "" && ![...this.dsTypes.get(zone) ?? []].some(t => t !== 1)) problems.add("DS digest SHA-1 only");
+      for (const problem of [...problems].sort()) out.push({ zone: show(zone), problem });
+    }
+    return out;
   }
 
   /** A DS RRset is signed by an ancestor zone (the parent side of the cut). */

@@ -34,7 +34,7 @@ async function precheck(file: string | null, ip = "192.0.2.1") {
 const caCount = () => (db.raw.prepare("SELECT COUNT(*) AS n FROM certificate_authorities").get() as any).n;
 const logCount = () => (db.raw.prepare("SELECT COUNT(*) AS n FROM verification_log").get() as any).n;
 const statuses = (body: any) => body.checks.map((c: any) => `${c.check}${c.target ? `:${c.target}` : ""}=${c.status}`);
-const rsaCA = (permitted: any[], excluded = [V4_ALL, V6_ALL]) => makeCA(permitted, excluded, { rsaBits: 2048 });
+const rsaCA = (permitted: any[], excluded = [V4_ALL, V6_ALL]) => makeCA(permitted, excluded, { rsaBits: 3072 });
 
 describe("upload pre-check", () => {
   it("passes a certificate that would be enrolled, and stores nothing", async () => {
@@ -113,6 +113,35 @@ describe("upload pre-check", () => {
     vi.mocked(verifyDNSTXT).mockResolvedValue({ success: true, resolverResults: [], dnssec: { status: "unsupported" } } as any);
     r = await precheck(pem);
     expect(r.body.checks.find((c: any) => c.check === "dnssec").message).toMatch(/is unsupported/);
+  });
+
+  it("warns about weak DNSSEC: the domain's own zones (weak, with how to fix it) or the TLD (only a warning)", async () => {
+    const tld = { zone: "org", problem: "ECDSA P-256 (alg 13)" };
+    vi.mocked(verifyDNSTXT).mockImplementation(async (d: string) => ({ success: true, resolverResults: [],
+      dnssec: d === "example.com"
+        ? { status: "weak", detail: "x", weak_links: [{ zone: "example.com", problem: "ECDSA P-256 (alg 13)" }] }
+        : { status: "proven", weak_links: [tld] } }) as any);
+    const r = await precheck(await rsaCA([{ dns: "example.com" }, { dns: "example.org" }]));
+    const com = r.body.checks.find((c: any) => c.check === "dnssec" && c.target === "example.com");
+    expect(com).toMatchObject({ status: "warn", fix: expect.stringMatching(/ECDSA P-384 \(algorithm 14\)/),
+      message: "The TXT answer validates with DNSSEC, but this domain's own zones use weak algorithms: " +
+               "example.com: ECDSA P-256 (alg 13). It counts as weak, not proven." });
+    const org = r.body.checks.filter((c: any) => c.check === "dnssec" && c.target === "example.org");
+    expect(org.map((c: any) => c.status)).toEqual(["warn", "pass"]);
+    expect(org[0].message).toBe("DNSSEC above this domain relies on weak algorithms: org: ECDSA P-256 (alg 13). Only the " +
+                                "operators of those zones can change that; this domain's status doesn't depend on it.");
+    expect(r.body.ok).toBe(true);
+
+    // Without recorded weak links (none to name)
+    vi.mocked(verifyDNSTXT).mockResolvedValue({ success: true, resolverResults: [], dnssec: { status: "weak" } } as any);
+    const w = await precheck(await rsaCA([{ dns: "example.com" }]));
+    expect(w.body.checks.find((c: any) => c.check === "dnssec").message).toMatch(/own zones use weak algorithms: \. It counts/);
+
+    // A log that requires DNSSEC for new CAs refuses a weak domain
+    env.REQUIRE_DNSSEC_FOR_NEW_CAS = "true";
+    const req = await precheck(await rsaCA([{ dns: "example.com" }]));
+    expect(req.body.checks.find((c: any) => c.check === "dnssec").message).toMatch(/example.com is weak/);
+    expect(req.body.ok).toBe(false);
   });
 
   it("explains a certificate it can't read", async () => {

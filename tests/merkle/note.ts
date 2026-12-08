@@ -2,12 +2,57 @@ import { describe, it, expect } from "vitest";
 import { createPublicKey, generateKeyPairSync, verify as nodeVerify, sign as nodeSign, createHash } from "node:crypto";
 import {
   checkpointBody, noteVerifierKey, p1363ToDer, derToP1363, signCheckpointNote, verifyCheckpointNote,
-  tlogOrigin, noteKeyId, DEFAULT_TLOG_ORIGIN
+  tlogOrigin, noteKeyId, DEFAULT_TLOG_ORIGIN, ed25519NoteVerifierKey, ed25519NoteKeyId
 } from "../../src/merkle/note";
-import { signingKeys } from "../helpers/log";
+import { signingKeys, hybridSeeds } from "../helpers/log";
+import { loadLogKeys } from "../../src/crypto/log-keys";
 
 const ROOT = "a".repeat(64);
 const unb64 = (s: string) => Buffer.from(s, "base64");
+
+describe("Ed25519 checkpoint notes (after the key transition)", () => {
+  it("signs a note that an independent Ed25519 verifier accepts (type 0x01, C2SP key ID)", async () => {
+    const env = { ...hybridSeeds(), TLOG_ORIGIN: "tlog.example" } as any;
+    const keys = (await loadLogKeys(env))!;
+    const note = (await signCheckpointNote(env, 42, ROOT, { ed25519: keys }))!;
+    const sep = note.lastIndexOf("\n\n");
+    const body = note.slice(0, sep + 1);
+    const [dash, name, sigB64] = note.slice(sep + 2).trimEnd().split(" ");
+    expect([dash, name]).toEqual(["—", "tlog.example"]);
+    const pub = unb64(keys.publicKeys.ed25519);
+    const id = createHash("sha256").update(Buffer.concat([Buffer.from("tlog.example\n"), Buffer.from([0x01]), pub])).digest().subarray(0, 4);
+    const sig = unb64(sigB64);
+    expect(sig.subarray(0, 4)).toEqual(id);
+    expect(Buffer.from(await ed25519NoteKeyId("tlog.example", pub))).toEqual(id);
+    const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), pub]);
+    expect(nodeVerify(null, Buffer.from(body), createPublicKey({ key: spki, format: "der", type: "spki" }), sig.subarray(4))).toBe(true);
+    expect(await ed25519NoteVerifierKey("tlog.example", keys.publicKeys.ed25519))
+      .toBe(`tlog.example+${id.toString("hex")}+${Buffer.concat([Buffer.from([1]), pub]).toString("base64")}`);
+    expect(await verifyCheckpointNote(note, "tlog.example", { ed25519: keys.publicKeys.ed25519 })).toEqual({ treeSize: 42, rootHash: ROOT });
+  });
+
+  it("skips other keys' lines and refuses a bad signature", async () => {
+    const env = { ...hybridSeeds(), TLOG_ORIGIN: "tlog.example" } as any;
+    const keys = (await loadLogKeys(env))!;
+    const other = (await loadLogKeys({ ...hybridSeeds(3) } as any))!;
+    const ed = { ed25519: keys.publicKeys.ed25519 };
+    const note = (await signCheckpointNote(env, 7, ROOT, { ed25519: keys }))!;
+    const foreign = (await signCheckpointNote({ ...env }, 7, ROOT, { ed25519: other }))!;
+    const [body, mine] = note.split("\n\n");
+    const theirs = foreign.split("\n\n")[1];
+    // Lines by another origin or another key are skipped
+    const both = `${body}\n\n— other.example ${mine.split(" ")[2]}${theirs}${mine}`;
+    expect((await verifyCheckpointNote(both, "tlog.example", ed)).treeSize).toBe(7);
+    await expect(verifyCheckpointNote(`${body}\n\n${theirs}`, "tlog.example", ed)).rejects.toThrow(/no signature by this log's key/);
+    // Our key ID with a wrong or truncated signature
+    const raw = unb64(mine.split(" ")[2].trim());
+    const flipped = Buffer.from(raw); flipped[10] ^= 1;
+    await expect(verifyCheckpointNote(`${body}\n\n— tlog.example ${flipped.toString("base64")}\n`, "tlog.example", ed)).rejects.toThrow(/does not verify/);
+    await expect(verifyCheckpointNote(`${body}\n\n— tlog.example ${raw.subarray(0, 40).toString("base64")}\n`, "tlog.example", ed)).rejects.toThrow(/does not verify/);
+    // Neither key: nothing is signed
+    expect(await signCheckpointNote({ TLOG_ORIGIN: "tlog.example" } as any, 7, ROOT, { ecdsa: true })).toBeNull();
+  });
+});
 
 describe("C2SP checkpoint notes", () => {
   it("formats the body as origin, size and base64 root", () => {

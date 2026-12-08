@@ -14,7 +14,8 @@ import { Env } from "../types";
 import { TransparencyCheckpoint } from "../merkle/types";
 import { checkpointAsTreeHead } from "../merkle/checkpoints";
 import { computeLeafHash } from "../merkle/tree";
-import { signCheckpointNote, tlogOrigin, noteVerifierKey } from "../merkle/note";
+import { signCheckpointNote, tlogOrigin, noteVerifierKey, ed25519NoteVerifierKey } from "../merkle/note";
+import { loadLogKeys } from "../crypto/log-keys";
 import { canonicalEntry, LogEntryRow } from "../trust/log-eligibility";
 import { ensureSchema } from "../db/schema";
 
@@ -29,7 +30,8 @@ import { ensureSchema } from "../db/schema";
 //   tile/<L>/<N>[.p/<W>]        hash tiles: 256 hashes of level-8L subtrees
 //   tile/entries/<N>[.p/<W>]    entry bundles: each entry's canonical JSON, uint16 length-prefixed
 //   checkpoint.json             the same checkpoint as the API's signed tree head (JSON)
-//   public-key.txt              the note verifier key, and the key as SPKI
+//   public-key.txt              the verifier key of the key that signs the checkpoint note, then
+//                               that key (Ed25519 raw, base64, after the key transition; P-256 SPKI before)
 //
 // Full tiles never change. A partial tile is written for every checkpoint
 // size and kept, so every published checkpoint stays verifiable. The tiles
@@ -142,7 +144,9 @@ async function latestNotedCheckpoint(env: Env): Promise<TransparencyCheckpoint |
   await ensureSchema(env);   // note
   const cp = await env.DB.prepare("SELECT * FROM transparency_checkpoints ORDER BY id DESC LIMIT 1").first<TransparencyCheckpoint>();
   if (!cp || cp.note) return cp;
-  const note = await signCheckpointNote(env, cp.tree_size, cp.root_hash);
+  // Signed as the checkpoint itself was: P-256 before the key transition, Ed25519 (and P-256 at the transition) from it on
+  const note = await signCheckpointNote(env, cp.tree_size, cp.root_hash,
+    { ecdsa: !cp.signatures || Boolean(cp.signature), ed25519: cp.signatures ? await loadLogKeys(env) : null });
   if (!note) return null;
   await env.DB.prepare("UPDATE transparency_checkpoints SET note = ? WHERE id = ? AND note IS NULL").bind(note, cp.id).run();
   return { ...cp, note };
@@ -191,9 +195,14 @@ export async function runTlogMirror(env: Env, maxObjects = MAX_OBJECTS_PER_RUN):
   await bucket.put("checkpoint.json", JSON.stringify(head, null, 2), {
     httpMetadata: { contentType: "application/json", cacheControl: "public, max-age=10" }
   });
-  if (env.SIGNING_PUBLIC_KEY) {
-    await bucket.put("public-key.txt",
-      `${await noteVerifierKey(tlogOrigin(env), env.SIGNING_PUBLIC_KEY)}\n${env.SIGNING_PUBLIC_KEY}\n`,
+  const hybrid = cp.signatures ? await loadLogKeys(env) : null;
+  const keyFile = hybrid
+    ? `${await ed25519NoteVerifierKey(tlogOrigin(env), hybrid.publicKeys.ed25519)}\n${hybrid.publicKeys.ed25519}\n`
+    : env.SIGNING_PUBLIC_KEY
+      ? `${await noteVerifierKey(tlogOrigin(env), env.SIGNING_PUBLIC_KEY)}\n${env.SIGNING_PUBLIC_KEY}\n`
+      : null;
+  if (keyFile) {
+    await bucket.put("public-key.txt", keyFile,
       { httpMetadata: { contentType: "text/plain; charset=utf-8", cacheControl: "public, max-age=3600" } });
   }
   // Last: the checkpoint makes the new tiles reachable.

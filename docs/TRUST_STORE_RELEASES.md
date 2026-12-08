@@ -57,10 +57,10 @@ never eligible. The evidence of a re-enrolled CA includes its predecessors' entr
   "id": 12,
   "manifest": {                       // signed; see below
     "type": "openauthority-trust-store-release",
-    "release_format": 4,
+    "release_format": 5,
     "version": "1.0.0",
     "generatedAt": "<checkpoint timestamp>",
-    "checkpoint": { "id", "tree_size", "root_hash", "timestamp", "previous_checkpoint_hash", "checkpoint_hash", "signature" },
+    "checkpoint": { "id", "tree_size", "root_hash", "timestamp", "previous_checkpoint_hash", "checkpoint_hash", "signature", "signatures"? },
     "rules": { "minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48 },
     "certificateCount": 2,
     "certificates": [
@@ -72,8 +72,9 @@ never eligible. The evidence of a re-enrolled CA includes its predecessors' entr
     "contentHash": "<SHA-256 of the PEM bundle>",
     "canonicalization": "RFC8785-JCS"
   },
-  "signature": "<ECDSA P-256, IEEE P1363, base64, over JCS(manifest)>",
-  "signatureAlgorithm": "ECDSA-P256-SHA256",
+  "signature": null,                  // format 4 and earlier: ECDSA P-256, IEEE P1363, base64, over JCS(manifest)
+  "signatures": { "ed25519": "<base64>", "ml-dsa-65": "<base64>" },   // format 5: both over JCS(manifest)
+  "signatureAlgorithm": "Ed25519+ML-DSA-65",                           // format 4: "ECDSA-P256-SHA256"
   "manifestSha256": "<SHA-256 of JCS(manifest)>",
   "evidence": [
     {
@@ -92,12 +93,26 @@ never eligible. The evidence of a re-enrolled CA includes its predecessors' entr
 fingerprint, each as `# Subject: …\n# Fingerprint: …\n<PEM>`, joined by a blank line. Every export response carries
 `X-Release-Id`, `X-Manifest-SHA256`, `X-Checkpoint-Id`, `X-Tree-Size` and `X-Tree-Root` headers.
 
+## Release format 5
+
+Release format 5 is signed with the hybrid log keys ([`LOG_KEYS.md`](LOG_KEYS.md)) instead of P-256: `signature` is
+`null`, `signatures` holds an Ed25519 and an ML-DSA-65 signature over `JCS(manifest)`, and the manifest's
+`checkpoint` carries the checkpoint's own hybrid `signatures`. The first release for a checkpoint signed with the
+hybrid keys is format 5. Releases before the key transition stay format 4, and their P-256 signature counts only for
+checkpoints before it. Nothing else changed from format 4.
+
 ## DNSSEC status
 
 Since release format 3, each certificate says what DNSSEC proves about its domains. Each domain's `status` is what the
-evidence of its latest successful check records (`proven`, `unsigned`, `unsupported`, or `not recorded` for evidence
-from before December 2026); see [`VERIFICATION_EVIDENCE.md`](VERIFICATION_EVIDENCE.md). The CA's `status` is `proven`
-when every domain is, `partial` when some are, and `none` otherwise (including a CA constrained to IP ranges only).
+evidence of its latest successful check records (`proven`, `weak`, `unsigned`, `unsupported`, or `not recorded` for
+evidence from before December 2026); see [`VERIFICATION_EVIDENCE.md`](VERIFICATION_EVIDENCE.md). The CA's `status` is
+`proven` when every domain is, `partial` when some are, and `none` otherwise (including a CA constrained to IP ranges
+only). A `weak` domain validated, but through a weak algorithm in its own zones ([`CA_POLICY.md`](CA_POLICY.md)), so
+it doesn't count as proven.
+
+A domain whose evidence records weak links has them in `weak_links` (`[{ "zone", "problem" }]`): for a `proven`
+domain, weak algorithms at its TLD or the root, shown as a warning. `/api/release/summary` carries each domain's
+status and weak links too.
 
 A relying party can prefer, or require, CAs whose status is `proven`: their domain checks validated from the IANA root
 down, so neither the operator nor a resolver could have produced them. The check entries are in the evidence, so the
@@ -119,11 +134,14 @@ Both can be checked against the certificate in the evidence; `verifyRelease()` a
 
 ## Verifying a release
 
-1. Verify `signature` over `JCS(manifest)` with the log key (`/api/transparency/public-key`, pinned in
-   [`monitor/known-epochs.json`](../monitor/known-epochs.json)).
-2. Verify the checkpoint: its signature over `JCS{version, treeSize, rootHash, timestamp, previousSTH}` and
+1. Verify the manifest signature over `JCS(manifest)` with the log keys (`/api/transparency/public-key`, pinned in
+   [`monitor/known-epochs.json`](../monitor/known-epochs.json)). Format 5: both `signatures` (Ed25519 and ML-DSA-65)
+   must verify. Format 4 and earlier: `signature` with the P-256 key, and only for a checkpoint before the key
+   transition ([`LOG_KEYS.md`](LOG_KEYS.md)).
+2. Verify the checkpoint: its signature or signatures over `JCS{version, treeSize, rootHash, timestamp, previousSTH}` and
    `checkpoint_hash = SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash})`. Find it in Rekor.
-3. For each certificate, check `evidence_sha256`, and that the PEM's DER hashes to both fingerprints.
+3. For each certificate, check `evidence_sha256`, that the PEM's DER hashes to both fingerprints, and that its key and
+   signature algorithm meet [`CA_POLICY.md`](CA_POLICY.md).
 4. For each evidence entry, recompute its leaf hash and verify its inclusion proof (RFC 9162 §2.1.3.2) against the
    checkpoint root.
 5. Re-check rules 2, 3, 5, 6 and 7 from the evidence.

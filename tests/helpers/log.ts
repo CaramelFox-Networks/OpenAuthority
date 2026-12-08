@@ -25,6 +25,14 @@ export async function signingKeys(): Promise<{ SIGNING_PRIVATE_KEY: string; SIGN
   };
 }
 
+/** Hybrid log key seeds (src/crypto/log-keys.ts): fixed, so tests can pin the public keys. */
+export function hybridSeeds(n = 1): { LOG_ED25519_SEED: string; LOG_MLDSA65_SEED: string } {
+  return {
+    LOG_ED25519_SEED: Buffer.alloc(32, n).toString("base64"),
+    LOG_MLDSA65_SEED: Buffer.alloc(32, n + 100).toString("base64")
+  };
+}
+
 let nonceCounter = 0;
 
 /** Append a log entry with an explicit timestamp, atomically, as production does. */
@@ -65,10 +73,12 @@ export async function insertCA(db: TestDB, opts: {
   dns?: string; serial?: string; status?: string; notAfter?: Date;
   /** Name constraints beyond the DNS name (default: no others permitted, all IP addresses excluded) */
   permitted?: Name[]; excluded?: Name[];
+  /** An ECDSA P-256 key, which the key policy refuses (as a CA enrolled before it) */
+  p256?: boolean;
 } = {}): Promise<TestCA> {
   const dns = opts.dns ?? "example.com";
   const pem = await makeCA([{ dns }, ...(opts.permitted ?? [])], opts.excluded ?? [V4_ALL, V6_ALL],
-                           { serialNumber: opts.serial ?? "01" });
+                           { serialNumber: opts.serial ?? "01", p256: opts.p256 });
   const cert = new x509.X509Certificate(pem);
   const hex = async (alg: string) => Buffer.from(await crypto.subtle.digest(alg, cert.rawData)).toString("hex");
   const ca = {

@@ -23,9 +23,15 @@ import { extractBaseDomain, verifyDNSTXT, verifyWHOIS, TXT_RECORD_PREFIX } from 
 import { ensureSchema } from "../db/schema";
 import { loadCertificate, sameKeyCAs } from "./certificate-intake";
 import { adoptionRefusal } from "./reenroll";
+import { isOwnZone } from "../dnssec";
+import { weakText } from "../verification/dnssec-check";
 
 /** Pre-checks per client address per hour. Each one can make several DNS and RDAP lookups. */
 export const PRECHECK_MAX_REQUESTS = 30;
+
+/** How to move a zone off weak DNSSEC algorithms. */
+const STRONG_DNSSEC_FIX = "Re-sign the zone with ECDSA P-384 (algorithm 14), Ed25519 (15) or RSA/SHA-256 with a key of at " +
+  "least 2048 bits (8), and publish a SHA-256 DS record for the new key at the parent.";
 
 export type CheckStatus = "pass" | "fail" | "warn";
 
@@ -124,6 +130,12 @@ async function domainChecks(env: Env, parsed: ParsedCertificate, newCA: boolean)
       continue;
     }
     out.push({ check: "dns", target: name, status: "pass", message: "TXT record found and agreed by independent resolvers." });
+    const above = (result.dnssec?.weak_links ?? []).filter(w => !isOwnZone(w.zone));
+    if (above.length) {
+      out.push({ check: "dnssec", target: name, status: "warn",
+                 message: `DNSSEC above this domain relies on weak algorithms: ${weakText(above)}. Only the operators of ` +
+                          "those zones can change that; this domain's status doesn't depend on it." });
+    }
 
     const dnssec = result.dnssec?.status;
     if (newCA && env.REQUIRE_DNSSEC_FOR_NEW_CAS === "true" && dnssec !== "proven") {
@@ -132,6 +144,11 @@ async function domainChecks(env: Env, parsed: ParsedCertificate, newCA: boolean)
                  fix: "Sign the zone with DNSSEC and publish its DS record at the parent, then check again." });
     } else if (dnssec === "proven") {
       out.push({ check: "dnssec", target: name, status: "pass", message: "The TXT answer validates with DNSSEC to the root." });
+    } else if (dnssec === "weak") {
+      out.push({ check: "dnssec", target: name, status: "warn",
+                 message: `The TXT answer validates with DNSSEC, but this domain's own zones use weak algorithms: ` +
+                          `${weakText((result.dnssec!.weak_links ?? []).filter(w => isOwnZone(w.zone)))}. It counts as weak, not proven.`,
+                 fix: STRONG_DNSSEC_FIX });
     } else if (dnssec) {
       out.push({ check: "dnssec", target: name, status: "warn",
                  message: `DNSSEC: ${dnssec}${result.dnssec?.detail ? ` (${result.dnssec.detail})` : ""}. Checks of this name can't be proven offline.`,

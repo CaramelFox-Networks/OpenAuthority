@@ -145,7 +145,7 @@ describe("/api/upload recognizes a reissued certificate", () => {
   });
 
   it("leaves a certificate with a new key to a normal enrollment", async () => {
-    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 });
+    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 3072 });
     const r = await upload(rsa);
     expect(r.status).toBe(201);
     expect(r.body.reenrolled).toBeUndefined();
@@ -307,7 +307,7 @@ describe("re-enrollment is refused", () => {
   });
 
   it("with a different key", async () => {
-    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 });
+    const rsa = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 3072 });
     const r = await reenroll(rsa);
     expect(r).toEqual({ status: 400, body: { error: "The new certificate must use the same key as the one it replaces" } });
   });

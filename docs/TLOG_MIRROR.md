@@ -32,10 +32,16 @@ tlog.openauthority.dev
 — tlog.openauthority.dev <base64(key ID || signature)>
 ```
 
-The signature is ECDSA P-256 with the log's existing key (signed-note type `0x02`): an ASN.1 DER signature over the
-SHA-256 of the three body lines, newlines included. The key ID is the first four bytes of the SHA-256 of the key's DER
-SPKI. The verifier key (`/api/public-key`'s `noteVerifierKey`, and `public-key.txt`) is
+Before the key transition ([`LOG_KEYS.md`](LOG_KEYS.md)) the signature is ECDSA P-256 with the log's P-256 key
+(signed-note type `0x02`): an ASN.1 DER signature over the SHA-256 of the three body lines, newlines included. The key
+ID is the first four bytes of the SHA-256 of the key's DER SPKI, and the verifier key is
 `tlog.openauthority.dev+<key ID hex>+<base64(0x02 || SPKI)>`.
+
+From the key transition on, the signature is Ed25519 (type `0x01`) over the body lines, with key ID
+`SHA-256(origin || "\n" || 0x01 || public key)[:4]` and verifier key
+`tlog.openauthority.dev+<key ID hex>+<base64(0x01 || public key)>`. The transition checkpoint's note has both lines.
+Signed notes have no ML-DSA type yet; the checkpoint's JSON carries the ML-DSA-65 signature. `/api/public-key`'s
+`noteVerifierKey` and `public-key.txt` give the key that signs the mirror's current checkpoint.
 
 The note commits to the same size and root as the checkpoint's JSON signature. It is signed when the checkpoint is
 created, stored with it, and returned by the checkpoint API (`note`), so like every other signature over a tree head
@@ -56,7 +62,8 @@ by the next.
 python3 monitor/oa_tiles.py --mirror https://tlog.openauthority.dev
 ```
 
-checks the signature with the key pinned in `monitor/known-epochs.json`, reads every entry bundle and tile, and checks
+checks the signature with the key pinned in `monitor/known-epochs.json` (the Ed25519 key in `log_keys` after the key
+transition), reads every entry bundle and tile, and checks
 that they agree with each other and reproduce the root (exit 0, 1 or 2 as the monitor). `oa_monitor.py --mirror
 https://tlog.openauthority.dev` runs the same checks and also compares the mirror with the API: the same entries at the
 same positions, and a checkpoint the API published. `conformance/tlog-tiles.json` holds a reference mirror that both

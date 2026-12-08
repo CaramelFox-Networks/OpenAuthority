@@ -11,7 +11,7 @@ import { parseCertificate, parseNameConstraints } from "../../src/certificate";
 // its own, so these tests also run it on inputs the schema library would
 // normally have rejected first.
 
-const alg = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+const alg = { name: "ECDSA", namedCurve: "P-384", hash: "SHA-384" };
 let keys: Promise<CryptoKeyPair> | undefined;
 async function cert(extensions: x509.Extension[]): Promise<string> {
   x509.cryptoProvider.set(globalThis.crypto as Crypto);

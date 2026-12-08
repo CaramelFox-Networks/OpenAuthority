@@ -55,7 +55,7 @@ export const V4_ALL = { ip: [0, 0, 0, 0, 0, 0, 0, 0] };
 export const V6_ALL = { ip: new Array(32).fill(0) };
 export const DNS_ALL = { dns: "" };
 
-const alg = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+const alg = { name: "ECDSA", namedCurve: "P-384", hash: "SHA-384" };
 let keysPromise: Promise<CryptoKeyPair> | null = null;
 
 function getKeys(): Promise<CryptoKeyPair> {
@@ -69,12 +69,13 @@ function getKeys(): Promise<CryptoKeyPair> {
 export async function makeCA(
   permitted: Name[],
   excluded: Name[],
-  opts: { critical?: boolean; serialNumber?: string; rsaBits?: number } = {}
+  opts: { critical?: boolean; serialNumber?: string; rsaBits?: number; p256?: boolean } = {}
 ): Promise<string> {
-  // ECDSA P-256 / SHA-256 by default; with rsaBits, an RSA key signing with SHA-512
+  // ECDSA P-384 / SHA-384 by default; with rsaBits, an RSA key signing with SHA-512; with p256, ECDSA
+  // P-256 / SHA-256 (which the key policy refuses)
   const rsa = opts.rsaBits
     ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-512", modulusLength: opts.rsaBits, publicExponent: new Uint8Array([1, 0, 1]) }
-    : null;
+    : opts.p256 ? { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" } : null;
   const keys = rsa ? await crypto.subtle.generateKey(rsa, true, ["sign", "verify"]) as CryptoKeyPair : await getKeys();
   const cert = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: opts.serialNumber ?? "01",

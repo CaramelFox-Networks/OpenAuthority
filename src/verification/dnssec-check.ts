@@ -15,7 +15,7 @@
 
 import { VerificationResult, ResolverResult, DnssecChainEntry, DnssecStatus } from "../types";
 import { errorMessage } from "../utils/errors";
-import { DnssecValidator, dnsRecords, show, T_RRSIG, T_TXT } from "../dnssec";
+import { DnssecValidator, dnsRecords, isOwnZone, show, T_RRSIG, T_TXT, WeakLink } from "../dnssec";
 import { DNS_RESOLVERS, querySingleResolver } from "./doh";
 
 // ============================================================================
@@ -73,6 +73,10 @@ export async function captureDnssecChain(qname: string): Promise<DnssecChainEntr
 //   * no answer is signed, but a zone holding the name is proven signed by
 //     the chain: the signatures were stripped, and the check fails;
 //   * otherwise the zone is unsigned, and resolver agreement is all there is.
+// A validated answer is "proven", or "weak" if a zone below the TLD relies on
+// an algorithm this project considers weak (src/dnssec.ts). Weak links at the
+// TLD or root, which the domain's owner can't change, are recorded
+// (weak_links) and shown as warnings, but leave the answer proven.
 // Signatures only in algorithms WebCrypto lacks (Ed448) aren't checked
 // (RFC 4035 §5.2 treats them as unsigned). The chain is recorded in the
 // evidence whenever the zone is signed, so the monitor can check again.
@@ -115,7 +119,14 @@ export async function assessDnssec(
         const v = new DnssecValidator([answer, ...chainMessages], at);
         if (!v.hasSupportedSignature(name, T_TXT)) continue;
         const signer = await v.validate(name, T_TXT);
-        return { dnssec: { status: "proven", detail: `${name} signed by ${show(signer)}` }, dnssecChain: chain };
+        const weak_links = v.weakLinks(signer);
+        const own = weak_links.filter(w => isOwnZone(w.zone));
+        return {
+          dnssec: own.length
+            ? { status: "weak", detail: `${name} signed by ${show(signer)}, with weak algorithms in its own zones: ${weakText(own)}`, weak_links }
+            : { status: "proven", detail: `${name} signed by ${show(signer)}`, weak_links },
+          dnssecChain: chain
+        };
       } catch (e) {
         checkable = true;      // a signature that fails, or is malformed, never counts as "unsupported"
         reasons.push(errorMessage(e));
@@ -135,6 +146,9 @@ export async function assessDnssec(
   }
   return { dnssec: { status: "unsigned" } };
 }
+
+/** Weak links as text: "zone: problem; ...". */
+export const weakText = (links: WeakLink[]) => links.map(w => `${w.zone}: ${w.problem}`).join("; ");
 
 /** A matching record only passes if DNSSEC doesn't contradict it. */
 export function withDnssec(

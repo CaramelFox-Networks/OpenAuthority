@@ -130,6 +130,7 @@
             "status": {
               "enum": [
                 "proven",
+                "weak",
                 "unsigned",
                 "unsupported",
                 "invalid"
@@ -137,6 +138,26 @@
             },
             "detail": {
               "type": "string"
+            },
+            "weak_links": {
+              "type": "array",
+              "description": "Every weak link of the validated chain (src/dnssec.ts), the TLD and root included. Recorded for proven and weak answers since December 2026.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "zone",
+                  "problem"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "zone": {
+                    "type": "string"
+                  },
+                  "problem": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           }
         }

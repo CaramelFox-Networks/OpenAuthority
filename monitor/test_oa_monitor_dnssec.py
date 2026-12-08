@@ -61,7 +61,7 @@ def new_key(alg: int):
 class SignedZones:
     """A root, a TLD and a zone, each with a KSK and a ZSK, signed by dnspython."""
 
-    def __init__(self, zone="ca.test", alg=13, ds_digest=2, root_alg=8):
+    def __init__(self, zone="ca.test", alg=15, ds_digest=2, root_alg=8):
         self.zone = zone
         self.zones = ["", zone.split(".", 1)[1], zone]
         self.alg = {z: (root_alg if z == "" else alg) for z in self.zones}
@@ -154,8 +154,16 @@ class LiveZones(unittest.TestCase):
             self.docs = json.load(f)
 
     def test_live_evidence_is_proven_to_the_iana_root(self):
-        for domain, doc in self.docs.items():
-            self.assertEqual(M.validate_dns_evidence(doc), ("proven", f"_openauthority.{domain} signed by {domain}"))
+        # caramelfox.net (Ed25519) is proven, with .net's ECDSA P-256 as a warning; winterfox.tech signs with
+        # ECDSA P-256 itself, so it is weak
+        self.assertEqual(M.assess_dns_evidence(self.docs["caramelfox.net"]), (
+            "proven", "_openauthority.caramelfox.net signed by caramelfox.net",
+            [{"zone": "net", "problem": "ECDSA P-256 (alg 13)"}]))
+        self.assertEqual(M.assess_dns_evidence(self.docs["winterfox.tech"]), (
+            "weak", "_openauthority.winterfox.tech signed by winterfox.tech, with weak algorithms in its own zones: "
+                    "winterfox.tech: ECDSA P-256 (alg 13)",
+            [{"zone": "winterfox.tech", "problem": "ECDSA P-256 (alg 13)"},
+             {"zone": "tech", "problem": "ECDSA P-256 (alg 13)"}]))
 
     def test_a_changed_record_fails(self):
         doc = copy.deepcopy(self.docs["caramelfox.net"])
@@ -186,9 +194,32 @@ class LiveZones(unittest.TestCase):
 
 class Algorithms(unittest.TestCase):
     def test_every_supported_algorithm_and_digest(self):
+        weak = {13: ["ca.test: DS digest SHA-1 only", "ca.test: ECDSA P-256 (alg 13)",
+                     "test: DS digest SHA-1 only", "test: ECDSA P-256 (alg 13)"],
+                7: ["ca.test: RSA/SHA-1 (alg 7)", "test: RSA/SHA-1 (alg 7)", ".: RSA/SHA-1 (alg 5)"]}
         for alg, root_alg, digest in [(8, 8, 2), (10, 8, 4), (13, 8, 1), (14, 13, 2), (15, 15, 2), (16, 16, 4), (7, 5, 2)]:
             z = SignedZones(alg=alg, root_alg=root_alg, ds_digest=digest)
-            self.assertEqual(validate(z.evidence(), z.anchors())[0], "proven", (alg, root_alg, digest))
+            with mock.patch.object(D, "ROOT_TRUST_ANCHORS", z.anchors()):
+                status, _, links = M.assess_dns_evidence(z.evidence())
+            self.assertEqual(status, "weak" if alg in weak else "proven", (alg, root_alg, digest))
+            expected = weak.get(alg, [".: ECDSA P-256 (alg 13)"] if root_alg == 13 else [])
+            self.assertEqual([f"{w['zone']}: {w['problem']}" for w in links], expected, (alg, root_alg, digest))
+
+    def test_weak_keys(self):
+        key = lambda alg, pub: bytes([1, 1, 3, alg]) + pub
+        rsa_pub = lambda bits, long_exponent=False: (b"\0\0\3" if long_exponent else b"\3") + b"\1\0\1" + \
+            ((1 << (bits - 1)) | 1).to_bytes(bits // 8, "big")
+        cases = {
+            key(1, b"x"): "RSA/MD5 (alg 1)", key(3, b"x"): "DSA (alg 3)", key(6, b"x"): "DSA (alg 6)",
+            key(5, b"x"): "RSA/SHA-1 (alg 5)", key(7, b"x"): "RSA/SHA-1 (alg 7)", key(12, b"x"): "GOST (alg 12)",
+            key(13, b"x"): "ECDSA P-256 (alg 13)", key(8, rsa_pub(1024)): "RSA key of 1024 bits (alg 8)",
+            key(10, rsa_pub(1280, True)): "RSA key of 1280 bits (alg 10)", key(8, rsa_pub(2048)): None,
+            key(8, b"\3\1\0\1\0\0"): "RSA key of 0 bits (alg 8)",
+            key(10, rsa_pub(4096, True)): None, key(14, b"x"): None, key(15, b"x"): None, key(16, b"x"): None,
+        }
+        for rdata, want in cases.items():
+            self.assertEqual(D.dnskey_weakness(rdata), want, rdata[:8].hex())
+        self.assertEqual([D.is_own_zone(z) for z in (".", "net", "caramelfox.net", "a.b.c")], [False, False, True, True])
 
     def test_unknown_algorithms_and_digests_do_not_validate(self):
         self.assertFalse(D.verify_dnssec_signature(3, b"key", b"sig", b"data"))
@@ -516,6 +547,63 @@ class ReleaseClaims(InTheMonitor):
         dep.release_mutator = claim
         r = self.result(self.run_monitor(dep, z))
         self.assertIn("claimed proven, but its evidence is not retrievable", r.detail)
+
+    def recorded(self, status, links):
+        def mutate(doc):
+            doc["dnssec"] = {"status": status, "weak_links": links}
+        return mutate
+
+    WEAK_13 = [{"zone": "ca.test", "problem": "ECDSA P-256 (alg 13)"}, {"zone": "test", "problem": "ECDSA P-256 (alg 13)"}]
+
+    def zones(self, alg=15, root_alg=8):
+        orig = SignedZones.__init__
+        return mock.patch.object(SignedZones, "__init__",
+                                 lambda s, zone="ca.test", **kw: orig(s, zone, alg=alg, root_alg=root_alg))
+
+    def test_a_weak_claim_is_validated_here(self):
+        with self.zones(alg=13):
+            dep, z = self.deployment(mutate=self.recorded("weak", self.WEAK_13))
+        rep = self.run_monitor(dep, z)
+        self.assertTrue(self.result(rep).ok, self.result(rep).detail)
+        self.assertEqual(rep.facts["release_dnssec"], "0 proven, 0 partial, 1 none")
+        self.assertIn("3 validated through a weak algorithm", rep.facts["dnssec_validation"])
+
+    def test_a_proven_claim_for_a_weak_zone_fails(self):
+        with self.zones(alg=13):
+            dep, z = self.deployment(mutate=self.recorded("proven", self.WEAK_13))
+        r = self.result(self.run_monitor(dep, z))
+        self.assertIn("claimed proven, but its evidence is weak _openauthority.ca.test signed by ca.test, with weak "
+                      "algorithms in its own zones: ca.test: ECDSA P-256 (alg 13)", r.detail)
+
+    def test_evidence_from_before_weak_links_counts_a_weak_zone_as_proven(self):
+        with self.zones(alg=13):
+            dep, z = self.deployment(mutate=self.claimed_proven)
+        rep = self.run_monitor(dep, z)
+        self.assertTrue(self.result(rep).ok, self.result(rep).detail)
+
+    def test_weak_links_must_be_the_chains(self):
+        with self.zones(alg=13):
+            dep, z = self.deployment(mutate=self.recorded("weak", self.WEAK_13[:1]))
+        r = self.result(self.run_monitor(dep, z))
+        self.assertIn("its weak links are not the ones its evidence's chain shows", r.detail)
+
+    def test_weak_links_on_a_domain_that_is_not_validated_fail(self):
+        dep, z = self.deployment(signed=False)
+        dep.release_mutator = lambda r: r["manifest"]["certificates"][0]["dnssec"]["domains"][0].__setitem__(
+            "weak_links", self.WEAK_13)
+        r = self.result(self.run_monitor(dep, z))
+        self.assertIn("lists weak links for a not recorded domain", r.detail)
+
+    def test_a_weak_tld_or_root_warns(self):
+        root = [{"zone": ".", "problem": "ECDSA P-256 (alg 13)"}]
+        with self.zones(alg=15, root_alg=13):
+            dep, z = self.deployment(mutate=self.recorded("proven", root))
+        rep = self.run_monitor(dep, z)
+        self.assertTrue(self.result(rep).ok, self.result(rep).detail)
+        w = next(c for c in rep.checks if c.label.startswith("No proven domain relies on a weak DNSSEC algorithm"))
+        self.assertFalse(w.ok)
+        self.assertTrue(w.warn_only)
+        self.assertEqual(w.detail, "CA 10 ca.test: .: ECDSA P-256 (alg 13)")
 
     def test_older_releases_have_no_claims_to_check(self):
         dep, z = self.deployment()

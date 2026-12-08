@@ -73,18 +73,19 @@ from typing import Any, Callable, Optional
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
 
 from oa_dns import (
-    DnssecError, DnssecValidator, LiveDns, T_RRSIG, T_TXT, dns_rrs, parse_dns_txt, zone_signed_now,
+    DnssecError, DnssecValidator, LiveDns, T_RRSIG, T_TXT, dns_rrs, is_own_zone, parse_dns_txt, weak_text,
+    zone_signed_now,
 )
 from oa_http import FetchError, HttpTransport
 from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_consistency, verify_inclusion
 from oa_tiles import DEFAULT_ORIGIN, MirrorError, http_getter, read_mirror
 from oa_rules import (
     REENROLLED_FROM, certificate_scope_and_purposes, pem_bundle, constraint_broadenings, evaluate_eligibility, history,
-    history_ca_ids, name_constraints, parse_iso, self_signed_problem,
+    ca_key_policy_problem, history_ca_ids, name_constraints, parse_iso, self_signed_problem,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -134,6 +135,53 @@ def ecdsa_p1363_ok(pub, sig_b64: str, msg: bytes) -> bool:
         return False
     der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
     return ecdsa_der_ok(pub, der, msg)
+
+
+@dataclass
+class LogKeys:
+    """The log's keys as pinned in known-epochs.json (docs/LOG_KEYS.md): the ECDSA P-256 key, which signs
+    checkpoints and releases up to the key transition (and Rekor anchors), and the hybrid Ed25519 +
+    ML-DSA-65 keys that sign from the transition on."""
+    p256: Any
+    ed25519: Any = None
+    mldsa: Any = None
+    ed25519_raw: Optional[bytes] = None
+
+    @classmethod
+    def pinned(cls, epochs: dict) -> "LogKeys":
+        keys = cls(load_spki(b64d(epochs["log_public_key"])))
+        pins = epochs.get("log_keys")
+        if pins:
+            keys.ed25519_raw = b64d(pins["ed25519"])
+            keys.ed25519 = ed25519.Ed25519PublicKey.from_public_bytes(keys.ed25519_raw)
+            keys.mldsa = mldsa.MLDSA65PublicKey.from_public_bytes(b64d(pins["ml-dsa-65"]))
+        return keys
+
+
+def hybrid_problem(keys: LogKeys, sigs: Any, msg: bytes) -> Optional[str]:
+    """None if both the Ed25519 and the ML-DSA-65 signature over msg verify with the pinned keys, else why not."""
+    if keys.ed25519 is None:
+        return "known-epochs.json pins no hybrid keys"
+    sigs = as_obj(sigs) if isinstance(sigs, str) else sigs
+    if not isinstance(sigs, dict) or not all(isinstance(sigs.get(k), str) for k in ("ed25519", "ml-dsa-65")):
+        return "no Ed25519 and ML-DSA-65 signatures"
+    for name, pub, sig in (("Ed25519", keys.ed25519, sigs["ed25519"]), ("ML-DSA-65", keys.mldsa, sigs["ml-dsa-65"])):
+        try:
+            pub.verify(b64d(sig), msg)
+        except (InvalidSignature, ValueError):   # binascii.Error is a ValueError
+            return f"the {name} signature does not verify"
+    return None
+
+
+def sth_message(c: dict) -> bytes:
+    """What every signature over a checkpoint covers (treeHeadMessage in src/merkle/checkpoints.ts)."""
+    return jcs({"version": "1.0.0", "treeSize": c["tree_size"], "rootHash": c["root_hash"],
+                "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"]}).encode()
+
+
+def key_transition(cps: list[dict]) -> Optional[dict]:
+    """The first checkpoint with hybrid signatures, or None."""
+    return next((c for c in cps if c.get("signatures")), None)
 
 
 def as_obj(v: Any) -> Any:
@@ -213,6 +261,7 @@ class Snapshot:
     certificates: list = field(default_factory=list)  # /api/certificates (active + probationary)
     evidence: dict = field(default_factory=dict)      # sha256 -> exact bytes served by /api/evidence/<sha256>
     reenrolled_certs: dict = field(default_factory=dict)   # CA id -> PEM, for both sides of each re-enrollment
+    key_info: dict = field(default_factory=dict)           # /api/transparency/public-key, as served
 
 
 class OpenAuthorityAPI:
@@ -249,7 +298,8 @@ class OpenAuthorityAPI:
                 break
         else:
             raise FetchError("log kept changing while being read; try again")
-        key = self.json("/transparency/public-key")["publicKey"]
+        key_info = self.json("/transparency/public-key")
+        key = key_info["publicKey"]
         logs = [l for l in export["logs"] if l.get("leaf_hash")]
         inclusion = {i: self.json(f"/transparency/proof/{i}") for i in sample_ids(logs)}
         consistency = {}
@@ -293,7 +343,7 @@ class OpenAuthorityAPI:
                     except FetchError:
                         reenrolled[ca_id] = None
         return Snapshot(export, after, key, checkpoints, inclusion, consistency, taken_at, release, certs, evidence,
-                        reenrolled)
+                        reenrolled, key_info)
 
 
 class Sigstore:
@@ -330,7 +380,7 @@ class Sigstore:
 # ======================================================================
 
 
-def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
+def check_log(snap: Snapshot, keys: LogKeys, R: Report) -> tuple[Tree, list[dict]]:
     S = "Log entries"
     logs = snap.export["logs"]
     with_leaf = [l for l in logs if l.get("leaf_hash")]
@@ -361,16 +411,21 @@ def check_log(snap: Snapshot, key_pub, R: Report) -> tuple[Tree, list[dict]]:
     R.add(S, "Export root equals recomputed root",
           snap.export["merkle_tree"] == {"root": root, "size": n})
     msg = jcs({k: th[k] for k in ("version", "treeSize", "rootHash", "timestamp", "previousSTH")}).encode()
-    R.add(S, "Tree head signature verifies with the pinned key",
-          bool(th.get("signature")) and ecdsa_p1363_ok(key_pub, th["signature"], msg))
+    if th.get("signatures"):
+        problem = hybrid_problem(keys, th["signatures"], msg)
+        R.add(S, "Tree head signatures verify with the pinned hybrid keys", problem is None, problem or "")
+    else:
+        R.add(S, "Tree head signature verifies with the pinned key",
+              bool(th.get("signature")) and ecdsa_p1363_ok(keys.p256, th["signature"], msg))
     if "checkpointHash" in th:
         # Published head = the latest stored checkpoint (never signed on demand).
         latest = snap.checkpoints[-1] if snap.checkpoints else None
         R.add(S, "Tree head is the latest checkpoint", bool(latest) and (
             th["checkpointId"], th["checkpointHash"], th["treeSize"], th["rootHash"], th["timestamp"],
-            th["previousSTH"], th.get("signature")) == (
+            th["previousSTH"], th.get("signature"), as_obj(th.get("signatures"))) == (
             latest["id"], latest["checkpoint_hash"], latest["tree_size"], latest["root_hash"],
-            latest["timestamp"], latest["previous_checkpoint_hash"], latest.get("signature")))
+            latest["timestamp"], latest["previous_checkpoint_hash"], latest.get("signature"),
+            as_obj(latest.get("signatures"))))
         R.add(S, "Tree head root equals MTH of its tree size",
               1 <= th["treeSize"] <= n and tree.root(th["treeSize"]).hex() == th["rootHash"])
         R.add(S, "Reported current size equals the log", th.get("currentTreeSize") == n)
@@ -387,12 +442,13 @@ def checkpoint_data(c: dict) -> bytes:
     return jcs({k: c[k] for k in ("tree_size", "root_hash", "timestamp", "previous_checkpoint_hash")}).encode()
 
 
-def check_checkpoints(snap: Snapshot, tree: Tree, key_pub, R: Report) -> None:
+def check_checkpoints(snap: Snapshot, tree: Tree, keys: LogKeys, R: Report, pinned_transition: Optional[dict] = None) -> None:
     S = "Checkpoints"
     cps, n = snap.checkpoints, len(tree.leaves)
     R.add(S, "Checkpoints published", bool(cps), f"{len(cps)}")
     fails: dict[str, list] = {}
     prev = None
+    transition = key_transition(cps)
     for c in cps:
         def bad(label):
             fails.setdefault(label, []).append(c["id"])
@@ -409,11 +465,23 @@ def check_checkpoints(snap: Snapshot, tree: Tree, key_pub, R: Report) -> None:
             bad("does not chain to the previous checkpoint")
         if hashlib.sha256(checkpoint_data(c)).hexdigest() != c["checkpoint_hash"]:
             bad("checkpoint_hash does not match contents")
-        sig_msg = jcs({"version": "1.0.0", "treeSize": size, "rootHash": c["root_hash"],
-                       "timestamp": c["timestamp"], "previousSTH": c["previous_checkpoint_hash"]}).encode()
-        if not c.get("signature"):
+        sig_msg = sth_message(c)
+        # P-256 up to and including the key transition; the hybrid keys from it on (docs/LOG_KEYS.md)
+        after = transition is not None and c["id"] > transition["id"]
+        at = transition is not None and c["id"] == transition["id"]
+        if after or at:
+            if not c.get("signatures"):
+                bad("not hybrid-signed after the key transition")
+            elif hybrid_problem(keys, c["signatures"], sig_msg):
+                bad("hybrid signature does not verify")
+        if after:
+            if c.get("signature"):
+                bad("signed with P-256 after the key transition")
+        elif at and prev is not None and not c.get("signature"):
+            bad("key transition not cross-signed with P-256")
+        elif not at and not c.get("signature"):
             bad("unsigned")
-        elif not ecdsa_p1363_ok(key_pub, c["signature"], sig_msg):
+        if not after and c.get("signature") and not ecdsa_p1363_ok(keys.p256, c["signature"], sig_msg):
             bad("signature does not verify")
         prev = c
     for label, title in [
@@ -428,6 +496,25 @@ def check_checkpoints(snap: Snapshot, tree: Tree, key_pub, R: Report) -> None:
     ]:
         ids = fails.get(label, [])
         R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+    if transition is not None or pinned_transition is not None or keys.ed25519 is not None:
+        for label, title in [
+            ("not hybrid-signed after the key transition", "Every checkpoint from the key transition on is signed with the hybrid keys"),
+            ("hybrid signature does not verify", "Every hybrid signature verifies with the pinned hybrid keys"),
+            ("signed with P-256 after the key transition", "No checkpoint after the key transition is signed with P-256"),
+            ("key transition not cross-signed with P-256", "The key transition checkpoint is also signed with the P-256 key"),
+        ]:
+            ids = fails.get(label, [])
+            R.add(S, title, not ids, f"{label}: {_ids(ids)}" if ids else "")
+        if pinned_transition is not None:
+            ok = transition is not None and (transition["id"], transition["checkpoint_hash"]) == (
+                pinned_transition["checkpoint_id"], pinned_transition["checkpoint_hash"])
+            R.add(S, "The key transition is the one pinned in known-epochs.json", ok,
+                  "" if ok else f"pinned checkpoint {pinned_transition['checkpoint_id']}, log has "
+                  f"{transition['id'] if transition else 'no hybrid-signed checkpoint'}")
+        elif transition is not None:
+            R.add(S, "The key transition is pinned in known-epochs.json", False,
+                  f"checkpoint {transition['id']} ({transition['checkpoint_hash']}): pin it as key_transition",
+                  warn_only=True)
 
     S = "Stored consistency proofs"
     missing, wrong, noncanon = [], [], []
@@ -730,7 +817,13 @@ INDEPENDENT_DOH_HOSTS = frozenset({"cloudflare-dns.com", "dns.google", "dns.quad
 
 
 def validate_dns_evidence(doc: dict) -> tuple[str, str]:
-    """('proven' | 'unsigned' | 'no-chain' | 'invalid', detail) for a successful DNS check's evidence."""
+    """('proven' | 'weak' | 'unsigned' | 'no-chain' | 'invalid', detail) for a successful DNS check's evidence."""
+    return assess_dns_evidence(doc)[:2]
+
+
+def assess_dns_evidence(doc: dict) -> tuple[str, str, list[dict]]:
+    """validate_dns_evidence, plus the validated chain's weak links (as src/verification/dnssec-check.ts):
+    'weak' when a zone below the TLD uses a weak algorithm; weak links at the TLD or root leave it 'proven'."""
     want = re.sub(r"\s+", "", doc.get("expected_record", "")).lower()
     signed: list[tuple[str, bytes]] = []
     for r in doc.get("responses", []):
@@ -746,25 +839,30 @@ def validate_dns_evidence(doc: dict) -> tuple[str, str]:
         if has_record and any(rr.rtype == T_RRSIG and rr.name == q for rr in rrs):
             signed.append((q, raw))
     if not signed:
-        return "unsigned", ""
+        return "unsigned", "", []
     chain = [e for e in doc.get("dnssec_chain") or [] if e.get("response")]
     if not doc.get("dnssec_chain"):
-        return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded"
+        return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded", []
     try:
         at = int(parse_iso(doc["captured_at"]).timestamp())
         chain_msgs = [b64d(e["response"]) for e in chain]
     except (KeyError, ValueError):
-        return "invalid", "evidence time or chain is unreadable"
+        return "invalid", "evidence time or chain is unreadable", []
     reasons = []
     for q, raw in signed:
         try:
             v = DnssecValidator([raw] + chain_msgs, at)
             # Only the TXT record itself counts, not other TXT records in the RRset
             zone = v.validate(q, T_TXT)
-            return "proven", f"{q} signed by {zone or '.'}"
         except (DnssecError, ValueError, IndexError) as e:
             reasons.append(str(e))
-    return "invalid", reasons[0]
+            continue
+        links = v.weak_links(zone)
+        own = [w for w in links if is_own_zone(w["zone"])]
+        if own:
+            return "weak", f"{q} signed by {zone or '.'}, with weak algorithms in its own zones: {weak_text(own)}", links
+        return "proven", f"{q} signed by {zone or '.'}", links
+    return "invalid", reasons[0], []
 
 
 def _txt_text(rdata: bytes) -> str:
@@ -876,6 +974,7 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
               "; ".join(stripped), warn_only=True)
     if dnssec:
         R.facts["dnssec_validation"] = (f"{dnssec.get('proven', 0)} proven to the root, "
+                                        f"{dnssec.get('weak', 0)} validated through a weak algorithm in their own zones, "
                                         f"{dnssec.get('no-chain', 0)} signed without a recorded chain, "
                                         f"{dnssec.get('unsigned', 0)} unsigned")
 
@@ -889,7 +988,7 @@ def _pem_der(pem: str) -> bytes:
     return pem_to_der(pem)
 
 
-def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Report) -> None:
+def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], keys: LogKeys, R: Report) -> None:
     S = "Trust store release"
     if snap.release is None:
         R.add(S, "A trust store release is published", False, "none published yet", warn_only=True)
@@ -898,13 +997,22 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
     m = rel["manifest"]
     cp = m["checkpoint"]
     R.facts["release_checkpoint"] = cp["id"]
-    R.add(S, "Manifest signature verifies with the pinned key",
-          bool(rel.get("signature")) and ecdsa_p1363_ok(key_pub, rel["signature"], jcs(m).encode()))
+    if m.get("release_format", 0) >= 5:
+        problem = hybrid_problem(keys, rel.get("signatures"), jcs(m).encode())
+        R.add(S, "Manifest signatures verify with the pinned hybrid keys", problem is None, problem or "")
+    else:
+        R.add(S, "Manifest signature verifies with the pinned key",
+              bool(rel.get("signature")) and ecdsa_p1363_ok(keys.p256, rel["signature"], jcs(m).encode()))
+        transition = key_transition(snap.checkpoints)
+        if transition is not None:
+            R.add(S, "A release signed only with P-256 is for a checkpoint before the key transition",
+                  cp["id"] < transition["id"], f"release checkpoint {cp['id']}, key transition {transition['id']}")
     R.add(S, "Manifest SHA-256 matches", hashlib.sha256(jcs(m).encode()).hexdigest() == rel.get("manifestSha256"))
     published = {c["id"]: c for c in snap.checkpoints}.get(cp["id"])
     R.add(S, "Release checkpoint is a published checkpoint", bool(published) and all(
         published.get(k) == cp[k] for k in ("tree_size", "root_hash", "timestamp", "previous_checkpoint_hash",
-                                            "checkpoint_hash", "signature")))
+                                            "checkpoint_hash", "signature")) and
+        as_obj(published.get("signatures")) == cp.get("signatures"))
     latest = snap.checkpoints[-1]["id"] if snap.checkpoints else None
     R.add(S, "Release is for the latest checkpoint", cp["id"] == latest,
           f"release checkpoint {cp['id']}, latest {latest}", warn_only=True)
@@ -932,6 +1040,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
             fail("PEM does not match its fingerprints")
         if self_signed_problem(der):
             fail("certificate is not a root that signed itself")
+        if ca_key_policy_problem(der):
+            fail("key or signature algorithm the CA policy does not accept")
         if m.get("release_format", 0) >= 4:
             scope, purposes = certificate_scope_and_purposes(der)
             if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
@@ -952,7 +1062,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], key_pub, R: Re
                                          [bytes.fromhex(h) for h in p["path"]], root):
                 fail("evidence entry is not proven in the checkpoint")
     for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
-                  "certificate is not a root that signed itself", "IP scope or trust purposes are not what its certificate says",
+                  "certificate is not a root that signed itself",
+                  "key or signature algorithm the CA policy does not accept", "IP scope or trust purposes are not what its certificate says",
                   "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
                   "evidence entry is not proven in the checkpoint"]:
         ids = bad.get(label, [])
@@ -1008,16 +1119,36 @@ def release_dnssec_claim_problem(c: dict, doc: Optional[dict], evidence: dict) -
     if claim.get("status") != overall:
         return f"says {claim.get('status')} where its domains make it {overall}"
     for d in domains:
-        if d["status"] != "proven":
+        if d["status"] not in ("proven", "weak"):
+            if d.get("weak_links"):
+                return f"{d['domain']}: lists weak links for a {d['status']} domain"
             continue
         ref = EVIDENCE_REF.search(latest[d["domain"]].get("details") or "")
         raw = evidence.get(ref.group(1)) if ref else None
         if raw is None or hashlib.sha256(raw).hexdigest() != ref.group(1):
-            return f"{d['domain']}: claimed proven, but its evidence is not retrievable"
-        status, detail = validate_dns_evidence(json.loads(raw))
-        if status != "proven":
-            return f"{d['domain']}: claimed proven, but its evidence is {status} {detail}".rstrip()
+            return f"{d['domain']}: claimed {d['status']}, but its evidence is not retrievable"
+        doc = json.loads(raw)
+        status, detail, links = assess_dns_evidence(doc)
+        # Evidence from before weak links were recorded counted a weak zone as proven
+        legacy = "weak_links" not in (doc.get("dnssec") or {})
+        if legacy and status == "weak":
+            status = "proven"
+        if status != d["status"]:
+            return f"{d['domain']}: claimed {d['status']}, but its evidence is {status} {detail}".rstrip()
+        if d.get("weak_links", []) != ([] if legacy else links):
+            return f"{d['domain']}: its weak links are not the ones its evidence's chain shows"
     return None
+
+
+def release_dnssec_warnings(m: dict) -> list[str]:
+    """The weak links a release shows for its proven domains: at the TLD or root (which the domain's owner
+    can't change), or in the domain's own zones for evidence from before weak links were recorded."""
+    out = []
+    for c in m["certificates"]:
+        for d in (c.get("dnssec") or {}).get("domains", []):
+            if d["status"] == "proven" and d.get("weak_links"):
+                out.append(f"CA {c['ca_id']} {d['domain']}: {weak_text(d['weak_links'])}")
+    return out
 
 
 def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None:
@@ -1032,6 +1163,9 @@ def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None
         if why:
             problems.append(f"CA {c['ca_id']}: {why}")
     R.add(S, "Every CA's DNSSEC status is backed by its evidence", not problems, "; ".join(problems[:5]))
+    warnings = release_dnssec_warnings(m)
+    R.add(S, "No proven domain relies on a weak DNSSEC algorithm (at its TLD or root)", not warnings,
+          "; ".join(warnings[:5]), warn_only=True)
     counts = {k: sum(c["dnssec"]["status"] == k for c in with_claims) for k in ("proven", "partial", "none")}
     R.facts["release_dnssec"] = ", ".join(f"{v} {k}" for k, v in counts.items())
 
@@ -1077,6 +1211,9 @@ def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
         unsigned = self_signed_problem(new_der)
         if unsigned:
             problems.append(f"{label}: the new certificate is not signed by that key ({unsigned})")
+        weak = ca_key_policy_problem(new_der)
+        if weak:
+            problems.append(f"{label}: the new certificate's key or signature algorithm is not accepted ({weak})")
         wider = constraint_broadenings(name_constraints(old_der), name_constraints(new_der))
         if wider:
             problems.append(f"{label}: grants more than CA {old_id}: {'; '.join(wider)}")
@@ -1119,11 +1256,11 @@ def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
 
 
 def check_mirror(snap: Snapshot, tree: Tree, by_pos: list[dict], get: Callable[[str], bytes], origin: str,
-                 key_der: bytes, R: Report) -> None:
+                 key_der: bytes, R: Report, ed25519_raw: Optional[bytes] = None) -> None:
     """The static tlog mirror (oa_tiles.py): verified on its own, then compared with the API's log."""
     S = "Static mirror"
     try:
-        view = read_mirror(get, origin, key_der)
+        view = read_mirror(get, origin, key_der, ed25519_raw)
     except (MirrorError, FetchError) as e:
         R.add(S, "Mirror checkpoint is signed by the log key, and its tiles and entries reproduce its root", False, str(e))
         return
@@ -1179,24 +1316,38 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     R.add(S, "Published key equals the pinned key in known-epochs.json", snap.public_key_b64 == pinned,
           "" if snap.public_key_b64 == pinned else "the log's signing key changed")
     key_der = b64d(pinned)
-    key_pub = load_spki(key_der)
+    keys = LogKeys.pinned(epochs)
+    key_pub = keys.p256
+    served = snap.key_info.get("logKeys") or None
+    pins = epochs.get("log_keys")
+    if pins and not served and key_transition(snap.checkpoints) is None:
+        # Pinned ahead of the transition (docs/LOG_KEYS.md: pin first, then set the secrets)
+        R.add(S, "The pinned hybrid keys are in use", False,
+              "known-epochs.json pins hybrid keys the log doesn't serve yet; nothing is signed with them so far",
+              warn_only=True)
+    elif served or pins:
+        same = bool(served and pins) and all(served.get(k, {}).get("publicKey") == pins.get(k) for k in ("ed25519", "ml-dsa-65"))
+        R.add(S, "Hybrid log keys equal the pinned keys in known-epochs.json", same,
+              "" if same else "the log serves hybrid keys known-epochs.json doesn't pin" if served and not pins
+              else "the log serves no hybrid keys" if not served else "the log's hybrid keys changed")
 
-    tree, by_pos = check_log(snap, key_pub, R)
-    check_checkpoints(snap, tree, key_pub, R)
+    tree, by_pos = check_log(snap, keys, R)
+    check_checkpoints(snap, tree, keys, R, epochs.get("key_transition"))
     check_proofs(snap, tree, by_pos, R)
-    check_release(snap, tree, by_pos, key_pub, R)
+    check_release(snap, tree, by_pos, keys, R)
     check_reenrollments(snap, by_pos, R)
     check_evidence(snap, by_pos, R, LiveDns(api.http) if live_dns else None)
     check_history(snap, tree, state, R)
     if mirror is not None:
-        check_mirror(snap, tree, by_pos, mirror, mirror_origin, key_der, R)
+        check_mirror(snap, tree, by_pos, mirror, mirror_origin, key_der, R, keys.ed25519_raw)
     if rekor and sig is not None:
         check_anchors(snap, sig, key_der, key_pub, epochs, state, full, require_rfc3161, R)
 
     # Only advance the baseline if everything that must hold did hold.
     if not R.failures():
         state["version"] = STATE_VERSION
-        state["last_tree_head"] = {k: snap.tree_head[k] for k in ("treeSize", "rootHash", "timestamp", "signature")}
+        state["last_tree_head"] = {k: snap.tree_head[k] for k in ("treeSize", "rootHash", "timestamp", "signature", "signatures")
+                                   if k in snap.tree_head}
         state["seen_checkpoints"] = {str(c["id"]): c["checkpoint_hash"] for c in snap.checkpoints}
         state["last_run"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return R

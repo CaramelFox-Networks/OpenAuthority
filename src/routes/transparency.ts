@@ -11,13 +11,14 @@
  */
 
 import { Env } from '../types';
-import { MAX_MERKLE_TREE_SIZE, MERKLE_TREE_VERSION } from '../config';
+import { MAX_MERKLE_TREE_SIZE } from '../config';
 import { verifyRekorEntry } from '../rekor'
-import { getInclusionProofForEntry, computeLeafHash, TransparencyCheckpoint, createMerkleStore, buildMerkleTree } from '../merkle';
+import { getInclusionProofForEntry, computeLeafHash, TransparencyCheckpoint, createMerkleStore, buildMerkleTree, checkpointSignatureProblem } from '../merkle';
 import { canonicalizeJSON, sha256, normalizeHeaders, pagination, paginationFromURL, cachedResponse } from '../utils';
 import { canonicalEntry } from '../trust/log-eligibility';
 import { buildVerificationSummary } from '../services';
 import { handleGetTreeHead } from './public';
+import { parseHybridSignatures } from '../crypto/log-keys';
 
 export async function handleGetInclusionProof(
   env: Env, 
@@ -179,9 +180,12 @@ async function runSelfCheck(
       if (cpHash !== latestCheckpoint.checkpoint_hash) {
         checkpointValid = false;
         checkpointError = "Checkpoint hash does not match its contents";
-      } else if (env.SIGNING_PUBLIC_KEY && !await verifyCheckpointSignature(env.SIGNING_PUBLIC_KEY, latestCheckpoint)) {
-        checkpointValid = false;
-        checkpointError = "Checkpoint signature does not verify with this log's key";
+      } else {
+        const problem = await checkpointSignatureProblem(env, latestCheckpoint);
+        if (problem) {
+          checkpointValid = false;
+          checkpointError = problem;
+        }
       }
     }
   }
@@ -247,20 +251,6 @@ async function runSelfCheck(
   });
 }
 
-async function verifyCheckpointSignature(publicKeyB64: string, cp: TransparencyCheckpoint): Promise<boolean> {
-  if (!cp.signature) return false;
-  try {
-    const key = await crypto.subtle.importKey("spki", Uint8Array.from(atob(publicKeyB64), c => c.charCodeAt(0)),
-      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const msg = canonicalizeJSON({ version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
-      timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash });
-    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key,
-      Uint8Array.from(atob(cp.signature), c => c.charCodeAt(0)), new TextEncoder().encode(msg));
-  } catch {
-    return false;
-  }
-}
-
 export async function handleVerifyRekor(
   uuid: string | null,
   hash: string | null,
@@ -310,7 +300,8 @@ export async function handleListCheckpoints(
   const checkpoints = results.results.map(cp => ({
     ...cp,
     consistency_proof: cp.consistency_proof ? JSON.parse(cp.consistency_proof) : null,
-    external_anchors: cp.external_anchors ? JSON.parse(cp.external_anchors) : []
+    external_anchors: cp.external_anchors ? JSON.parse(cp.external_anchors) : [],
+    signatures: parseHybridSignatures(cp.signatures)
   }));
 
   return new Response(JSON.stringify({
@@ -351,7 +342,8 @@ export async function handleGetCheckpoint(
 
   return new Response(JSON.stringify({
     ...checkpoint,
-    external_anchors: checkpoint.external_anchors ? JSON.parse(checkpoint.external_anchors) : []
+    external_anchors: checkpoint.external_anchors ? JSON.parse(checkpoint.external_anchors) : [],
+    signatures: parseHybridSignatures(checkpoint.signatures)
   }, null, 2), {
     headers: { ...corsHeaders, "Content-Type": "application/json" }
   });

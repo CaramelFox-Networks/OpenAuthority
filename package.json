@@ -1,6 +1,6 @@
 {
   "name": "openauthority",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
@@ -17,6 +17,7 @@
     "test:mutation": "stryker run"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "@peculiar/asn1-cms": "^3.1.0",
     "@peculiar/asn1-schema": "^3.1.0",
     "@peculiar/asn1-x509": "^3.1.0",

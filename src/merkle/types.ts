@@ -11,6 +11,7 @@
  */
 
 import { ExternalAnchor, AuditEventType } from "../types";
+import type { HybridSignatures } from "../crypto/log-keys";
 
 export interface IncrementalMerkleTree {
   getRoot(): Promise<string>;
@@ -44,8 +45,11 @@ export interface SignedTreeHead {
   treeSize: number;
   rootHash: string;
   timestamp: string;
+  /** ECDSA P-256 (IEEE P1363, base64): checkpoints up to and including the key transition */
   signature?: string;
   signatureAlgorithm?: string;
+  /** Ed25519 + ML-DSA-65 over the same message: checkpoints from the key transition on (docs/LOG_KEYS.md) */
+  signatures?: HybridSignatures;
   canonicalization?: string;
   previousSTH?: string;
   externalAnchors?: ExternalAnchor[];
@@ -65,6 +69,8 @@ export interface TransparencyCheckpoint {
   consistency_proof?: string;
   /** The checkpoint as a C2SP signed note (src/merkle/note.ts); null for checkpoints from before notes */
   note?: string | null;
+  /** JSON HybridSignatures (src/crypto/log-keys.ts); null for checkpoints from before the key transition */
+  signatures?: string | null;
 }
 
 export interface VerifiableLogEntry {

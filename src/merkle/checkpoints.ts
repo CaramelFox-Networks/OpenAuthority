@@ -18,6 +18,7 @@ import { canonicalizeJSON, sha256 } from "../utils";
 import { submitToRekor, createRFC3161Timestamp } from "../rekor";
 import { signCheckpointNote } from "./note";
 import { ensureSchema } from "../db/schema";
+import { LogKeys, loadLogKeys, parseHybridSignatures, verifyHybrid } from "../crypto/log-keys";
 
 // ============================================================
 // SIGNED TREE HEADS
@@ -29,6 +30,12 @@ import { ensureSchema } from "../db/schema";
 // signature the log key has ever made over a tree head is on the public
 // record, and two different views of the log cannot both be backed by
 // unpublished signatures.
+//
+// Up to the key transition (docs/LOG_KEYS.md) tree heads are signed with the
+// ECDSA P-256 key; from it on, with the hybrid Ed25519 + ML-DSA-65 keys. The
+// transition checkpoint is signed with both, so the P-256 key vouches for the
+// hybrid keys taking over the chain, and its root commits to every entry
+// signed before. After it, P-256 signs no checkpoint.
 
 async function importSigningKey(env: Env): Promise<CryptoKey | null> {
   if (!env.SIGNING_PRIVATE_KEY) return null;
@@ -36,13 +43,29 @@ async function importSigningKey(env: Env): Promise<CryptoKey | null> {
   return crypto.subtle.importKey("pkcs8", keyData, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
 }
 
-/** Sign tree head fields. Throws if a key is configured but signing fails. */
+/** The text every signature over a tree head covers, P-256 and hybrid alike. */
+export function treeHeadMessage(sth: Pick<SignedTreeHead, "version" | "treeSize" | "rootHash" | "timestamp" | "previousSTH">): string {
+  return canonicalizeJSON({
+    version: sth.version,
+    treeSize: sth.treeSize,
+    rootHash: sth.rootHash,
+    timestamp: sth.timestamp,
+    previousSTH: sth.previousSTH
+  });
+}
+
+/**
+ * Sign tree head fields: with the P-256 key when `ecdsa` (and it is
+ * configured), and with the hybrid keys when given. Throws if a key is
+ * configured but signing fails.
+ */
 export async function createSignedTreeHead(
   env: Env,
   treeSize: number,
   rootHash: string,
   previousSTHHash?: string,
-  timestamp: string = new Date().toISOString()
+  timestamp: string = new Date().toISOString(),
+  keys: { ecdsa?: boolean; hybrid?: LogKeys | null } = { ecdsa: true }
 ): Promise<SignedTreeHead> {
   const sth: SignedTreeHead = {
     version: MERKLE_TREE_VERSION,
@@ -53,23 +76,17 @@ export async function createSignedTreeHead(
     canonicalization: 'RFC8785-JCS'
   };
 
-  const key = await importSigningKey(env);
+  const sthData = treeHeadMessage(sth);
+  const key = keys.ecdsa ? await importSigningKey(env) : null;
   if (key) {
-    const sthData = canonicalizeJSON({
-      version: sth.version,
-      treeSize: sth.treeSize,
-      rootHash: sth.rootHash,
-      timestamp: sth.timestamp,
-      previousSTH: sth.previousSTH
-    });
     const signature = await crypto.subtle.sign(
       { name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(sthData)
     );
     sth.signature = btoa(String.fromCharCode(...new Uint8Array(signature)));
     sth.signatureAlgorithm = "ECDSA-P256-SHA256";
-  } else {
-    console.warn("SIGNING_PRIVATE_KEY not configured: tree head is unsigned");
   }
+  if (keys.hybrid) sth.signatures = await keys.hybrid.sign(sthData);
+  if (!sth.signature && !sth.signatures) console.warn("No signing key configured: tree head is unsigned");
   return sth;
 }
 
@@ -97,6 +114,7 @@ export function checkpointAsTreeHead(cp: TransparencyCheckpoint): PublishedTreeH
     previousSTH: cp.previous_checkpoint_hash,
     signature: cp.signature ?? undefined,
     signatureAlgorithm: cp.signature ? "ECDSA-P256-SHA256" : undefined,
+    signatures: parseHybridSignatures(cp.signatures) ?? undefined,
     canonicalization: 'RFC8785-JCS',
     checkpointId: cp.id,
     checkpointHash: cp.checkpoint_hash,
@@ -179,7 +197,25 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
 
   const previousCheckpointHash = prevCheckpoint?.checkpoint_hash || 'GENESIS';
 
-  const sth = await createSignedTreeHead(env, treeSize, root, previousCheckpointHash);
+  // Which keys sign: P-256 up to and including the key transition, the hybrid keys from it on
+  await ensureSchema(env);   // note, signatures
+  const hybrid = await loadLogKeys(env);
+  const transition = await keyTransition(env);
+  if (transition && !hybrid) {
+    throw new Error(
+      `The log keys changed at checkpoint ${transition.id}: LOG_ED25519_SEED and LOG_MLDSA65_SEED are required, ` +
+      `and the P-256 key alone no longer signs checkpoints`
+    );
+  }
+  if (hybrid && !transition && prevCheckpoint && !env.SIGNING_PRIVATE_KEY) {
+    throw new Error(
+      "The first checkpoint signed with the hybrid keys must also be signed with the P-256 key " +
+      "(SIGNING_PRIVATE_KEY), which vouches for the new keys taking over the chain"
+    );
+  }
+  const ecdsa = !transition;
+
+  const sth = await createSignedTreeHead(env, treeSize, root, previousCheckpointHash, undefined, { ecdsa, hybrid });
 
   const checkpointDataObj = {
     tree_size: treeSize,
@@ -189,22 +225,22 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   };
   const checkpointData = canonicalizeJSON(checkpointDataObj);
   const checkpointHash = await sha256(checkpointData);
-  const note = await signCheckpointNote(env, treeSize, root);
+  const note = await signCheckpointNote(env, treeSize, root, { ecdsa, ed25519: hybrid });
 
-  await ensureSchema(env);   // note
   let inserted: number;
   try {
     const result = await env.DB.prepare(`
       INSERT INTO transparency_checkpoints (
         tree_size, root_hash, timestamp, signature,
         previous_checkpoint_hash, checkpoint_hash, external_anchors,
-        consistency_proof, rekor_entry_uuid, rekor_log_index, note
+        consistency_proof, rekor_entry_uuid, rekor_log_index, note, signatures
       )
-      SELECT ?, ?, ?, ?, ?, ?, '[]', ?, NULL, NULL, ?
+      SELECT ?, ?, ?, ?, ?, ?, '[]', ?, NULL, NULL, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM transparency_checkpoints WHERE previous_checkpoint_hash = ?)
     `).bind(
       treeSize, root, sth.timestamp, sth.signature ?? null,
-      previousCheckpointHash, checkpointHash, consistencyProof, note, previousCheckpointHash
+      previousCheckpointHash, checkpointHash, consistencyProof, note,
+      sth.signatures ? JSON.stringify(sth.signatures) : null, previousCheckpointHash
     ).run();
     inserted = result.meta?.changes ?? 1;
   } catch (e) {
@@ -230,6 +266,56 @@ export async function createCheckpoint(env: Env): Promise<TransparencyCheckpoint
   return await env.DB.prepare(`
     SELECT * FROM transparency_checkpoints WHERE checkpoint_hash = ?
   `).bind(checkpointHash).first<TransparencyCheckpoint>();
+}
+
+/**
+ * The key transition: the first checkpoint signed with the hybrid keys, or
+ * null if there is none yet. From it on, every checkpoint and release must be
+ * hybrid-signed.
+ */
+export async function keyTransition(env: Env): Promise<{ id: number; checkpoint_hash: string } | null> {
+  await ensureSchema(env);   // signatures
+  return env.DB.prepare(`
+    SELECT id, checkpoint_hash FROM transparency_checkpoints WHERE signatures IS NOT NULL ORDER BY id ASC LIMIT 1
+  `).first<{ id: number; checkpoint_hash: string }>();
+}
+
+async function verifyP256(publicKeyB64: string, sigB64: string, message: string): Promise<boolean> {
+  try {
+    const key = await crypto.subtle.importKey("spki", Uint8Array.from(atob(publicKeyB64), c => c.charCodeAt(0)),
+      { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key,
+      Uint8Array.from(atob(sigB64), c => c.charCodeAt(0)), new TextEncoder().encode(message));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check a stored checkpoint's signatures with this log's configured keys.
+ * Returns null if they verify, otherwise why not. A checkpoint after the key
+ * transition must carry hybrid signatures; a P-256 signature counts only up
+ * to and including the transition.
+ */
+export async function checkpointSignatureProblem(env: Env, cp: TransparencyCheckpoint): Promise<string | null> {
+  const msg = treeHeadMessage({ version: MERKLE_TREE_VERSION, treeSize: cp.tree_size, rootHash: cp.root_hash,
+    timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash });
+  const transition = await keyTransition(env);
+  if (cp.signatures) {
+    const keys = await loadLogKeys(env);
+    if (!keys) return "Checkpoint is signed with hybrid keys, but LOG_ED25519_SEED and LOG_MLDSA65_SEED are not configured";
+    const problem = await verifyHybrid(keys.publicKeys, cp.signatures, msg);
+    if (problem) return `Checkpoint signature does not verify with this log's keys: ${problem}`;
+  } else if (transition && cp.id > transition.id) {
+    return `Checkpoint ${cp.id} is after the key transition (checkpoint ${transition.id}) but has no hybrid signatures`;
+  }
+  if (cp.signature && env.SIGNING_PUBLIC_KEY) {
+    if (transition && cp.id > transition.id) return `Checkpoint ${cp.id} is signed with the P-256 key after the key transition`;
+    if (!await verifyP256(env.SIGNING_PUBLIC_KEY, cp.signature, msg)) return "Checkpoint signature does not verify with this log's key";
+  } else if (!cp.signatures && env.SIGNING_PUBLIC_KEY) {
+    return "Checkpoint signature does not verify with this log's key";
+  }
+  return null;
 }
 
 /**

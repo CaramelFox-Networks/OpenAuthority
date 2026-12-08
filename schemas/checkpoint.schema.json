@@ -41,7 +41,7 @@
           "type": "null"
         }
       ],
-      "description": "ECDSA P-256 (IEEE P1363, base64) over JCS{version, treeSize, rootHash, timestamp, previousSTH}"
+      "description": "ECDSA P-256 (IEEE P1363, base64) over JCS{version, treeSize, rootHash, timestamp, previousSTH}; null after the key transition"
     },
     "previous_checkpoint_hash": {
       "anyOf": [
@@ -119,6 +119,17 @@
         "null"
       ],
       "description": "The checkpoint as a C2SP signed note (docs/TLOG_MIRROR.md)"
+    },
+    "signatures": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hybridSignatures"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Ed25519 + ML-DSA-65 over the same message as signature; set from the key transition on (docs/LOG_KEYS.md)"
     }
   },
   "$defs": {
@@ -171,6 +182,24 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
           }
+        }
+      }
+    },
+    "hybridSignatures": {
+      "type": "object",
+      "description": "Hybrid signatures over the same message (docs/LOG_KEYS.md): Ed25519 (RFC 8032, raw 64 bytes) and ML-DSA-65 (FIPS 204, raw 3309 bytes), each base64. Both must verify.",
+      "required": [
+        "ed25519",
+        "ml-dsa-65"
+      ],
+      "properties": {
+        "ed25519": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "ml-dsa-65": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
         }
       }
     }

@@ -252,6 +252,39 @@ def rrset_signed_data(sig: RRSIG, owner: str, rtype: int, rclass: int, rdatas: l
     return sig.signed_prefix + b"".join(head + len(rd).to_bytes(2, "big") + rd for rd in sorted(set(rdatas)))
 
 
+MIN_DNSSEC_RSA_BITS = 2048
+
+
+def dnskey_weakness(rdata: bytes) -> Optional[str]:
+    """Why a DNSKEY uses an algorithm this project considers weak, or None (as src/dnssec.ts)."""
+    alg = rdata[3]
+    if alg == 1:
+        return "RSA/MD5 (alg 1)"
+    if alg in (3, 6):
+        return f"DSA (alg {alg})"
+    if alg in (5, 7):
+        return f"RSA/SHA-1 (alg {alg})"
+    if alg == 12:
+        return "GOST (alg 12)"
+    if alg == 13:
+        return "ECDSA P-256 (alg 13)"
+    if alg in (8, 10):
+        key = rdata[4:]
+        elen, off = ((key[1] << 8) | key[2], 3) if key[0] == 0 else (key[0], 1)
+        bits = int.from_bytes(key[off + elen:], "big").bit_length()
+        return f"RSA key of {bits} bits (alg {alg})" if bits < MIN_DNSSEC_RSA_BITS else None
+    return None
+
+
+def is_own_zone(zone: str) -> bool:
+    """A zone below the TLD: one the domain's owner (or a registrar for them) runs."""
+    return zone != "." and "." in zone
+
+
+def weak_text(links: list[dict]) -> str:
+    return "; ".join(f"{w['zone']}: {w['problem']}" for w in links)
+
+
 class DnssecValidator:
     """Validates RRsets from a set of DNS responses against the root trust anchor, as of time `at`."""
 
@@ -266,6 +299,8 @@ class DnssecValidator:
                 else:
                     self._set(rr.name, rr.rtype, rr.rclass)["rdatas"].add(rr.rdata)
         self._keys: dict[str, list[bytes]] = {}
+        self._ds_types: dict[str, set[int]] = {}
+        self._parent: dict[str, str] = {}
 
     def _set(self, name: str, rtype: int, rclass: int) -> dict:
         return self.pool.setdefault((name, rtype), {"class": rclass, "rdatas": set(), "sigs": []})
@@ -307,6 +342,8 @@ class DnssecValidator:
         dnskeys = [k for k in self.rrset(zone, T_DNSKEY)["rdatas"] if len(k) > 4 and k[2] == 3]
         if not dnskeys:
             raise DnssecError(f"no DNSKEY for {zone or '.'} in the chain")
+        digests: set[int] = set()
+        parent = None
         if zone == "":
             trusted = [k for k in dnskeys if any(
                 key_tag(k) == t and k[3] == a and ds_digest("", k, d) == h for t, a, d, h in self.anchors)]
@@ -318,7 +355,10 @@ class DnssecValidator:
             trusted = []
             for d in ds["rdatas"]:
                 tag, alg, dtype, digest = (d[0] << 8) | d[1], d[2], d[3], d[4:].hex()
-                trusted += [k for k in dnskeys if key_tag(k) == tag and k[3] == alg and ds_digest(zone, k, dtype) == digest]
+                match = [k for k in dnskeys if key_tag(k) == tag and k[3] == alg and ds_digest(zone, k, dtype) == digest]
+                trusted += match
+                if match:
+                    digests.add(dtype)
             if not trusted:
                 raise DnssecError(f"no DNSKEY of {zone} matches its DS in {parent or '.'}")
         if not trusted:
@@ -326,7 +366,21 @@ class DnssecValidator:
         self._verify(zone, T_DNSKEY, trusted, zone)
         keys = [k for k in dnskeys if ((k[0] << 8) | k[1]) & DNSKEY_ZONE and not ((k[0] << 8) | k[1]) & DNSKEY_REVOKE]
         self._keys[zone] = keys
+        self._ds_types[zone] = digests
+        if parent is not None:
+            self._parent[zone] = parent
         return keys
+
+    def weak_links(self, signer: str) -> list[dict]:
+        """The weak links of the chain that validated `signer`, from the signer up to the root."""
+        out, zone = [], signer
+        while zone is not None:
+            problems = {p for p in map(dnskey_weakness, self._keys.get(zone, [])) if p}
+            if zone != "" and not any(t != 1 for t in self._ds_types.get(zone, ())):
+                problems.add("DS digest SHA-1 only")
+            out += [{"zone": zone or ".", "problem": p} for p in sorted(problems)]
+            zone = self._parent.get(zone)
+        return out
 
     def _verify_ds(self, zone: str, depth: int) -> str:
         """A DS RRset is signed by an ancestor zone (the parent side of the cut)."""

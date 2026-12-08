@@ -56,7 +56,7 @@ describe("release summary", () => {
     // Every CA in the signed release, in the manifest's order, with the manifest's values
     expect(summary.certificates).toEqual(m.certificates.map((c: any) => ({
       ca_id: c.ca_id, fingerprint_sha256: c.fingerprint_sha256, subject: c.subject,
-      ip_scope: c.ip_scope, trust_purposes: c.trust_purposes, dnssec: { status: c.dnssec.status }
+      ip_scope: c.ip_scope, trust_purposes: c.trust_purposes, dnssec: { status: c.dnssec.status, domains: c.dnssec.domains }
     })));
     expect(summary.certificates.map((c: any) => c.ca_id).sort()).toEqual([bounded.id, open.id, mail.id].sort());
 

@@ -152,6 +152,140 @@ def self_signed_problem(der: bytes) -> Optional[str]:
     return None if ku.key_cert_sign else "its Key Usage does not allow keyCertSign"
 
 
+# CA key and signature algorithm policy (as src/certificates/key-policy.ts; docs/CA_POLICY.md):
+# RSA of at least 3072 bits (a multiple of 8, exponent odd in [2^16+1, 2^256-1]) signing with
+# SHA-256/384/512 as PKCS#1 v1.5 or PSS, or ECDSA P-384 signing with SHA-384. Algorithm identifiers
+# must be exactly these encodings.
+_SPKI_RSA = "300d06092a864886f70d0101010500"
+_SPKI_P384 = "301006072a8648ce3d020106052b81040022"
+
+
+def _pss(hash_oid: str, salt: str) -> str:
+    return ("304106092a864886f70d01010a3034a00f300d0609608648016503040" + hash_oid + "0500a11c301a06092a864886f70d010108"
+            "300d0609608648016503040" + hash_oid + "0500a2030201" + salt)
+
+
+_RSA_SIGNATURES = frozenset({"300d06092a864886f70d01010b0500", "300d06092a864886f70d01010c0500",
+                             "300d06092a864886f70d01010d0500", _pss("201", "20"), _pss("202", "30"), _pss("203", "40")})
+_P384_SIGNATURES = frozenset({"300a06082a8648ce3d040303"})
+_KEY_NAMES = {"1.2.840.113549.1.1.1": "RSA", "1.2.840.113549.1.1.10": "RSA-PSS", "1.2.840.10045.2.1": "ECDSA",
+              "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448", "1.2.840.10040.4.1": "DSA"}
+_CURVE_NAMES = {"1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384", "1.3.132.0.35": "P-521"}
+_SIGNATURE_NAMES = {
+    "1.2.840.113549.1.1.2": "md2WithRSAEncryption", "1.2.840.113549.1.1.4": "md5WithRSAEncryption",
+    "1.2.840.113549.1.1.5": "sha1WithRSAEncryption", "1.2.840.113549.1.1.14": "sha224WithRSAEncryption",
+    "1.2.840.113549.1.1.11": "sha256WithRSAEncryption", "1.2.840.113549.1.1.12": "sha384WithRSAEncryption",
+    "1.2.840.113549.1.1.13": "sha512WithRSAEncryption", "1.2.840.113549.1.1.10": "RSASSA-PSS",
+    "1.2.840.10045.4.1": "ecdsa-with-SHA1", "1.2.840.10045.4.3.1": "ecdsa-with-SHA224",
+    "1.2.840.10045.4.3.2": "ecdsa-with-SHA256", "1.2.840.10045.4.3.3": "ecdsa-with-SHA384",
+    "1.2.840.10045.4.3.4": "ecdsa-with-SHA512", "1.3.101.112": "Ed25519", "1.3.101.113": "Ed448",
+    "1.2.840.10040.4.3": "dsa-with-SHA1", "2.16.840.1.101.3.4.3.2": "dsa-with-SHA256"}
+_BROKEN_SIGNATURES = frozenset({"1.2.840.113549.1.1.2", "1.2.840.113549.1.1.4", "1.2.840.113549.1.1.5",
+                                "1.2.840.10045.4.1", "1.2.840.10040.4.3"})
+MIN_RSA_BITS = 3072
+
+
+def _tlv(b: bytes, i: int) -> tuple[int, int, int, int]:
+    """(tag, start, content start, end) of the DER element at i."""
+    tag, n = b[i], b[i + 1]
+    j = i + 2
+    if n & 0x80:
+        k = n & 0x7F
+        if not 1 <= k <= 4:
+            raise ValueError("bad length")
+        n, j = int.from_bytes(b[j:j + k], "big"), j + k
+    if j + n > len(b):
+        raise ValueError("truncated")
+    return tag, i, j, j + n
+
+
+def _children(b: bytes, el: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+    out, i = [], el[2]
+    while i < el[3]:
+        out.append(_tlv(b, i))
+        i = out[-1][3]
+    return out
+
+
+def _oid(b: bytes) -> str:
+    first, rest, v = b[0], [], 0
+    for x in b[1:]:
+        v = (v << 7) | (x & 0x7F)
+        if not x & 0x80:
+            rest.append(v)
+            v = 0
+    return ".".join(map(str, [min(first // 40, 2), first - 40 * min(first // 40, 2), *rest]))
+
+
+def _rsa_key_problem(key: bytes) -> Optional[str]:
+    try:
+        seq = _tlv(key, 0)
+        if seq[3] != len(key):
+            raise ValueError("trailing data")
+        n, e = _children(key, seq)[:2]
+    except (ValueError, IndexError):
+        return "the RSA public key can't be parsed"
+    modulus = int.from_bytes(key[n[2]:n[3]], "big")
+    exponent = int.from_bytes(key[e[2]:e[3]], "big")
+    bits = modulus.bit_length()
+    if bits < MIN_RSA_BITS:
+        return f"RSA keys must be at least {MIN_RSA_BITS} bits (this one is {bits})"
+    if bits % 8:
+        return f"RSA key sizes must be a multiple of 8 bits (this one is {bits})"
+    if exponent % 2 == 0 or not 65537 <= exponent < 2 ** 256:
+        return "the RSA public exponent must be odd and between 2^16+1 and 2^256-1"
+    return None
+
+
+def ca_key_policy_problem(der: bytes) -> Optional[str]:
+    """Why a CA certificate's key or signature algorithm is not accepted, or None if it is."""
+    try:
+        cert = _tlv(der, 0)
+        tbs, sig_alg = _children(der, cert)[:2]
+        t = _children(der, tbs)
+        i = 1 if t[0][0] == 0xA0 else 0
+        tbs_sig = der[t[i + 1][1]:t[i + 1][3]]
+        spki_alg, spki_key = _children(der, t[i + 5])[:2]
+        key_oid = _oid(der[_children(der, spki_alg)[0][2]:_children(der, spki_alg)[0][3]])
+        sig_oid_el = _children(der, sig_alg)[0]
+        sig_oid = _oid(der[sig_oid_el[2]:sig_oid_el[3]])
+        key = der[spki_key[2] + 1:spki_key[3]]   # BIT STRING: skip the unused-bits byte
+    except (ValueError, IndexError):
+        return "the certificate can't be parsed"
+    key_alg = der[spki_alg[1]:spki_alg[3]].hex()
+    if key_alg == _SPKI_RSA:
+        problem = _rsa_key_problem(key)
+        if problem:
+            return problem
+        allowed = _RSA_SIGNATURES
+    elif key_alg == _SPKI_P384:
+        if len(key) != 97 or key[0] != 4:
+            return "ECDSA public keys must be uncompressed points"
+        allowed = _P384_SIGNATURES
+    else:
+        name = _KEY_NAMES.get(key_oid, key_oid)
+        if name in ("RSA", "RSA-PSS"):
+            return "RSA keys must use the rsaEncryption algorithm identifier with NULL parameters"
+        if name == "ECDSA":
+            params = _children(der, spki_alg)[1:]
+            curve = _oid(der[params[0][2]:params[0][3]]) if params and params[0][0] == 0x06 else "no named curve"
+            return f"ECDSA {_CURVE_NAMES.get(curve, curve)} keys are not accepted (use P-384)"
+        return f"{name} keys are not accepted (use RSA of at least {MIN_RSA_BITS} bits or ECDSA P-384)"
+    sig = der[sig_alg[1]:sig_alg[3]].hex()
+    if sig in allowed:
+        return None if sig == tbs_sig.hex() else "the certificate's inner and outer signature algorithms differ"
+    name = _SIGNATURE_NAMES.get(sig_oid, sig_oid)
+    if sig_oid in _BROKEN_SIGNATURES:
+        return f"{name} signatures are not accepted"
+    if allowed is _P384_SIGNATURES:
+        return f"ECDSA P-384 keys must sign with ecdsa-with-SHA384 (this certificate uses {name})"
+    if sig_oid == "1.2.840.113549.1.1.10":
+        return "RSASSA-PSS must use SHA-256, SHA-384 or SHA-512, MGF1 with the same hash, and a salt as long as the hash"
+    if sig_oid in ("1.2.840.113549.1.1.11", "1.2.840.113549.1.1.12", "1.2.840.113549.1.1.13"):
+        return "RSA PKCS#1 v1.5 signature algorithms must have NULL parameters"
+    return f"RSA keys must sign with SHA-256, SHA-384 or SHA-512 (this certificate uses {name})"
+
+
 def certificate_scope_and_purposes(der: bytes) -> tuple[str, list[str]]:
     """Release format 4, from the certificate itself (as src/certificate.ts and src/trust/release.ts):
     ip_scope "permitted" (permitted IP ranges), "excluded" (none permitted, 0.0.0.0/0 and ::/0

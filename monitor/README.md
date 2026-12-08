@@ -57,12 +57,12 @@ exit status; what wasn't delivered is tried again next run. The scheduled workfl
 |---|---|
 | Log key | The service's signing key differs from the key pinned in `known-epochs.json`. |
 | Log entries / Tree head | An entry was altered, or the published tree head doesn't match the entries. |
-| Checkpoints | A signed checkpoint doesn't match the log, the chain is broken, or a signature is wrong. |
+| Checkpoints | A signed checkpoint doesn't match the log, the chain is broken, or a signature is wrong; or the key transition rules are broken (a checkpoint after it without both hybrid signatures, or signed with P-256), or the transition isn't the pinned one. |
 | Stored / live consistency proofs, inclusion proofs | The service is serving proofs that don't verify or aren't the canonical RFC 6962 proofs. |
 | History since last run | **The log was rewritten**: a previously verified root no longer matches, or a checkpoint changed or vanished. |
 | Rekor anchors / RFC 3161 | A checkpoint isn't anchored as claimed, or its anchor predates it. A missing anchor is a *warning* for the first 24 hours while the service retries it (Rekor or the timestamp service was down), then a failure. An anchor made more than 120 s after its checkpoint is a *warning* that stays: that checkpoint is only proven to exist from the anchor's time. |
 | Epochs | **A history exists that the log doesn't account for**: an entry signed with the log key that is in no checkpoint and no declared retired epoch, or a different genesis. |
-| Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), an eligible CA left out (warning), or a CA's DNSSEC status that its evidence doesn't back (fail: each domain claimed proven is validated here), or a CA's IP scope or trust purposes that its certificate doesn't support (fail). |
+| Trust store release | The published trust store isn't what the log supports: a bad signature or proof, a CA the log doesn't make eligible (fail), an eligible CA left out (warning), or a CA whose key or signature algorithm [`docs/CA_POLICY.md`](../docs/CA_POLICY.md) doesn't accept (fail), a CA's DNSSEC status or weak links that its evidence doesn't back (fail: each domain claimed proven or weak is validated here, and its chain's weak algorithms worked out again), a proven domain whose TLD or root uses a weak algorithm (warning), or a CA's IP scope or trust purposes that its certificate doesn't support (fail). |
 | Re-enrollments | A CA re-enrolled with a different key, or with a certificate that grants more than the one it replaced; or the log doesn't name both certificates, or they can't be fetched. A re-enrolled CA's eligibility is judged over its predecessors' history and its own. |
 | Verification evidence | A check's stored evidence is missing, altered, for another name or certificate, or doesn't show two independent public resolvers returning the record (the operator's own resolver never counts); or its DNSSEC signatures don't validate to the root trust anchor. A *warning* that unsigned evidence is for a zone signed today means the zone was signed later, or signatures were left out. |
 
@@ -71,7 +71,8 @@ fetched and verified by UUID regardless.
 
 ## Epochs
 
-`known-epochs.json` pins the log key, lists every Rekor entry from retired history, and records the genesis
+`known-epochs.json` pins the log key and, once set, the hybrid log keys (`log_keys`) and the key transition
+checkpoint (`key_transition`; see [`docs/LOG_KEYS.md`](../docs/LOG_KEYS.md)). It also lists every Rekor entry from retired history, and records the genesis
 checkpoint of the current log. It is explained in [`docs/LOG_EPOCHS.md`](../docs/LOG_EPOCHS.md). The tests check that
 the two files agree.
 

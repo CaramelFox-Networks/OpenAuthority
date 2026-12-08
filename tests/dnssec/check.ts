@@ -56,10 +56,30 @@ vi.spyOn(console, "log").mockImplementation(() => {});
 
 describe("DNSSEC at check time", () => {
   it("passes a signed answer that validates to the root, and keeps the chain", async () => {
-    const r = await check(vector("algorithm 13, root 8, DS digest 1"));
+    const r = await check(vector("algorithm 15, root 15, DS digest 2"));
     expect(r.success).toBe(true);
-    expect(r.dnssec).toEqual({ status: "proven", detail: "_openauthority.ca.test signed by ca.test" });
-    expect(dnsEvidence(r, HASH)).toMatchObject({ dnssec: { status: "proven" }, dnssec_chain: expect.any(Array) });
+    expect(r.dnssec).toEqual({ status: "proven", detail: "_openauthority.ca.test signed by ca.test", weak_links: [] });
+    expect(dnsEvidence(r, HASH)).toMatchObject({ dnssec: { status: "proven", weak_links: [] }, dnssec_chain: expect.any(Array) });
+  });
+
+  it("calls an answer weak when the domain's own zones use weak algorithms (ECDSA P-256, a SHA-1 DS)", async () => {
+    const r = await check(vector("algorithm 13, root 8, DS digest 1"));
+    expect(r.success).toBe(true);   // weak still validates: the record is there
+    expect(r.dnssec).toEqual({
+      status: "weak",
+      detail: "_openauthority.ca.test signed by ca.test, with weak algorithms in its own zones: " +
+              "ca.test: DS digest SHA-1 only; ca.test: ECDSA P-256 (alg 13)",
+      weak_links: [
+        { zone: "ca.test", problem: "DS digest SHA-1 only" }, { zone: "ca.test", problem: "ECDSA P-256 (alg 13)" },
+        { zone: "test", problem: "DS digest SHA-1 only" }, { zone: "test", problem: "ECDSA P-256 (alg 13)" }
+      ]
+    });
+  });
+
+  it("keeps an answer proven when only the TLD or root is weak, and records it", async () => {
+    const r = await check(vector("algorithm 14, root 13, DS digest 2"));
+    expect(r.dnssec).toEqual({ status: "proven", detail: "_openauthority.ca.test signed by ca.test",
+                               weak_links: [{ zone: ".", problem: "ECDSA P-256 (alg 13)" }] });
   });
 
   it("fails a signed answer that doesn't validate", async () => {

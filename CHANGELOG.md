@@ -2,7 +2,38 @@
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-08
+
+A major release: the log moves to hybrid Ed25519 + ML-DSA-65 keys (release format 5), CAs must use modern keys and
+signature algorithms, and weak DNSSEC algorithms are flagged. **API consumers and CA operators: see "Breaking
+changes".**
+
+### Breaking changes
+- **Releases from the key transition on are format 5**, signed with the hybrid keys instead of P-256. Verifiers need
+  the hybrid public keys (`logKeys` from `/api/public-key`, or pinned): `verifyRelease()` and
+  `POST /api/transparency/verify-snapshot` take them, and refuse a format 4 release for a checkpoint at or after the
+  transition. Checkpoints and tree heads after the transition carry `signatures` and no P-256 signature.
+- **CAs with ECDSA P-256 or P-521 keys, RSA under 3072 bits, or SHA-1 and other legacy signature algorithms are
+  refused** on upload, pre-check and re-enrollment, and enrolled ones are revoked by the constraint re-evaluation (see
+  "Security"). Both live CAs pass.
+- **DNSSEC status can be `weak`**: a domain whose own zone uses a weak algorithm no longer counts as `proven`.
+
 ### Added
+- **Hybrid log keys: Ed25519 + ML-DSA-65.** The log can sign with two keys at once, Ed25519 (RFC 8032) and
+  ML-DSA-65 (FIPS 204, post-quantum), set as `LOG_ED25519_SEED` and `LOG_MLDSA65_SEED` (32-byte seeds, generated with
+  `scripts/generate-log-keys.py`). A signature counts only if both verify. The first checkpoint signed with them is the
+  key transition. It is cross-signed with the P-256 key, and from then on checkpoints, tree heads and releases carry
+  hybrid `signatures` and no P-256 signature. Signed notes carry an Ed25519 line (type `0x01`).
+  `/api/public-key` gains `logKeys` and `keyTransition`. Checkpoints gain `signatures` (migration-free: the column is
+  added at runtime). See [docs/LOG_KEYS.md](docs/LOG_KEYS.md).
+- **Release format 5**: signed with the hybrid keys (`signatures`, `signatureAlgorithm: "Ed25519+ML-DSA-65"`), with
+  the checkpoint's hybrid signatures in the manifest. `verifyRelease()` and `POST /api/transparency/verify-snapshot`
+  take the hybrid public keys (`logKeys`). A format 4 (P-256) release is refused for a checkpoint at or after the
+  transition.
+- **The monitor checks the transition**: hybrid signatures against the keys pinned in `known-epochs.json`
+  (`log_keys`), that nothing after the transition is P-256-signed, and that the transition is the one pinned there
+  (`key_transition`). `oa_tiles.py` verifies Ed25519 note signatures. The hybrid public keys are pinned now; until
+  the log signs with them the monitor only warns ("The pinned hybrid keys are in use").
 - **Release summary**: `GET /api/v2/release/summary` (also `/api/release/summary`) is a lightweight view of the
   current release for the website: its id, format, time, contentHash and checkpoint; each CA's id, SHA-256
   fingerprint, subject, IP scope, trust purposes and DNSSEC status; and every active CA the release left out, with the
@@ -13,6 +44,19 @@
   served without `.schema` in its name (`/api/v2/schemas/release-summary.json`).
 
 ### Security
+- **CA key and signature algorithm policy** ([docs/CA_POLICY.md](docs/CA_POLICY.md)): a CA must use RSA of at least
+  3072 bits (a multiple of 8, exponent in 2^16+1..2^256-1) signing with SHA-256/384/512 as PKCS#1 v1.5 or PSS, or
+  ECDSA P-384 signing with SHA-384, with exactly the standard algorithm encodings. ECDSA P-256 and P-521, SHA-1, MD5,
+  SHA-224, DSA, Ed25519 and Ed448 are refused. This meets or exceeds the browser and OS root programs. It is enforced
+  on upload, pre-check and re-enrollment, and the constraint re-evaluation holds CAs already enrolled to it: one that
+  fails is revoked with the reason logged. Releases leave such a CA out, and `verifyRelease()` and the monitor fail a
+  release that includes one. Both live CAs (RSA-4096) pass.
+- **Weak DNSSEC algorithms are flagged**: ECDSA P-256 (13), RSA/SHA-1 (5, 7), RSA keys under 2048 bits, DSA, GOST
+  and SHA-1-only DS records. A weak zone below the TLD makes a check `weak` rather than `proven`: it still passes, but
+  doesn't count as proven in releases, for `dnssec=proven` or for `REQUIRE_DNSSEC_FOR_NEW_CAS`. A weak TLD or root is
+  recorded (`weak_links` in the evidence, the release and the release summary) and shown as a warning by the pre-check
+  and the monitor. With today's zones, winterfox.tech (algorithm 13) becomes weak, and caramelfox.net (Ed25519) stays
+  proven with a warning for `.net`.
 - **A checkpoint the log can't reconcile is refused, not published.** If the stored tree no longer reproduces the
   previous checkpoint's root, or has shrunk, `createCheckpoint` now throws before signing anything: no signature, no
   Rekor entry, no new release. Previously it signed, anchored and stored the checkpoint and only left its consistency
@@ -29,6 +73,9 @@
   release verifier and the conformance vectors apply the same rule. Both CAs on openauthority.dev pass.
 
 ### Upgrading
+- Generate the hybrid seeds (`scripts/generate-log-keys.py`) and set `LOG_ED25519_SEED` and `LOG_MLDSA65_SEED`
+  as Worker secrets. Keep `SIGNING_PRIVATE_KEY`: it cross-signs the transition checkpoint. After the first hybrid
+  checkpoint, pin it as `key_transition` in `monitor/known-epochs.json`. See [docs/LOG_KEYS.md](docs/LOG_KEYS.md).
 - Apply migration 0007 (`npm run db:migrate -- --remote`). It fails if the checkpoint chain has already forked; see
   `migrations/README.md` for the query to check first. Without it the atomic insert still prevents forks.
 

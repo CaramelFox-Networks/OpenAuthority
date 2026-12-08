@@ -88,6 +88,12 @@ class Conformance(unittest.TestCase):
             with self.subTest(f"{n['from']} -> {n['to']}"):
                 broader = RU.constraint_broadenings(RU.name_constraints(der[n["from"]]), RU.name_constraints(der[n["to"]]))
                 self.assertEqual(not broader, n["narrows"])
+        for c in v["key_policy"]:
+            with self.subTest(c["name"]):
+                self.assertEqual(RU.ca_key_policy_problem(x509.load_pem_x509_certificate(c["pem"].encode()).public_bytes(
+                    serialization.Encoding.DER)), c["problem"])
+        for name, d in der.items():
+            self.assertIsNone(RU.ca_key_policy_problem(d), name)
         b = v["pem_bundle"]
         self.assertEqual(hashlib.sha256(RU.pem_bundle(b["certificates"]).encode()).hexdigest(), b["content_hash"])
 
@@ -100,10 +106,14 @@ class Conformance(unittest.TestCase):
                 status, detail = v["monitor"]["status"], v["monitor"]["detail"]
                 if status == "unsigned":
                     self.assertFalse(any(rr.rtype == D.T_RRSIG for rr in D.dns_rrs(messages[0])))
-                elif status == "proven":
+                elif status in ("proven", "weak"):
                     zone = v["qname"].split(".", 1)[1]
                     self.assertEqual(validator.validate(v["qname"], D.T_TXT), zone)
-                    self.assertEqual(detail, f"{v['qname']} signed by {zone}")
+                    self.assertEqual(validator.weak_links(zone), v["monitor"]["weak_links"])
+                    own = [w for w in v["monitor"]["weak_links"] if D.is_own_zone(w["zone"])]
+                    self.assertEqual(status, "weak" if own else "proven")
+                    self.assertEqual(detail, f"{v['qname']} signed by {zone}" + (
+                        f", with weak algorithms in its own zones: {D.weak_text(own)}" if own else ""))
                 else:
                     with self.assertRaises(D.DnssecError) as e:
                         validator.validate(v["qname"], D.T_TXT)

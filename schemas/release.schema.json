@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://openauthority.dev/api/v2/schemas/release.schema.json",
   "title": "Trust store release",
-  "description": "A signed trust store release (docs/TRUST_STORE_RELEASES.md): the manifest, its signature (ECDSA P-256, IEEE P1363, base64, over the RFC 8785 canonical JSON of manifest), and one evidence document per CA with the log entries and inclusion proofs behind it.",
+  "description": "A signed trust store release (docs/TRUST_STORE_RELEASES.md): the manifest, its signature over the RFC 8785 canonical JSON of manifest (release format 5: Ed25519 + ML-DSA-65 in signatures; format 4 and earlier: ECDSA P-256, IEEE P1363, base64, in signature), and one evidence document per CA with the log entries and inclusion proofs behind it.",
   "type": "object",
   "required": [
     "manifest",
@@ -30,7 +30,10 @@
       ]
     },
     "signatureAlgorithm": {
-      "const": "ECDSA-P256-SHA256"
+      "enum": [
+        "ECDSA-P256-SHA256",
+        "Ed25519+ML-DSA-65"
+      ]
     },
     "manifestSha256": {
       "type": "string",
@@ -63,6 +66,16 @@
           }
         }
       }
+    },
+    "signatures": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hybridSignatures"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "$defs": {
@@ -147,6 +160,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "signatures": {
+              "$ref": "#/$defs/hybridSignatures"
             }
           }
         },
@@ -238,7 +254,11 @@
                           "type": "string"
                         },
                         "status": {
-                          "type": "string"
+                          "type": "string",
+                          "description": "proven, weak (validates, but the domain's own zones use a weak algorithm), unsigned, unsupported, invalid, or not recorded"
+                        },
+                        "weak_links": {
+                          "$ref": "#/$defs/weakLinks"
                         }
                       }
                     }
@@ -331,6 +351,44 @@
                 }
               }
             ]
+          }
+        }
+      }
+    },
+    "hybridSignatures": {
+      "type": "object",
+      "description": "Hybrid signatures over the same message (docs/LOG_KEYS.md): Ed25519 (RFC 8032, raw 64 bytes) and ML-DSA-65 (FIPS 204, raw 3309 bytes), each base64. Both must verify.",
+      "required": [
+        "ed25519",
+        "ml-dsa-65"
+      ],
+      "properties": {
+        "ed25519": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "ml-dsa-65": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
+    },
+    "weakLinks": {
+      "type": "array",
+      "description": "The chain's weak links (src/dnssec.ts): zones that use RSA/SHA-1, ECDSA P-256, an RSA key under 2048 bits, or only a SHA-1 DS. A zone below the TLD makes the domain weak; the TLD or root is a warning only.",
+      "items": {
+        "type": "object",
+        "required": [
+          "zone",
+          "problem"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "zone": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
           }
         }
       }
