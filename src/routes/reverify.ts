@@ -15,6 +15,7 @@ import { PROBATIONARY_PERIOD_DAYS } from "../config";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { REEVALUATION_REVOCATION_PREFIX } from "../jobs/reevaluate-constraints";
 import { verifyCertificateConstraints } from "./certificate-intake";
+import { REVERIFIED_PREFIX } from "../trust/log-eligibility";
 
 // ============================================================
 // RE-VERIFYING A CA REVOKED FOR FAILED CHECKS
@@ -25,7 +26,8 @@ import { verifyCertificateConstraints } from "./certificate-intake";
 // outage). Uploading the same certificate again starts a new round of
 // verification instead of making the operator reissue it: the checks run as
 // for a new CA, and if they all pass the CA is reinstated on probation, which
-// starts over. One atomic append logs "certificate_reinstated" (with
+// starts over (the log eligibility rules and the promotion job both measure
+// probation and count checks from the reinstatement). One atomic append logs "certificate_reinstated" (with
 // "Restored status: probationary") and the new checks.
 //
 // Only a revocation for failed checks qualifies. A CA revoked by the policy
@@ -34,8 +36,6 @@ import { verifyCertificateConstraints } from "./certificate-intake";
 
 /** Details of the validator's revocation after consecutive failed checks. */
 export const FAILURE_REVOCATION = /^Certificate revoked after \d+ consecutive verification failures/;
-/** Prefix of the reinstatement entry; the promotion job restarts probation from it. */
-export const REVERIFIED_PREFIX = "Certificate reinstated after a new round of verification";
 
 class Conflict extends Error {}
 

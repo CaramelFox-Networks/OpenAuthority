@@ -13,7 +13,7 @@
 import { Env, CertificateAuthority } from "../types";
 import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, PROBATIONARY_CHECK_HOURS } from "../config";
 import { createAuditLogEntry } from "../services";
-import { REVERIFIED_PREFIX } from "../routes/reverify";
+import { REVERIFIED_PREFIX } from "../trust/log-eligibility";
 
 export async function promoteEligibleCertificates(env: Env): Promise<void> {
   const now = new Date();

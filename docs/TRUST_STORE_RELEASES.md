@@ -28,9 +28,9 @@ A CA is in the release for checkpoint *C* if and only if **both**:
 | 1 | Every entry for the CA has a leaf hash and nonce, and `SHA-256(0x00 ‖ JCS(entry))` equals the leaf hash. |
 | 2 | A `certificate_added` entry names the certificate's SHA-256 fingerprint (entries before November 2026 name its first 16 hex digits followed by `...`). |
 | 3 | Replaying status events in log order ends in `active`: `certificate_added` → probationary; `certificate_promoted` → active; `constraints_reevaluated` → probationary; `certificate_revoked` → revoked; `certificate_expired` → expired; `certificate_reinstated` (only from revoked) → the "Restored status" it records. Revoked and expired are not left by promotion. |
-| 4 | At least 28 successful `dns` / `whois` checks over the CA's whole history (including the CAs it was re-enrolled from). |
+| 4 | At least 28 successful `dns` / `whois` checks over the CA's whole history (including the CAs it was re-enrolled from), or, if probation was restarted (rule 6), since the restart. |
 | 5 | **Every** target (`dns` domain or `whois` IP range) with a successful check after the CA's identity entry (its last `certificate_added` or `certificate_reenrolled`) last passed at most 48 hours before *C*'s timestamp, and there is at least one. Checks made before the identity entry don't count here, so a domain a re-enrollment dropped doesn't hold the CA back. |
-| 6 | At least 7 days between `certificate_added` and *C*'s timestamp. |
+| 6 | At least 7 days between `certificate_added` and *C*'s timestamp. A `certificate_reinstated` entry whose details start with "Certificate reinstated after a new round of verification" restarts probation: the 7 days then run from the latest such entry. It records a CA revoked for failed checks that passed them all again when its certificate was uploaded. A reinstatement by the policy re-evaluation doesn't restart it. |
 | 7 | The certificate's `notAfter` is after *C*'s timestamp. |
 
 The release also requires that the stored PEM hashes to the CA's recorded fingerprints, and that the evidence rows are

@@ -92,7 +92,8 @@ To be accepted, a CA must:
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
 active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
 more than 48 hours ago, and is revoked after 3 consecutive failed checks. (The 28 checks are counted over the CA's
-whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record.)
+whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record. A CA
+reinstated after a revocation for failed checks starts both over.)
 
 ---
 
@@ -186,7 +187,9 @@ A CA revoked after 3 failed checks in a row doesn't need a new certificate if th
 or RDAP outage. Put the records back if they were removed, then upload the same certificate again. Every check runs
 again as for a new CA (`REQUIRE_DNSSEC_FOR_NEW_CAS` included). If they all pass, the CA keeps its id and history and is
 reinstated on probation, which starts over: 7 days and 28 new successful checks before it rejoins releases. The log
-records it as `certificate_reinstated` ("Restored status: probationary"), followed by the new checks. If a check still
+records it as `certificate_reinstated` ("Restored status: probationary"), followed by the new checks. The restart is
+part of the log eligibility rules ([docs/TRUST_STORE_RELEASES.md](docs/TRUST_STORE_RELEASES.md), rules 4 and 6), so
+releases, `verifyRelease()` and the monitor all check it. If a check still
 fails, nothing changes. The pre-check reports this as outcome `reinstatement`, with the CA's id in `reinstates`.
 
 This applies only to a revocation for failed checks. A CA revoked by the key or name constraint policy is reinstated by
