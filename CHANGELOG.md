@@ -2,8 +2,25 @@
 
 ## Unreleased
 
+## 3.1.1 — 2026-12-08
+
+Less Worker CPU time, end-to-end tests in CI and monitor improvements. No changes to the API, the log or its rules.
+
 ### Changed
 - `compatibility_date` 2026-12-01 (was 2026-11-24).
+- **Parsed certificates are cached per isolate.** Parsing a stored CA certificate (ASN.1 decoding, the self-signature
+  check, name constraints, key policy) was the largest CPU cost after ML-DSA signing, and the same handful of
+  certificates were parsed again on every request and in every cron step. `parseCertificate`, `certificateProfile`
+  and the CA key policy check now keep up to 256 results per isolate, keyed by the exact PEM/DER, and hand out copies.
+  The results don't depend on the time, so a cached result is the same as a fresh one. In a warm isolate, a cron run
+  with nothing due goes from ~45 ms to ~4 ms of CPU, re-evaluating stored constraints from ~39 ms to ~8 ms, and
+  `GET /api/certificates` from ~25 ms to under 1 ms (4 CAs).
+- **The monitor workflow runs hourly** instead of every 6 hours. GitHub ran the 6-hourly schedule about 1.5 times a
+  day, with gaps of up to 29 hours. `monitor/README.md` documents this and GitHub's rule that disables scheduled
+  workflows after 60 days without repository activity.
+- **`SECURITY.md` describes the disclosure process**: what to report and how, what happens next, scope, and
+  guidelines for testing against openauthority.dev (whose log is permanent). The website publishes the contact as
+  `/.well-known/security.txt`.
 
 ### Added
 - **End-to-end tests run in CI** (the `e2e` job), with no network. `e2e/production-upgrade.mjs` loads a recorded copy
@@ -16,14 +33,6 @@
   checkpoints); it handles both now.
 - **The monitor warns when it hasn't run for a while**: with `--state`, a run that finds the last passing run more than
   12 hours ago (`--max-gap-hours`) warns "The last passing run was within 12h".
-
-### Changed
-- **The monitor workflow runs hourly** instead of every 6 hours. GitHub ran the 6-hourly schedule about 1.5 times a
-  day, with gaps of up to 29 hours. `monitor/README.md` documents this and GitHub's rule that disables scheduled
-  workflows after 60 days without repository activity.
-- **`SECURITY.md` describes the disclosure process**: what to report and how, what happens next, scope, and
-  guidelines for testing against openauthority.dev (whose log is permanent). The website publishes the contact as
-  `/.well-known/security.txt`.
 
 ### Security
 - **The key transition is pinned** in `monitor/known-epochs.json` (checkpoint 427). The monitor now fails, instead of
