@@ -767,6 +767,33 @@ class EndToEnd(unittest.TestCase):
         self.assertNotEqual(old[0]["checkpoint_hash"], dep.checkpoints[0]["checkpoint_hash"])
         self.assertDetects(dep, "Previously seen root is still", state)
 
+    def test_run_gap(self):
+        dep = Deployment()
+        t0 = datetime(2026, 12, 8, 0, 17, tzinfo=timezone.utc)
+        _, state = run(dep, now=t0)
+        self.assertEqual(state["last_run"], "2026-12-08T00:17:00Z")
+        label = "The last passing run was within 12h"
+        rep, state = run(dep, state, now=t0 + timedelta(hours=1))
+        self.assertTrue(any(c.label == label and c.ok for c in rep.checks))
+        self.assertEqual(rep.facts["hours_since_last_passing_run"], 1.0)
+        rep, state = run(dep, state, now=t0 + timedelta(hours=14))
+        gap = [c for c in rep.warnings() if c.label == label]
+        self.assertEqual(len(gap), 1)
+        self.assertIn("13.0h ago (2026-12-08T01:17:00Z)", gap[0].detail)
+        self.assertEqual(failed(rep), [])
+        rep, _ = run(dep, state, now=t0 + timedelta(hours=20), max_gap_hours=24)
+        self.assertTrue(any(c.label == "The last passing run was within 24h" and c.ok for c in rep.checks))
+
+    def test_run_gap_unreadable_time(self):
+        dep = Deployment()
+        _, state = run(dep)
+        for bad in ("yesterday", 12345, "2026-12-08T00:00:00"):
+            state["last_run"] = bad
+            rep, _ = run(dep, dict(state))
+            gap = [c for c in rep.warnings() if c.label.startswith("The last passing run")]
+            self.assertEqual(len(gap), 1, bad)
+            self.assertIn("not a time", gap[0].detail)
+
     def test_checkpoint_removed_between_runs(self):
         dep = Deployment()
         _, state = run(dep)

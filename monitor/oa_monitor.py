@@ -98,6 +98,9 @@ MAX_ANCHOR_SKEW_SECONDS = 120
 # younger than this missing an anchor is a warning (retry pending); older, a failure.
 ANCHOR_PENDING_SECONDS = 24 * 3600
 STATE_VERSION = 1
+# The monitor is meant to run hourly. GitHub runs scheduled workflows on a best-effort basis (runs come late or not
+# at all), so a run that finds the last passing run older than this warns: a gap is time nobody was watching.
+MAX_RUN_GAP_HOURS = 12
 
 
 # ======================================================================
@@ -1221,6 +1224,23 @@ def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
           f"{len(entries)} re-enrollment(s)" if not problems else "; ".join(problems[:5]))
 
 
+def check_run_gap(state: dict, now: datetime, max_gap_hours: float, R: Report) -> None:
+    """Warn if the last passing run (state["last_run"]) is too long ago: nobody was watching in between."""
+    last_run = state.get("last_run")
+    if not last_run:
+        return
+    try:
+        gap = now - parse_iso(last_run)
+    except (ValueError, TypeError, AttributeError):
+        R.add("History since last run", f"The last passing run was within {max_gap_hours:g}h", False,
+              f"the state file's last_run is not a time: {last_run!r}", warn_only=True)
+        return
+    hours = gap.total_seconds() / 3600
+    R.facts["hours_since_last_passing_run"] = round(hours, 1)
+    R.add("History since last run", f"The last passing run was within {max_gap_hours:g}h", hours <= max_gap_hours,
+          f"{hours:.1f}h ago ({last_run})", warn_only=True)
+
+
 def check_history(snap: Snapshot, tree: Tree, state: dict, R: Report) -> None:
     """Compare against what earlier runs saw."""
     S = "History since last run"
@@ -1281,8 +1301,10 @@ def check_mirror(snap: Snapshot, tree: Tree, by_pos: list[dict], get: Callable[[
 def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dict, *, full: bool = False,
         sample: int = 25, rekor: bool = True, require_rfc3161: bool = True, seed: Optional[int] = None,
         live_dns: bool = True, mirror: Optional[Callable[[str], bytes]] = None,
-        mirror_origin: str = DEFAULT_ORIGIN) -> Report:
+        mirror_origin: str = DEFAULT_ORIGIN, max_gap_hours: float = MAX_RUN_GAP_HOURS,
+        now: Optional[datetime] = None) -> Report:
     R = Report()
+    now = now or datetime.now(timezone.utc)
     rng = random.Random(seed)
     last_size = (state.get("last_tree_head") or {}).get("treeSize", 0)
 
@@ -1338,6 +1360,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     check_reenrollments(snap, by_pos, R)
     check_evidence(snap, by_pos, R, LiveDns(api.http) if live_dns else None)
     check_history(snap, tree, state, R)
+    check_run_gap(state, now, max_gap_hours, R)
     if mirror is not None:
         check_mirror(snap, tree, by_pos, mirror, mirror_origin, key_der, R, keys.ed25519_raw)
     if rekor and sig is not None:
@@ -1349,7 +1372,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
         state["last_tree_head"] = {k: snap.tree_head[k] for k in ("treeSize", "rootHash", "timestamp", "signature", "signatures")
                                    if k in snap.tree_head}
         state["seen_checkpoints"] = {str(c["id"]): c["checkpoint_hash"] for c in snap.checkpoints}
-        state["last_run"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state["last_run"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return R
 
 
@@ -1365,6 +1388,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--report", help="write a JSON report here")
     ap.add_argument("--mirror", help="also verify the static tlog mirror at this URL and compare it with the API")
     ap.add_argument("--mirror-origin", default=DEFAULT_ORIGIN, help=f"the mirror's checkpoint origin (default {DEFAULT_ORIGIN})")
+    ap.add_argument("--max-gap-hours", type=float, default=MAX_RUN_GAP_HOURS,
+                    help=f"warn if the last passing run (in --state) is older than this (default {MAX_RUN_GAP_HOURS})")
     args = ap.parse_args(argv)
 
     with open(args.epochs, encoding="utf-8") as f:
@@ -1377,7 +1402,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         R = run(OpenAuthorityAPI(args.api, http), Sigstore(http), epochs, state,
                 full=args.full, sample=args.sample, rekor=not args.no_rekor, live_dns=not args.no_dns,
-                mirror=http_getter(http, args.mirror) if args.mirror else None, mirror_origin=args.mirror_origin)
+                mirror=http_getter(http, args.mirror) if args.mirror else None, mirror_origin=args.mirror_origin,
+                max_gap_hours=args.max_gap_hours)
     except FetchError as e:
         print(f"fetch error: {e}", file=sys.stderr)
         return 2

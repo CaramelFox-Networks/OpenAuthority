@@ -24,6 +24,7 @@ python3 monitor/oa_monitor.py --state monitor-state.json
 | `--no-dns` | Skip the monitor's own DNS lookups (whether zones with unsigned evidence are signed today). |
 | `--api URL` | Monitor another instance (default `https://openauthority.dev/api`). |
 | `--epochs FILE` | Use a different `known-epochs.json`. |
+| `--max-gap-hours N` | With `--state`, warn if the last passing run is older than this (default 12). |
 | `--mirror URL` | Also verify the static tlog mirror (e.g. `https://tlog.openauthority.dev`) and compare it with the API. `--mirror-origin` sets its checkpoint origin (default `tlog.openauthority.dev`). |
 
 The mirror can also be checked on its own, without the API: `python3 monitor/oa_tiles.py --mirror URL`
@@ -32,6 +33,18 @@ The mirror can also be checked on its own, without the API: `python3 monitor/oa_
 Exit status: `0` every check passed, `1` a check failed, `2` the data could not be fetched.
 
 A first run takes about two minutes, mostly fetching one Rekor entry per checkpoint; later runs only fetch what is new.
+
+### Running it on a schedule
+
+Run it often, with `--state`: each run is a moment someone was watching. With a state file, a run that finds the
+last passing run more than 12 hours ago (`--max-gap-hours`) warns "The last passing run was within 12h", because
+nothing was checked in between. The time of the last passing run is the state file's `last_run`.
+
+The workflow in this repository (`.github/workflows/monitor.yml`) runs hourly. GitHub runs scheduled workflows on a
+best-effort basis: runs start late, or are skipped when GitHub is busy (when it was scheduled every 6 hours, it ran
+about 1.5 times a day), which is why it runs more often than it strictly needs to. GitHub also **disables scheduled
+workflows in a repository that has had no activity for 60 days**. If that happens, re-enable the workflow from the
+repository's Actions tab. A monitor that must not stop should run somewhere with a dependable scheduler as well.
 
 ## Discord alerts
 
