@@ -56,7 +56,8 @@ Add a retired epoch to `known-epochs.json` in the shape epoch 0 has: `epoch`, `s
 
 1. Update `LOG_EPOCHS.md`: a section for the retired epoch (period, number of checkpoints, why, what fixed it), and
    "If the log is ever reset again" kept as is.
-2. If the keys change, pin the new ones in `known-epochs.json` (`log_keys`) in the same commit.
+2. If the keys change, pin the new ones in `known-epochs.json` (`log_keys`) in the same commit, in both copies
+   (`monitor/` and `client/internal/epochs/`), and publish a client release: the client builds the keys in.
 3. Merge it, and announce it: the pinned incident issue, Discord, the website. Say which CAs are affected (all of them)
    and what their operators have to do (nothing but keep their records published; see step 5).
 4. Give relying parties a date: the last release of the old epoch stays the one to use until the new epoch's

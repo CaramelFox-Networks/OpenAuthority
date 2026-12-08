@@ -1,0 +1,5 @@
+/openauthority
+/openauthority.exe
+*.test
+*.test.exe
+coverage.out

@@ -70,8 +70,10 @@ to P-256.
    has them can sign as the log.
 
 2. **Pin the public keys first.** Add the printed `log_keys` entry to
-   [`monitor/known-epochs.json`](../monitor/known-epochs.json), commit it and push it. A monitor that has the keys
-   pinned before the log uses them can tell the real transition from a forged one.
+   [`monitor/known-epochs.json`](../monitor/known-epochs.json), copy it to `client/internal/epochs/` (the client builds
+   it in, and a test fails while the copies differ), commit it and push it. A monitor that has the keys pinned before
+   the log uses them can tell the real transition from a forged one. Publish a client release too: clients built
+   with the old file refuse the new releases until they are updated, or given the new file with `--epochs`.
 
 3. **Set the secrets.** Keep `SIGNING_PRIVATE_KEY` and `SIGNING_PUBLIC_KEY`: the transition checkpoint and the
    Rekor anchors still need them.
@@ -84,7 +86,7 @@ to P-256.
    The next cron run creates the transition checkpoint and a format 5 release. Check `/api/public-key`:
    `keyTransition` is now set.
 
-4. **Pin the transition.** Add its id and hash to `known-epochs.json`:
+4. **Pin the transition.** Add its id and hash to `known-epochs.json` (both copies):
 
    ```json
    "key_transition": { "checkpoint_id": 1234, "checkpoint_hash": "<hex>" }

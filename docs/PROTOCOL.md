@@ -15,7 +15,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 |---|---|
 | Covers | log epoch 1, release format 5 (and formats 3–4 where they differ), evidence version 1 |
 | Service version | 3.1 |
-| Reference implementations | `src/` (producer and verifier), `monitor/` (independent verifier) |
+| Reference implementations | `src/` (producer and verifier), `monitor/` (independent verifier), `client/` (independent release verifier and installer) |
 
 **Contents**
 
@@ -527,8 +527,9 @@ Given a release and pinned keys (§6.1) and transition (§6.2):
    6. Rules 1–3 and 5–7 hold over the entries (§9.2).
 4. Check `certificateCount`, that certificates are sorted, and that `contentHash` matches the bundle (§10.5).
 
-`verifyRelease()` in `src/trust/release.ts`, `POST /api/v2/transparency/verify-snapshot` and the
-`openauthority-verify` client (`monitor/oa_client.py`) implement this.
+`verifyRelease()` in `src/trust/release.ts`, `POST /api/v2/transparency/verify-snapshot` and the client
+(`client/`, a separate implementation in Go) implement this. The client also validates the DNSSEC chain in each
+check's evidence (§8) when asked to install only DNSSEC-proven CAs.
 
 ### 11.2 The whole log (monitoring)
 

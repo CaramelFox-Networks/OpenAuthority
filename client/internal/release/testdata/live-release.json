@@ -1,0 +1,446 @@
+{
+  "id": 38,
+  "manifest": {
+    "canonicalization": "RFC8785-JCS",
+    "certificateCount": 2,
+    "certificates": [
+      {
+        "ca_id": 3,
+        "dnssec": {
+          "domains": [
+            {
+              "domain": "caramelfox.net",
+              "status": "proven",
+              "weak_links": [
+                {
+                  "problem": "ECDSA P-256 (alg 13)",
+                  "zone": "net"
+                }
+              ]
+            }
+          ],
+          "status": "proven"
+        },
+        "evidence_sha256": "e1b2642d4250d220b48b988208dc27c6be30429550bb323fd48339978d1f9cee",
+        "fingerprint_sha256": "8cb74bae1e0a9629a8b473882f4f400b3cacd87a123a00ac69754162609b7e35",
+        "fingerprint_sha512": "7b69b717d9c8254bcb413bdd556d46a50fcf42c3d3f2ab8587b4abf5e59fa2fd788350563b9206a219424bcd5bac0869c68a5c01e933a5f47d23d24c5f99dbd5",
+        "ip_scope": "excluded",
+        "not_after": "2046-11-27T13:54:54.000Z",
+        "subject": "C=US, ST=New York, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+        "trust_purposes": [
+          "serverAuth",
+          "clientAuth",
+          "emailProtection"
+        ]
+      },
+      {
+        "ca_id": 2,
+        "dnssec": {
+          "domains": [
+            {
+              "domain": "winterfox.tech",
+              "status": "proven"
+            }
+          ],
+          "status": "proven"
+        },
+        "evidence_sha256": "d9c8d0881f0cc19d000d99cab3084d11c026308fbe82868e7af21b2dfa544893",
+        "fingerprint_sha256": "bff7aa3b2193b5988ca7d1091524593784d444789e7d0d9df4f30ef42281618e",
+        "fingerprint_sha512": "0d394c8e7e2de1f72e63e1a62b6f410b3ede6717679cc923330481ae69a0de01fbad3fde0311f0f871221d3a5e70b69e59f590b449da47557e7b00884db4f838",
+        "ip_scope": "unconstrained",
+        "not_after": "2046-05-19T10:43:41.000Z",
+        "subject": "C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech",
+        "trust_purposes": [
+          "serverAuth",
+          "clientAuth"
+        ]
+      }
+    ],
+    "checkpoint": {
+      "checkpoint_hash": "6072a1ebd164ee6af90309665dc8a90f4a2dbeb1ae4363fc1c81bed545098a64",
+      "id": 428,
+      "previous_checkpoint_hash": "ed50487b6735309a97f767d36cc91ed3f4ff03c3fbbed3b3c5d009703900a8a7",
+      "root_hash": "05efe783d708a33ed3ff1b273519de655f877c99fd532757ea57174cbcb99775",
+      "signature": null,
+      "signatures": {
+        "ed25519": "v9GzHi/Dyo1+zBKlq/d1OrZD3ccqOyn5ixnR2Iust0ET3QtnL5X54Og1pZWV564gxZDMEGjyE4bqcqEeaG8FCA==",
+        "ml-dsa-65": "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"
+      },
+      "timestamp": "2026-12-08T15:30:25.549Z",
+      "tree_size": 448
+    },
+    "contentHash": "f7bb980cf48613af66bce3bd2f3dcafe01e1723796ab4651d0366bfaac86059e",
+    "generatedAt": "2026-12-08T15:30:25.549Z",
+    "release_format": 5,
+    "rules": {
+      "minSuccessfulVerifications": 28,
+      "probationaryPeriodDays": 7,
+      "verificationStalenessHours": 48
+    },
+    "type": "openauthority-trust-store-release",
+    "version": "1.0.0"
+  },
+  "signature": null,
+  "signatures": {
+    "ed25519": "jHpHCeXh7xkvtW7a7Rxpvq6x1VcOkSyBIKk4HqXvw0AATuLzMjRLpFIsHCC/9e/rtA/Pq3qAjqn5Rt7JsBD4Cw==",
+    "ml-dsa-65": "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"
+  },
+  "signatureAlgorithm": "Ed25519+ML-DSA-65",
+  "manifestSha256": "76ea7e9d0082a64e772bcadbd90dba338db49179dfd48087872f3fab9bfe4aab",
+  "evidence": [
+    {
+      "entries": [
+        {
+          "ca_id": 1,
+          "check_type": "certificate_added",
+          "checked_at": "2026-06-03T17:50:42.557Z",
+          "details": "Certificate added to trust store. Subject: C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA, Fingerprint: 4e2831e915845963...",
+          "id": 1,
+          "inclusion_proof": {
+            "leaf_index": 0,
+            "path": [
+              "e4db3330e9bf487f63bfceba07218003c73806725181385e721b875ee984e219",
+              "a737a5bd89ba446a92c264ea94a6ead2dba95d157d09961afe523ee4eab068ac",
+              "e96e949821d37177b0d81d42e49ddd49a5d7519cda76f875530217a304fbd7fc",
+              "9086f389e5ed57cb185288db76666bf7ffa70c4abbb13180ae82f6f2bd05a2e5",
+              "662d09b0bacd0268c50cd95a23a5ed88a915235bd873de7cdea531ff9cf88671",
+              "c4696070b54c6380614d05eff304fb3e37717a8050ffff8fbb659e58a13c06f2",
+              "dd8afe9afd5d4b756c8d76cba7e589406e9554dc991d295ee4109ab4a24ca3c7",
+              "f88d9e9f19eb42943466968c579578be1564d1a8f846c997c78d640ecf445da9",
+              "8fa54bac687703f666cebe1d71eed3315d0187d6c59d8bff6cd169204e00c705"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "509a65a934b18abccc4e65c78d55569b8b61909405240cf9977c2cdfe7095951",
+          "nonce": "142933b493b04996a2de8ea800474a7c",
+          "success": true,
+          "target": "C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 0
+        },
+        {
+          "ca_id": 1,
+          "check_type": "certificate_promoted",
+          "checked_at": "2026-06-10T18:30:06.475Z",
+          "details": "Certificate promoted from probationary to active after 28 successful verifications over 7 days",
+          "id": 61,
+          "inclusion_proof": {
+            "leaf_index": 60,
+            "path": [
+              "f6e795d389b714ee1467af79b881ff0dab0541ebd90bd85294fd6ef4e02fec9a",
+              "11fa24b12e442f263b6baf654d8fa204fbd14757c2b4c064178c270805142e5f",
+              "f37cff44a605506f765c40d9618a81a963d9799f4d3a9cbcb875c81760614a50",
+              "c9a6ce4f80abde3b86a84d769c4b7fa9e33c0427a6e9a4c7d677f12091f2ab66",
+              "3e65dbfa8ba0ab064888fef4673ff5c2440f2286fc8365bd23fce289950f45f4",
+              "bb8c6eb01fa2aa6512e2f309b564cd880b836c1caf56b4201f81144803ef3d01",
+              "dd8afe9afd5d4b756c8d76cba7e589406e9554dc991d295ee4109ab4a24ca3c7",
+              "f88d9e9f19eb42943466968c579578be1564d1a8f846c997c78d640ecf445da9",
+              "8fa54bac687703f666cebe1d71eed3315d0187d6c59d8bff6cd169204e00c705"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "949d367ada2c1cbc0171effa382794262c1e794f5045706a9b1538edca2c8d03",
+          "nonce": "b1a9db9d851709d303b4e2f4d4de6ebe",
+          "success": true,
+          "target": "C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 60
+        },
+        {
+          "ca_id": 1,
+          "check_type": "certificate_revoked",
+          "checked_at": "2026-11-28T03:30:04.640Z",
+          "details": "Certificate revoked on name constraint re-evaluation: Permitted rfc822Name name constraints cannot be verified by OpenAuthority. Only dNSName and iPAddress may be permitted.",
+          "id": 393,
+          "inclusion_proof": {
+            "leaf_index": 392,
+            "path": [
+              "4cdab8237e7741808b6eb81d2ebb1a4893247c0030bbee73617cd3ef20eed4b8",
+              "2dec31fb2f1e680e31cd72ad2fc2dea8201f00bce8aa6764fa049e03ec55a0fd",
+              "f56c5f875bddf32d7810ff129c847a6f626326edb7d819c513cb481fe71be934",
+              "fdf6e04c3da5ecb182794fa83bda8ffc60a7522c194ca14d7fd836ba68735ac4",
+              "af7d27db282407d26b47a2895ac5ad100d9d893a1c206cfe8b7ce318eb5526a0",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "b0f92cb7070924e6487cf19c3f76438377b340286922ba6adb27565304dd6bae",
+          "nonce": "01b993ec90718cf95e487891a8ef7d20",
+          "success": false,
+          "target": "C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 392
+        },
+        {
+          "ca_id": 1,
+          "check_type": "certificate_reinstated",
+          "checked_at": "2026-11-28T17:30:20.524Z",
+          "details": "Certificate reinstated: it was revoked on name constraint re-evaluation (audit entry 393) and now satisfies the current name constraint policy. Restored status: active. Scheduled for immediate re-verification.",
+          "id": 395,
+          "inclusion_proof": {
+            "leaf_index": 394,
+            "path": [
+              "61c2ea3ec1d85e6b9e27be1da75c6996e3e352516e1661c3c5d998af4cd77c72",
+              "1efb7ead7fb0bfb8cac51dbe62afbb2078e35c54fbaa1b211fb647143e42b7cd",
+              "f56c5f875bddf32d7810ff129c847a6f626326edb7d819c513cb481fe71be934",
+              "fdf6e04c3da5ecb182794fa83bda8ffc60a7522c194ca14d7fd836ba68735ac4",
+              "af7d27db282407d26b47a2895ac5ad100d9d893a1c206cfe8b7ce318eb5526a0",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "c280fe7747c735d3ead3d5c5feefec0a33476a2c34becb87e7d39e053cf7a3bf",
+          "nonce": "5c1897725dd8bcc8bbce41b3260d7141",
+          "success": true,
+          "target": "C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 394
+        },
+        {
+          "ca_id": 3,
+          "check_type": "certificate_added",
+          "checked_at": "2026-12-02T14:06:16.739Z",
+          "details": "Certificate added to trust store. Subject: C=US, ST=New York, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA, Fingerprint: 8cb74bae1e0a9629a8b473882f4f400b3cacd87a123a00ac69754162609b7e35",
+          "id": 405,
+          "inclusion_proof": {
+            "leaf_index": 404,
+            "path": [
+              "ba93e39d37db4b0508b4aff146054ec2f5bc1d9b18a425493b0c5718469fd8dc",
+              "e5f52647995903fede749bb16f82bc735f8a02c50e5b01deb72bfb648dcfea80",
+              "857cf8f65257b0f680882872e2ca0af2be1306fde572c417fc55bf33213b00f4",
+              "0b223d92ee0f5c54f4b3a9186bf20c1a2fe041af57f2fcccd511ddbc58d87f18",
+              "269c75a37fd6900f754eeb1fa19476dc6c974343a88e80e2ec5790a9118123cd",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "ba47ea854fa65fb13d8d412bd9bfd29f536c7ebf8dcf9ad827350388bf48ef75",
+          "nonce": "b0cb7ec015436f3b834efd35f2828d20",
+          "success": true,
+          "target": "C=US, ST=New York, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 404
+        },
+        {
+          "ca_id": 1,
+          "check_type": "certificate_superseded",
+          "checked_at": "2026-12-02T14:40:51.378Z",
+          "details": "Superseded by CA 3 (Fingerprint: 8cb74bae1e0a9629a8b473882f4f400b3cacd87a123a00ac69754162609b7e35), re-enrolled with the same key and narrower constraints",
+          "id": 407,
+          "inclusion_proof": {
+            "leaf_index": 406,
+            "path": [
+              "3ca20592fa9f4d665a82a7337ffb828965488d8eb99c0de45b9d31dc853e4163",
+              "b253c2bdaaff4ccb97729ac48ea40a9bf8917c63f9f1a50de35e7ced3b3496a7",
+              "857cf8f65257b0f680882872e2ca0af2be1306fde572c417fc55bf33213b00f4",
+              "0b223d92ee0f5c54f4b3a9186bf20c1a2fe041af57f2fcccd511ddbc58d87f18",
+              "269c75a37fd6900f754eeb1fa19476dc6c974343a88e80e2ec5790a9118123cd",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "627beb2643745906d8276ffdfb0c3dcfc76f5ce823a6fc2a5d6b25e9cd958a6a",
+          "nonce": "6f18ab90b29563c963d84df23ce4a2bf",
+          "success": true,
+          "target": "C=US, ST=New York, L=Lake George, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 406
+        },
+        {
+          "ca_id": 3,
+          "check_type": "certificate_reenrolled",
+          "checked_at": "2026-12-02T14:40:51.378Z",
+          "details": "Re-enrolled from CA 1 (fingerprint sha256 4e2831e91584596399120bf88a5f7a3940dc26293dbf4bca556980de4eb89ceb). Subject: C=US, ST=New York, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA, Fingerprint: 8cb74bae1e0a9629a8b473882f4f400b3cacd87a123a00ac69754162609b7e35",
+          "id": 408,
+          "inclusion_proof": {
+            "leaf_index": 407,
+            "path": [
+              "627beb2643745906d8276ffdfb0c3dcfc76f5ce823a6fc2a5d6b25e9cd958a6a",
+              "b253c2bdaaff4ccb97729ac48ea40a9bf8917c63f9f1a50de35e7ced3b3496a7",
+              "857cf8f65257b0f680882872e2ca0af2be1306fde572c417fc55bf33213b00f4",
+              "0b223d92ee0f5c54f4b3a9186bf20c1a2fe041af57f2fcccd511ddbc58d87f18",
+              "269c75a37fd6900f754eeb1fa19476dc6c974343a88e80e2ec5790a9118123cd",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "3ca20592fa9f4d665a82a7337ffb828965488d8eb99c0de45b9d31dc853e4163",
+          "nonce": "473c3f70b8211aea5279cffd38ace845",
+          "success": true,
+          "target": "C=US, ST=New York, O=CaramelFox Networks LLC, OU=CaramelFox Networks Certificate Authority, CN=CaramelFox Networks Root CA",
+          "tree_position": 407
+        },
+        {
+          "ca_id": 3,
+          "check_type": "dns",
+          "checked_at": "2026-12-08T15:00:24.942Z",
+          "details": "Verified [evidence sha256:b90d7b69d716a4091daaf5e0e0fe42d81fc73cb3834c150ca5f429b3f9a38e3b]",
+          "id": 448,
+          "inclusion_proof": {
+            "leaf_index": 447,
+            "path": [
+              "5799852c010aa60c49f311b9878f17fb639212bc84624f299558eb048ec49818",
+              "49ab5bcce62a1b56ec1df97953cf0f9b6cf89bd71a77f1e8b636773561d3cddc",
+              "1998cd3001e6e7011619a7c234a475d040ee7c3d7279a83964f16f2d395fe769",
+              "21535e73f9eff496c971fee8278e39c7396678a96e7e1e58866fb297080e608b",
+              "5f972fb1d4b8a7cf1f87445894ac41effef25ebb919671baa426bdbf8369ba88",
+              "58f7406625c3abbcbaf3856db8a00e6c7c71db31ef6c8822c78eb57792239b1d",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "55a2e88be439cc601650ffe4baa02695906c237625dcf2bd06e4661452d3c8b9",
+          "nonce": "e893819ec07146f2349b744020631e66",
+          "success": true,
+          "target": "caramelfox.net",
+          "tree_position": 447
+        }
+      ],
+      "fingerprint_sha256": "8cb74bae1e0a9629a8b473882f4f400b3cacd87a123a00ac69754162609b7e35",
+      "pem": "-----BEGIN CERTIFICATE-----\nMIIIJzCCBg+gAwIBAgIUeRoz7Txe/79sFgMOZoZRN2LmNv4wDQYJKoZIhvcNAQEN\nBQAwgZwxCzAJBgNVBAYTAlVTMREwDwYDVQQIDAhOZXcgWW9yazEgMB4GA1UECgwX\nQ2FyYW1lbEZveCBOZXR3b3JrcyBMTEMxMjAwBgNVBAsMKUNhcmFtZWxGb3ggTmV0\nd29ya3MgQ2VydGlmaWNhdGUgQXV0aG9yaXR5MSQwIgYDVQQDDBtDYXJhbWVsRm94\nIE5ldHdvcmtzIFJvb3QgQ0EwHhcNMjYxMjAyMTM1NDU0WhcNNDYxMTI3MTM1NDU0\nWjCBnDELMAkGA1UEBhMCVVMxETAPBgNVBAgMCE5ldyBZb3JrMSAwHgYDVQQKDBdD\nYXJhbWVsRm94IE5ldHdvcmtzIExMQzEyMDAGA1UECwwpQ2FyYW1lbEZveCBOZXR3\nb3JrcyBDZXJ0aWZpY2F0ZSBBdXRob3JpdHkxJDAiBgNVBAMMG0NhcmFtZWxGb3gg\nTmV0d29ya3MgUm9vdCBDQTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIB\nAPK7I1cmH7+s7/e0NCBcuuZlg02HdCKYEBWgg4ztts9Xs8W7OmyvjzLGIBvufNKm\nMVftra07k9BwZb1ItYqK3kZZee7nHPMhY/wNa6uIHA6HAoVi3RJEncEeDTZ/2wWE\nmn4VZAgFz2xkDVIW2DVz2LF6pVgiRrKrxkC4fQZtl8qtGN2lf5IXSllCZOYbxD3+\nx9Jwg4oszieSo77SVZDbrM5qCbVpdRD5qlE7HLajILs5SseQ24l6haSVB/Is0TJR\nd6SG1jz8GgiDlzXZA11lRKdVtN+T5pVqhJxB5cPSAF8LzP1ILL3ZSkj7YK8hGrE9\n/+IObWtEw9ChR1QpXQCnc/GJlJqHhM7GPZiXqPStTyFDKAaf/5kT8rmXE7KEqmVN\n4KNDcTXMYDDdmIdOB/9LE8s/91l+l/+remIn1OV/lxIhMDD2kdvTQsLgiVe1tHCu\nrb3mFrWSFqe4OspgeMbgApVG6xfReOmQ5gMp0sq40wR+uzOjU6lLLnAxoB3wQE00\nJLOYofjGjS0NHmYJuIQIgfvbzhnzyw+xoqcdo+8ou30G/nEEp8/ewYDKqg+ZeqOn\npj41LnvQ5wjKx62LyxmbOx5FAcyIYNwOIVRo/S9ZegbwgF6+cN8k+Q/TwuiHUn3x\nggnSentWfc6Mc0EIwlyBbOTbgSHxoM+iHwi7crM8/wljAgMBAAGjggJdMIICWTAd\nBgNVHQ4EFgQUqG9X3JPzEW/cm9azNQySykWozUIwHwYDVR0jBBgwFoAUqG9X3JPz\nEW/cm9azNQySykWozUIwDwYDVR0TAQH/BAUwAwEB/zCBiwYDVR0eAQH/BIGAMH6g\nSjARgg8uY2FyYW1lbGZveC5uZXQwEIIOY2FyYW1lbGZveC5uZXQwEYEPLmNhcmFt\nZWxmb3gubmV0MBCBDmNhcmFtZWxmb3gubmV0oTAwCocIAAAAAAAAAAAwIocgAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwggEuBgNVHSAEggElMIIBITCC\nAR0GCisDCIGmIwEIAgUwggENMCUGCCsGAQUFBwIBFhlodHRwczovL2NhLmNhcmFt\nZWxmb3gubmV0MIHjBggrBgEFBQcCAjCB1jAeGhdDYXJhbWVsRm94IE5ldHdvcmtz\nIExMQzADAgEBGoGzUmVsaWFuY2Ugb24gdGhpcyBjZXJ0aWZpY2F0ZSBieSBhbnkg\ncGFydHkgYXNzdW1lcyBhY2NlcHRhbmNlIG9mIHRoZSB0aGVuIGFwcGxpY2FibGUg\nc3RhbmRhcmQgdGVybXMgYW5kIGNvbmRpdGlvbnMgb2YgdXNlLCBjZXJ0aWZpY2F0\nZSBwb2xpY3kgYW5kIGNlcnRpZmljYXRpb24gcHJhY3RpY2Ugc3RhdGVtZW50cy4w\nDgYDVR0PAQH/BAQDAgEGMDYGA1UdHwQvMC0wK6ApoCeGJWh0dHA6Ly9jYS5jYXJh\nbWVsZm94Lm5ldC9yb290LmNybC5wZW0wDQYJKoZIhvcNAQENBQADggIBAD1vjpIq\nBuaV5I2k3lvclwPmS4j/bDZuKKmUkziC6Ai2xu7vYxU/4LJryq9H7mPWnr3hOh8X\ncxYpEjpLV5oO6kNcMSbVJSu5+DXA57mAROAl9BqCyRJU1amuHFWtw3e2Se5XYykM\n6VtGdzI1RRkTtZ28Js1CyEvvTBpe2fV7zGl4Xje18w4PPkRFIm5/G4ekZ0RybO5d\nPKRXsvZF1QCRDHVtNjXQzAEPaIzQXh4SlFCKHLAtk+9qCIMu2tjZDcisLHzxsHfr\nGnASJ3gnav4XqiQUhRlLNb4poCOUQe5v9ty0kLOo8ZB5/9IdCOx0fhb+TG21I242\nTmsG0CoJnLvrSo4t7P/jVZrmcf5vY93y7QuThZA7rHPNmzxqBx8napcJfLMNIezf\nkdm69bR6HtJgfpOwcSgjuiOu8lwOye1AZhNdnmxtpZZ1nd8/DTdqG9P/U2DB62X3\nLrGKrgSCbLS6V5IBqaoX645YSxFhkfzz7XyoxpG2J4ZgpOxB28nQzHQT6i9WLjLo\nn1qKxi9SDzNOz2t3C5YE/ZicyDhDVu96x9TK4DlCta3Ak/Xa64cP6S1aG0/T603d\nwdiveFNwzoYvGUuCecskNQ8G6NGE+GA2A6moqUCX+sGrDP5MDxNEzGnIuLO+KJSK\nksPlusRmLytUQlJmqvAcDHQGnO1wOBKQbSl4\n-----END CERTIFICATE-----"
+    },
+    {
+      "entries": [
+        {
+          "ca_id": 2,
+          "check_type": "certificate_added",
+          "checked_at": "2026-06-03T17:50:52.846Z",
+          "details": "Certificate added to trust store. Subject: C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech, Fingerprint: bff7aa3b2193b598...",
+          "id": 3,
+          "inclusion_proof": {
+            "leaf_index": 2,
+            "path": [
+              "1a76846538ef8e613aa4ab95ce7179a4ec635fb67c6bfa9f20c146ea8959c0d0",
+              "91053ce2e828083c8fe6039516448ed6d9f6fdcb31e30df6a7207e55b4c4937d",
+              "e96e949821d37177b0d81d42e49ddd49a5d7519cda76f875530217a304fbd7fc",
+              "9086f389e5ed57cb185288db76666bf7ffa70c4abbb13180ae82f6f2bd05a2e5",
+              "662d09b0bacd0268c50cd95a23a5ed88a915235bd873de7cdea531ff9cf88671",
+              "c4696070b54c6380614d05eff304fb3e37717a8050ffff8fbb659e58a13c06f2",
+              "dd8afe9afd5d4b756c8d76cba7e589406e9554dc991d295ee4109ab4a24ca3c7",
+              "f88d9e9f19eb42943466968c579578be1564d1a8f846c997c78d640ecf445da9",
+              "8fa54bac687703f666cebe1d71eed3315d0187d6c59d8bff6cd169204e00c705"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "f74ad14382995004dcabfd48a54bb88d02f3865439840d80fbd14d485c2cf4e5",
+          "nonce": "60645f9d62455dd673623a87a899cf24",
+          "success": true,
+          "target": "C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech",
+          "tree_position": 2
+        },
+        {
+          "ca_id": 2,
+          "check_type": "certificate_promoted",
+          "checked_at": "2026-06-10T18:30:07.762Z",
+          "details": "Certificate promoted from probationary to active after 28 successful verifications over 7 days",
+          "id": 62,
+          "inclusion_proof": {
+            "leaf_index": 61,
+            "path": [
+              "949d367ada2c1cbc0171effa382794262c1e794f5045706a9b1538edca2c8d03",
+              "11fa24b12e442f263b6baf654d8fa204fbd14757c2b4c064178c270805142e5f",
+              "f37cff44a605506f765c40d9618a81a963d9799f4d3a9cbcb875c81760614a50",
+              "c9a6ce4f80abde3b86a84d769c4b7fa9e33c0427a6e9a4c7d677f12091f2ab66",
+              "3e65dbfa8ba0ab064888fef4673ff5c2440f2286fc8365bd23fce289950f45f4",
+              "bb8c6eb01fa2aa6512e2f309b564cd880b836c1caf56b4201f81144803ef3d01",
+              "dd8afe9afd5d4b756c8d76cba7e589406e9554dc991d295ee4109ab4a24ca3c7",
+              "f88d9e9f19eb42943466968c579578be1564d1a8f846c997c78d640ecf445da9",
+              "8fa54bac687703f666cebe1d71eed3315d0187d6c59d8bff6cd169204e00c705"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "f6e795d389b714ee1467af79b881ff0dab0541ebd90bd85294fd6ef4e02fec9a",
+          "nonce": "d5abcb68de53df969b5b4528b9719bad",
+          "success": true,
+          "target": "C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech",
+          "tree_position": 61
+        },
+        {
+          "ca_id": 2,
+          "check_type": "certificate_revoked",
+          "checked_at": "2026-11-28T03:30:09.858Z",
+          "details": "Certificate revoked on name constraint re-evaluation: Certificate permits no IP addresses but does not exclude them, so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees.",
+          "id": 394,
+          "inclusion_proof": {
+            "leaf_index": 393,
+            "path": [
+              "b0f92cb7070924e6487cf19c3f76438377b340286922ba6adb27565304dd6bae",
+              "2dec31fb2f1e680e31cd72ad2fc2dea8201f00bce8aa6764fa049e03ec55a0fd",
+              "f56c5f875bddf32d7810ff129c847a6f626326edb7d819c513cb481fe71be934",
+              "fdf6e04c3da5ecb182794fa83bda8ffc60a7522c194ca14d7fd836ba68735ac4",
+              "af7d27db282407d26b47a2895ac5ad100d9d893a1c206cfe8b7ce318eb5526a0",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "4cdab8237e7741808b6eb81d2ebb1a4893247c0030bbee73617cd3ef20eed4b8",
+          "nonce": "6297b7c9944cb2b017e90d8594a24029",
+          "success": false,
+          "target": "C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech",
+          "tree_position": 393
+        },
+        {
+          "ca_id": 2,
+          "check_type": "certificate_reinstated",
+          "checked_at": "2026-11-28T17:30:22.794Z",
+          "details": "Certificate reinstated: it was revoked on name constraint re-evaluation (audit entry 394) and now satisfies the current name constraint policy. Restored status: active. Scheduled for immediate re-verification.",
+          "id": 396,
+          "inclusion_proof": {
+            "leaf_index": 395,
+            "path": [
+              "c280fe7747c735d3ead3d5c5feefec0a33476a2c34becb87e7d39e053cf7a3bf",
+              "1efb7ead7fb0bfb8cac51dbe62afbb2078e35c54fbaa1b211fb647143e42b7cd",
+              "f56c5f875bddf32d7810ff129c847a6f626326edb7d819c513cb481fe71be934",
+              "fdf6e04c3da5ecb182794fa83bda8ffc60a7522c194ca14d7fd836ba68735ac4",
+              "af7d27db282407d26b47a2895ac5ad100d9d893a1c206cfe8b7ce318eb5526a0",
+              "a4db3cffcb897f00a6cb41b6941bf9e939c0888992073c6140ad4875512d0f6f",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "61c2ea3ec1d85e6b9e27be1da75c6996e3e352516e1661c3c5d998af4cd77c72",
+          "nonce": "8e67ee4120d5172a0f666a41102ab05c",
+          "success": true,
+          "target": "C=US, ST=CA, L=Aptos, O=WinterFox, OU=WinterFox Certificate Authority, CN=WinterFox Root CA, E=abuse@winterfox.tech",
+          "tree_position": 395
+        },
+        {
+          "ca_id": 2,
+          "check_type": "dns",
+          "checked_at": "2026-12-07T17:30:30.037Z",
+          "details": "Verified [evidence sha256:692af7d0aba5ac3b43c5c942e5d0472096ae81890d04a395ce51bed9ff364ffa]",
+          "id": 441,
+          "inclusion_proof": {
+            "leaf_index": 440,
+            "path": [
+              "01698075c00667222f8708288e8fba888cd3969a1ddadc2b9f195c35ba6222de",
+              "cac2c7efb27becdf7963b3af021fc056aafb5fdfb4b320b49e176f1d05dd2820",
+              "a326e9916ee2624d2ddca5dc618fa5f618b537cc0bf7f96dfe3be6e604e7a3db",
+              "21535e73f9eff496c971fee8278e39c7396678a96e7e1e58866fb297080e608b",
+              "5f972fb1d4b8a7cf1f87445894ac41effef25ebb919671baa426bdbf8369ba88",
+              "58f7406625c3abbcbaf3856db8a00e6c7c71db31ef6c8822c78eb57792239b1d",
+              "35b92508dacd53c4bf27094110b79d8e7f34c2fd020b41851d8e42b30e87373c",
+              "979f56aa063b34bfb1af05a9bd7565c9ece415bd8ba0a77f79b7cb71ca2b3969"
+            ],
+            "tree_size": 448
+          },
+          "leaf_hash": "90cf03859c7e38a7abe9ff3be9783aed0d8b958e4205825fcb2e11c7db47a89a",
+          "nonce": "5bbafefd2e5570585e96047bc5a01850",
+          "success": true,
+          "target": "winterfox.tech",
+          "tree_position": 440
+        }
+      ],
+      "fingerprint_sha256": "bff7aa3b2193b5988ca7d1091524593784d444789e7d0d9df4f30ef42281618e",
+      "pem": "-----BEGIN CERTIFICATE-----\nMIIGajCCBFKgAwIBAgIUTgl2TCpL4W5OkUoN/40d6jYzT4wwDQYJKoZIhvcNAQEL\nBQAwgakxCzAJBgNVBAYTAlVTMQswCQYDVQQIDAJDQTEOMAwGA1UEBwwFQXB0b3Mx\nEjAQBgNVBAoMCVdpbnRlckZveDEoMCYGA1UECwwfV2ludGVyRm94IENlcnRpZmlj\nYXRlIEF1dGhvcml0eTEaMBgGA1UEAwwRV2ludGVyRm94IFJvb3QgQ0ExIzAhBgkq\nhkiG9w0BCQEWFGFidXNlQHdpbnRlcmZveC50ZWNoMB4XDTI2MDUyNDEwNDM0MVoX\nDTQ2MDUxOTEwNDM0MVowgakxCzAJBgNVBAYTAlVTMQswCQYDVQQIDAJDQTEOMAwG\nA1UEBwwFQXB0b3MxEjAQBgNVBAoMCVdpbnRlckZveDEoMCYGA1UECwwfV2ludGVy\nRm94IENlcnRpZmljYXRlIEF1dGhvcml0eTEaMBgGA1UEAwwRV2ludGVyRm94IFJv\nb3QgQ0ExIzAhBgkqhkiG9w0BCQEWFGFidXNlQHdpbnRlcmZveC50ZWNoMIICIjAN\nBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAjesfLQjQrPrlrwj49Y7UDz/Kptdi\noaPlxX25uf7XhYS6DDcjFJl+hJUWK5nG1N+rzbApxK5JzXQ/G2QvO/7Dpuz3/U0y\nGZn4mfTF37ubu4hYRwcKWg8pHZDUZA/KVTmvFJ+OqXW1IY9GR7DMLP7MmN+fiTel\nTzD3TTzS2ph56Mt61r+gT3QLYzNQZ3DV5hPPFJRzfWN0n5umC9/bOgxi2HHrWWuS\ntCV4xMu8kPUMC5GFO0p50nF8P6SdMb0+ynUopZoEJnKImvCL/Q7UiNr8XfjrZAZD\nJjEMdF1YS1olykEdcv15C/nuA+EMLln9QN4yOEmABZv1Hw3yqkc3GnbwM0wni08X\nCquR+AF/edIBv1BtJ8szCXk1pth3YT9W34HE4Nqk/K2tbWGj4sQZpQrZJoq2p2ir\nPBLYuYJoq5VCw1eiBYQWkd7ILc9zRFzFB5RXJWwdS+MCX3wjcdA06EZcmqjnNTge\nmKWyDfIQlqh+hykE8j6Ufbqkh+1ESsKF3Kjgt0NXsd7YZS7J2LvS3bjRJvnzLfj6\n1j55RcLYnrfyagbMF+KT2dwgoBtqjMvGYzWF3BtBuhjhftHXqn49157WpZqb6G5l\nNo3dEry1PcZ++xAQ2a4jw/B9iJA/q046NCLpWIBgqH+fzgHngh1A4Kbk53WaPAI0\n0CUtgIPNUS3oSskCAwEAAaOBhzCBhDAdBgNVHQ4EFgQU9NbfNqxwfjlD6V3r5zyN\nNY6ruFYwHwYDVR0jBBgwFoAU9NbfNqxwfjlD6V3r5zyNNY6ruFYwDwYDVR0TAQH/\nBAUwAwEB/zAOBgNVHQ8BAf8EBAMCAYYwIQYDVR0eAQH/BBcwFaATMBGCDy53aW50\nZXJmb3gudGVjaDANBgkqhkiG9w0BAQsFAAOCAgEAdcuTiCGzmFZ5BK6F9GMzWhOq\nY5EmLZQOwRWbE7HE8hHw/dLhEF/2BrB15GhZPhZ/Ye6oA4Fi85eXQ4CIQwAhisJj\nZlbkesUIRzUzYvaXXiyhPJdp0FS4TW891FgeEVX9O59c7zmsZrk6p2TekrAhcVzz\ndxjn2WwwC+ggrCqAYk0Y9tVhzNmbDI8qHsUWHjzeLvYSrDhJB923WTZMDLp64PD5\n8UULj9ablgicf5f5f7lxjvGmnX8p1y4LcelV4jdH/+nbXpNsXfD/6CYKr1MKyjLx\nOCNwJaC4/NaXSKXdbo6PngEMbu236eMGXHb80lhkANJQZD7QaIeYeEADHdK1r4A5\n/c9ZHeGXrWsstIG3UYQGGJ/S75Nab2n8wpf4rh9CnRa2MfqqEhf8vhlpaxOvIBS/\n3m0xiVBb0fkVkS3VKYHkYdxzHum3RmqKjfw4PaKPFJRB5ZKHiCmxNDXBG1Ia9rWa\nMtpxE37rcodYmi6sNSkNGIl3v2iBl54rGGCNxBjElhfCBSQNu7Ny0zDhEJ+zciwf\nzbDfEnXOY0LgI+yDCxZY5qMLMK+Wo5qaaqJIYe0jV4mI2Qqy36v1Fg5HVY950Msr\nJir4xsqE1neom6VqDIKDw/UA58eooaVJi0O4CTfwyFvakU5hjaAj0soXoaIfEAmt\nco/iXjnwDKw6PzEYaQI=\n-----END CERTIFICATE-----"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ incident ([Incident response](INCIDENT_RESPONSE.md)) and freeze ([README](README
 | `MOBILECONFIG_SIGNING_KEY` | the Apple configuration profile | They can sign a profile that installs other CAs on Apple devices. |
 | `DISCORD_WEBHOOK_URL` | Discord alerts | They can post fake alerts. |
 | The Cloudflare account, or an API token for it | all of the above, plus the database, the code and the routes | Everything. |
-| The GitHub repository | `monitor/known-epochs.json`: the pinned keys and transition | They can pin other keys, so monitors that pin from the repository trust a forged log. |
+| The GitHub repository | `known-epochs.json` (the pinned keys and transition, in `monitor/` and built into the client), and the release workflow | They can pin other keys, so monitors that pin from the repository, and client binaries built from it, trust a forged log. |
 
 ## Everyone
 
@@ -103,8 +103,10 @@ Assume every secret, the code and the data were exposed or changed.
 ## The GitHub repository
 
 1. Secure the organization: remove unknown members and deploy keys, revoke tokens, review the audit log.
-2. Check the history of `monitor/known-epochs.json`. Every change to it should match a documented key event in
-   `LOG_KEYS.md` or `LOG_EPOCHS.md`. Revert anything else.
+2. Check the history of `monitor/known-epochs.json` and `client/internal/epochs/known-epochs.json`. Every change to
+   them should match a documented key event in `LOG_KEYS.md` or `LOG_EPOCHS.md`. Revert anything else, and check
+   every client release built since the first change you didn't make: withdraw any built with keys that aren't
+   the log's.
 3. Tell everyone who runs a monitor to compare their pinned keys with the ones published in `LOG_KEYS.md` and on the
    website. People who pin from the repository should keep their own copy of `known-epochs.json`.
 
