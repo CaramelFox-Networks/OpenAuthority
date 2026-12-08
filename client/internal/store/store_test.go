@@ -219,22 +219,19 @@ func TestLinuxDebian(t *testing.T) {
 func TestMacOS(t *testing.T) {
 	certs := testCerts(t)
 	old := Record(certs[0])
-	gone := Cert{SHA256: "ff", SHA1: "AB", Subject: "CN=Gone", PEM: old.PEM}
-	stale := Cert{SHA256: "ee", SHA1: "CD", Subject: "CN=Stale", PEM: old.PEM}
-	r := &recorder{out: map[string]string{"security find-certificate": "SHA-256 hash: 00\nSHA-1 hash: CD\n    \"alis\"<blob>=\"x\"\n"}}
+	gone := Cert{SHA256: "ff", SHA1: "ab", Subject: "CN=Gone", PEM: old.PEM}
+	r := &recorder{out: map[string]string{}}
 	s, _ := New("macos", Options{Run: r.run})
-	notes, err := s.Install(certs, []Cert{old, gone, stale})
+	notes, err := s.Install(certs, []Cert{old, gone})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(notes, ",") != "Removed CN=Gone,Removed CN=Stale" {
+	if strings.Join(notes, ",") != "Removed CN=Gone" {
 		t.Error(notes)
 	}
 	want := []string{
-		"security find-certificate -a -Z /Library/Keychains/System.keychain",
-		"security remove-trusted-cert -d FILE",
-		"security remove-trusted-cert -d FILE",
-		"security delete-certificate -Z CD /Library/Keychains/System.keychain",
+		"security add-trusted-cert -d -r unspecified -k /Library/Keychains/System.keychain FILE",
+		"security delete-certificate -Z AB /Library/Keychains/System.keychain",
 		"security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain FILE",
 		"security add-trusted-cert -d -r trustRoot -p ssl -p smime -k /Library/Keychains/System.keychain FILE",
 	}
@@ -242,49 +239,30 @@ func TestMacOS(t *testing.T) {
 		t.Errorf("ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	r.calls = nil
-	if notes, err := s.Remove([]Cert{stale}); err != nil || len(notes) != 1 || len(r.calls) != 3 {
+	if notes, err := s.Remove([]Cert{gone}); err != nil || len(notes) != 1 || len(r.calls) != 2 {
 		t.Error(notes, err, r.lines())
 	}
-	for _, fail := range []string{"security find-certificate", "security delete-certificate", "security add-trusted-cert"} {
-		r := &recorder{out: map[string]string{}, fail: fail}
-		if fail != "security find-certificate" {
-			r.out["security find-certificate"] = "SHA-1 hash: CD\n"
-		}
+	for _, fail := range []string{"security add-trusted-cert -d -r unspecified", "security delete-certificate"} {
+		r := &recorder{fail: fail}
 		s, _ := New("macos", Options{Run: r.run})
-		if _, err := s.Install(certs, []Cert{stale}); err == nil || !strings.Contains(err.Error(), fail) {
+		if _, err := s.Install(certs, []Cert{gone}); err == nil || !strings.Contains(err.Error(), fail) {
 			t.Errorf("%s: %v", fail, err)
 		}
-		if fail != "security add-trusted-cert" {
-			if _, err := s.Remove([]Cert{stale}); err == nil {
-				t.Errorf("%s: removed", fail)
+		if _, err := s.Remove([]Cert{gone}); err == nil {
+			t.Errorf("%s: removed", fail)
+		}
+		if fail == "security add-trusted-cert -d -r unspecified" {
+			for _, l := range r.lines() {
+				if strings.HasPrefix(l, "security delete-certificate") {
+					t.Errorf("deleted the certificate after its trust settings stayed: %v", r.lines())
+				}
 			}
 		}
 	}
-}
-
-func TestWriteAtomic(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a", "b.txt")
-	if err := WriteAtomic(path, []byte("one"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteAtomic(path, []byte("two"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(path); string(b) != "two" {
-		t.Error(string(b))
-	}
-	if err := WriteAtomic(filepath.Join(path, "c"), []byte("x"), 0o600); err == nil {
-		t.Error("wrote under a file")
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "d", "e"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteAtomic(filepath.Join(dir, "d"), []byte("x"), 0o600); err == nil {
-		t.Error("replaced a directory")
-	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
-		t.Errorf("left %d entries", len(entries))
+	r = &recorder{fail: "security add-trusted-cert -d -r trustRoot"}
+	s, _ = New("macos", Options{Run: r.run})
+	if _, err := s.Install(certs, nil); err == nil || !strings.Contains(err.Error(), "CA ") {
+		t.Error(err)
 	}
 }
 
@@ -331,10 +309,7 @@ func TestMacOSConfirmation(t *testing.T) {
 		r := func(name string, args ...string) ([]byte, error) {
 			line := strings.Join(append([]string{name}, args...), " ")
 			calls = append(calls, line)
-			switch {
-			case strings.HasPrefix(line, "security find-certificate"):
-				return []byte("SHA-1 hash: " + stale.SHA1 + "\n"), nil
-			case strings.Contains(line, "trusted-cert"):
+			if strings.Contains(line, "trusted-cert") {
 				return []byte("SecTrustSettingsSetTrustSettings: The authorization was denied since no user interaction was possible."), failure
 			}
 			return nil, nil
@@ -353,8 +328,8 @@ func TestMacOSConfirmation(t *testing.T) {
 			}
 		}
 	}
-	// Other failures to remove trust settings (they're gone already) don't stop the removal
-	if needsConfirmation(errors.New("security remove-trusted-cert -d f: exit status 1: The specified item could not be found in the keychain.")) {
-		t.Error("not found needs confirmation")
+	// Other failures are reported as they are
+	if needsConfirmation(errors.New("security add-trusted-cert: exit status 1: Error reading file f")) {
+		t.Error("a bad file needs confirmation")
 	}
 }

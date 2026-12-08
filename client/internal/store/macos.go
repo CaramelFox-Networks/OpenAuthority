@@ -70,30 +70,16 @@ func withFile(pem string, f func(path string) error) error {
 	return f(tmp.Name())
 }
 
-// present lists the SHA-1 hashes of the certificates in the keychain.
-func (m *macOS) present() (map[string]bool, error) {
-	out, err := m.run("security", "find-certificate", "-a", "-Z", m.keychain)
-	if err != nil {
-		return nil, fmt.Errorf("security find-certificate: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	hashes := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if h, ok := strings.CutPrefix(strings.TrimSpace(line), "SHA-1 hash:"); ok {
-			hashes[strings.ToLower(strings.TrimSpace(h))] = true
-		}
-	}
-	return hashes, nil
-}
-
-func (m *macOS) remove(c Cert, present map[string]bool) error {
+// remove takes a CA out. Its admin trust settings are set to "unspecified" (no trust either way)
+// rather than removed: macOS asks for an administrator's confirmation to remove the last of the
+// admin trust settings, which an unattended run can't give, but not to change one. The neutral
+// entry stays, so if the same certificate comes back from elsewhere it isn't trusted because of
+// this client. add-trusted-cert puts the certificate in the keychain if it isn't there, so it is
+// deleted after, either way.
+func (m *macOS) remove(c Cert) error {
 	return withFile(c.PEM, func(path string) error {
-		// The admin trust settings first, then the certificate. The settings may be gone already,
-		// which is fine, but if macOS won't let them be changed, stop: the certificate stays as it is.
-		if err := m.trust("remove-trusted-cert", "-d", path); err != nil && needsConfirmation(err) {
+		if err := m.trust("add-trusted-cert", "-d", "-r", "unspecified", "-k", m.keychain, path); err != nil {
 			return err
-		}
-		if !present[strings.ToLower(c.SHA1)] {
-			return nil
 		}
 		return run(m.run, "security", "delete-certificate", "-Z", strings.ToUpper(c.SHA1), m.keychain)
 	})
@@ -101,15 +87,11 @@ func (m *macOS) remove(c Cert, present map[string]bool) error {
 
 func (m *macOS) removeAll(previous []Cert, keep map[string]bool) ([]string, error) {
 	var notes []string
-	present, err := m.present()
-	if err != nil {
-		return nil, err
-	}
 	for _, p := range previous {
 		if keep[p.SHA256] {
 			continue
 		}
-		if err := m.remove(p, present); err != nil {
+		if err := m.remove(p); err != nil {
 			return notes, err
 		}
 		notes = append(notes, "Removed "+p.Subject)

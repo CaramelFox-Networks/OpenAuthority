@@ -107,7 +107,8 @@ certificates), Java, and Node.js without `--use-system-ca`, for example. Point t
 `--output`.
 
 `uninstall`, and an `install` that selects fewer CAs, take out only the certificates the state file says this client
-installed. If you delete the state file, take them out yourself: the files above on Linux, the certificates named in
+installed. On macOS each one's admin trust setting is left as "unspecified" (neither trusted nor distrusted) rather than
+removed, because macOS asks an administrator to confirm removing the last admin trust setting but not changing one. If you delete the state file, take them out yourself: the files above on Linux, the certificates named in
 the trust settings on macOS, and the certificates whose friendly name starts with "OpenAuthority:" on Windows.
 
 ## Keeping it current

@@ -105,4 +105,8 @@ func TestIntegration(t *testing.T) {
 	if got := present(); got[0] || got[1] {
 		t.Fatalf("after removing: %v", got)
 	}
+	if runtime.GOOS == "darwin" {
+		trust, _ := limit("security", "dump-trust-settings", "-d")
+		t.Logf("admin trust settings after removing:\n%s", trust)
+	}
 }
