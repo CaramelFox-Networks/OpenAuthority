@@ -151,6 +151,21 @@ schtasks /Create /TN OpenAuthority /SC HOURLY /MO 6 /RU SYSTEM /TR "C:\Program F
 macOS: a launchd daemon in `/Library/LaunchDaemons` running `/usr/local/bin/openauthority install` with a
 `StartInterval` of 21600.
 
+macOS asks an administrator to confirm every change to the system's trust settings, even one made as root, in a
+dialog. Run by hand in a logged-in session, `install` and `uninstall` wait while you confirm it. Unattended, there is
+no one to confirm: with no session to show the dialog in, macOS refuses the change, and with one, the dialog waits.
+The client stops after five minutes, changes nothing more, and says so. To install unattended, allow trust setting
+changes without confirmation once:
+
+```bash
+sudo security authorizationdb write com.apple.trust-settings.admin allow
+```
+
+That lets any administrator process change the system's trust settings without asking, not only this client, so
+weigh it as you would any change to the authorization database. `security authorizationdb write
+com.apple.trust-settings.admin admin` puts the confirmation back. Managed Macs can instead install the CAs with a
+configuration profile from their MDM, from a file written with `--output`.
+
 ## The pinned keys
 
 The client builds in [`internal/epochs/known-epochs.json`](internal/epochs/known-epochs.json), a copy of

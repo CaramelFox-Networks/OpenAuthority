@@ -8,14 +8,17 @@
 package store
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/caramelfox-networks/openauthority/client/internal/release"
 )
@@ -48,9 +51,32 @@ type Store interface {
 // Runner runs a command, for the stores that use the system's own tools.
 type Runner func(name string, args ...string) ([]byte, error)
 
-// Exec runs a command and returns its combined output.
+// DefaultTimeout is how long a command may run before it is stopped. The system tools finish in
+// seconds; one that runs this long is waiting for something that won't come, such as a person to
+// confirm a dialog on an unattended machine.
+const DefaultTimeout = 5 * time.Minute
+
+// ErrTimeout is the error of a command that ran too long and was stopped.
+var ErrTimeout = errors.New("timed out")
+
+// Exec runs a command and returns its combined output, stopping it after DefaultTimeout.
 func Exec(name string, args ...string) ([]byte, error) {
-	return exec.Command(name, args...).CombinedOutput()
+	return ExecWithin(DefaultTimeout)(name, args...)
+}
+
+// ExecWithin is Exec with another time limit.
+func ExecWithin(timeout time.Duration) Runner {
+	return func(name string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = 5 * time.Second // don't wait on a child that holds the output open
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() == context.DeadlineExceeded {
+			return out, fmt.Errorf("%w after %s", ErrTimeout, timeout)
+		}
+		return out, err
+	}
 }
 
 func run(r Runner, name string, args ...string) error {
@@ -67,9 +93,10 @@ func run(r Runner, name string, args ...string) error {
 
 // Options configure the stores.
 type Options struct {
-	Root     string // the filesystem root (Linux), "/" by default
-	NoUpdate bool   // don't run the system's trust store update (Linux)
-	Run      Runner // how commands run (Exec by default)
+	Root     string        // the filesystem root (Linux), "/" by default
+	NoUpdate bool          // don't run the system's trust store update (Linux)
+	Run      Runner        // how commands run (by default ExecWithin(Timeout))
+	Timeout  time.Duration // how long a command may run, DefaultTimeout by default
 }
 
 // Names are the stores --system takes.
@@ -80,8 +107,11 @@ func New(name string, o Options) (Store, error) {
 	if o.Root == "" {
 		o.Root = string(filepath.Separator)
 	}
+	if o.Timeout <= 0 {
+		o.Timeout = DefaultTimeout
+	}
 	if o.Run == nil {
-		o.Run = Exec
+		o.Run = ExecWithin(o.Timeout)
 	}
 	if name == "auto" {
 		var err error

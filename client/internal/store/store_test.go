@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caramelfox-networks/openauthority/client/internal/release"
 )
@@ -293,5 +295,66 @@ func TestRunErrors(t *testing.T) {
 	}
 	if out, err := Exec("go", "version"); err != nil || !strings.HasPrefix(string(out), "go version") {
 		t.Error(string(out), err)
+	}
+	// A command that runs past its time limit is stopped, not waited on
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OA_TEST_HANG", "1")
+	start := time.Now()
+	_, err = ExecWithin(500*time.Millisecond)(self, "-test.run=^TestHang$")
+	if !errors.Is(err, ErrTimeout) || time.Since(start) > 30*time.Second {
+		t.Error(err, time.Since(start))
+	}
+}
+
+// TestHang never finishes, as a command for the time limit test to stop.
+func TestHang(t *testing.T) {
+	if os.Getenv("OA_TEST_HANG") != "1" {
+		t.Skip("a command for TestRunErrors")
+	}
+	time.Sleep(time.Hour)
+}
+
+// macOS wants an administrator to confirm trust settings changes. When no one does, the client
+// says so and how to allow it, and doesn't delete a certificate whose trust settings it couldn't
+// remove.
+func TestMacOSConfirmation(t *testing.T) {
+	certs := testCerts(t)
+	stale := Record(certs[0])
+	for _, failure := range []error{
+		fmt.Errorf("%w after 5m0s", ErrTimeout),
+		errors.New("exit status 1"), // with the output below
+	} {
+		var calls []string
+		r := func(name string, args ...string) ([]byte, error) {
+			line := strings.Join(append([]string{name}, args...), " ")
+			calls = append(calls, line)
+			switch {
+			case strings.HasPrefix(line, "security find-certificate"):
+				return []byte("SHA-1 hash: " + stale.SHA1 + "\n"), nil
+			case strings.Contains(line, "trusted-cert"):
+				return []byte("SecTrustSettingsSetTrustSettings: The authorization was denied since no user interaction was possible."), failure
+			}
+			return nil, nil
+		}
+		s, _ := New("macos", Options{Run: r})
+		if _, err := s.Install(certs, nil); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
+			t.Errorf("install: %v", err)
+		}
+		calls = nil
+		if _, err := s.Remove([]Cert{stale}); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
+			t.Errorf("remove: %v", err)
+		}
+		for _, c := range calls {
+			if strings.HasPrefix(c, "security delete-certificate") {
+				t.Errorf("deleted the certificate after its trust settings stayed: %v", calls)
+			}
+		}
+	}
+	// Other failures to remove trust settings (they're gone already) don't stop the removal
+	if needsConfirmation(errors.New("security remove-trusted-cert -d f: exit status 1: The specified item could not be found in the keychain.")) {
+		t.Error("not found needs confirmation")
 	}
 }

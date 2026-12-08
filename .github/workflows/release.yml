@@ -98,6 +98,7 @@ jobs:
   # toolchain give the same bytes), its tests run first
   client:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write        # attach the files to the release
       id-token: write        # Sigstore signing identity
