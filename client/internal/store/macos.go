@@ -70,12 +70,12 @@ func withFile(pem string, f func(path string) error) error {
 	return f(tmp.Name())
 }
 
-// remove takes a CA out. Its admin trust settings are set to "unspecified" (no trust either way)
-// rather than removed: macOS asks for an administrator's confirmation to remove the last of the
-// admin trust settings, which an unattended run can't give, but not to change one. The neutral
-// entry stays, so if the same certificate comes back from elsewhere it isn't trusted because of
-// this client. add-trusted-cert puts the certificate in the keychain if it isn't there, so it is
-// deleted after, either way.
+// remove takes a CA out: it sets the admin trust setting to "unspecified" (neither trusted nor
+// distrusted), then deletes the certificate, which takes that setting with it. Removing the trust
+// setting directly would be simpler, but macOS asks an administrator to confirm removing the last
+// admin trust setting, which an unattended run can't do; changing one needs no confirmation.
+// add-trusted-cert puts the certificate in the keychain if it isn't there, so it is deleted after,
+// either way.
 func (m *macOS) remove(c Cert) error {
 	return withFile(c.PEM, func(path string) error {
 		if err := m.trust("add-trusted-cert", "-d", "-r", "unspecified", "-k", m.keychain, path); err != nil {
