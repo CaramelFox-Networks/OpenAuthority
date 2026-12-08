@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+- **End-to-end tests run in CI** (the `e2e` job), with no network. `e2e/production-upgrade.mjs` loads a recorded copy
+  of production (`e2e/fixtures/production.json.gz`) into the schema production started from, applies every migration
+  twice and runs the new code's first export and cron; `e2e/fresh-install.mjs` makes two CAs, uploads them
+  concurrently, runs cron twice and, with `--monitor`, runs the monitor against the result. DNS comes from a fake
+  resolver in the harness, Rekor and the timestamp authority are unreachable, and each script fails on any unmet
+  expectation. `--live` keeps the old behaviour (live API, real DNS); `--record` refreshes the recorded copy.
+  The upgrade scenario had stopped working against today's production data (re-enrolled CAs, hybrid-signed
+  checkpoints); it handles both now.
+- **The monitor warns when it hasn't run for a while**: with `--state`, a run that finds the last passing run more than
+  12 hours ago (`--max-gap-hours`) warns "The last passing run was within 12h".
+
+### Changed
+- **The monitor workflow runs hourly** instead of every 6 hours. GitHub ran the 6-hourly schedule about 1.5 times a
+  day, with gaps of up to 29 hours. `monitor/README.md` documents this and GitHub's rule that disables scheduled
+  workflows after 60 days without repository activity.
+- **`SECURITY.md` describes the disclosure process**: what to report and how, what happens next, scope, and
+  guidelines for testing against openauthority.dev (whose log is permanent). The website publishes the contact as
+  `/.well-known/security.txt`.
+
+### Security
+- **The key transition is pinned** in `monitor/known-epochs.json` (checkpoint 427). The monitor now fails, instead of
+  warning, if the log ever reports a different transition, such as a history rewritten to start the hybrid keys later
+  or never.
+
 ## 3.1.0 — 2026-12-08
 
 Probation now restarts in two cases, and the log rules, the Worker and the monitor agree on both: a CA revoked for
