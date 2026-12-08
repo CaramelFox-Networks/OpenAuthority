@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- **DNS queries are retried with backoff** (roadmap #4). A resolver that answers SERVFAIL, times out, can't be reached
+  or answers HTTP 429 or 5xx is asked again after 250 ms and then 1 s, three attempts in all, before its result counts
+  as a failure. Answers (a wrong or missing record, NXDOMAIN, REFUSED, a malformed response) are not retried. A
+  response that needed more than one query records `attempts` in the evidence, and a failure after retries says
+  "(after 3 attempts)". The same applies to the DNSKEY and DS queries for the DNSSEC chain. A resolver's brief
+  outage is much less likely to fail a check, and with it count toward a CA's consecutive failures.
+
 ## 3.1.1 — 2026-12-08
 
 Less Worker CPU time, end-to-end tests in CI and monitor improvements. No changes to the API, the log or its rules.

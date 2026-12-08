@@ -49,6 +49,8 @@ export interface DNSEvidence {
     signatures?: number;
     /** Recorded only; does not count toward the two-resolver agreement */
     witness?: boolean;
+    /** Queries sent, when retries were needed */
+    attempts?: number;
     error?: string;
   }>;
   /** DNSKEY / DS answers up to the root, when the zone is DNSSEC-signed */
@@ -91,6 +93,7 @@ export function dnsEvidence(
       ...(r.authenticated !== undefined ? { authenticated: r.authenticated } : {}),
       ...(r.signatures !== undefined ? { signatures: r.signatures } : {}),
       ...(r.witness ? { witness: true } : {}),
+      ...(r.attempts ? { attempts: r.attempts } : {}),
       ...(r.error ? { error: r.error } : {})
     })),
     ...(result.dnssecChain ? { dnssec_chain: result.dnssecChain } : {}),

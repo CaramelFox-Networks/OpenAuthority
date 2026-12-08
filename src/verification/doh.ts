@@ -14,7 +14,7 @@
 
 import { ResolverResult } from "../types";
 import { errorMessage } from "../utils/errors";
-import { buildDNSQuery, parseDNSTXTResponse } from "./dns-wire";
+import { buildDNSQuery, DNSRcodeError, parseDNSTXTResponse, RCODE_SERVFAIL } from "./dns-wire";
 
 // Multi-resolver DNS validators.
 //
@@ -35,15 +35,81 @@ export const DNS_RESOLVERS: readonly DnsResolver[] = [
 export const MIN_RESOLVER_AGREEMENT = 2;
 const DNS_FETCH_TIMEOUT_MS = 5000;
 
+// Retries. A resolver that answers SERVFAIL, times out, can't be reached or
+// answers HTTP 429 or 5xx is asked again, after 250 ms and then 1 s; a third
+// failure is the result. A wrong record, NXDOMAIN, an unparseable response or
+// any other RCODE is an answer and isn't retried. Worst case per resolver:
+// three 5 s timeouts plus 1.25 s of waiting.
+export const DNS_RETRY = {
+  maxAttempts: 3,
+  delaysMs: [250, 1000] as readonly number[],
+  sleep: (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms)),
+};
+
+/** An HTTP status from a DoH endpoint. */
+class DoHHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+    this.name = "DoHHttpError";
+  }
+}
+
+/** Whether a failed query is worth asking again: a transient failure rather than an answer. */
+export function isRetryableDNSError(e: unknown): boolean {
+  if (e instanceof DNSRcodeError) return e.rcode === RCODE_SERVFAIL;
+  if (e instanceof DoHHttpError) return e.status === 429 || e.status >= 500;
+  // Timeouts (AbortError) and network failures (TypeError from fetch)
+  return e instanceof Error && (e.name === "AbortError" || e.name === "TypeError");
+}
+
+export interface DoHAnswer {
+  records: string[];
+  responseTime: number;
+  response: string;
+  url: string;
+  authenticated: boolean;
+  signatures: number;
+  /** Queries sent, retries included */
+  attempts: number;
+}
+
+/** Thrown after the last attempt; `attempts` says how many were made. */
+export class DoHQueryError extends Error {
+  constructor(readonly cause: unknown, readonly attempts: number) {
+    super(attempts > 1 ? `${errorMessage(cause)} (after ${attempts} attempts)` : errorMessage(cause));
+    this.name = "DoHQueryError";
+  }
+}
+
 // ============================================================================
 // DNS RESOLVER QUERYING
 // ============================================================================
 
+/**
+ * One DoH query, retried with backoff on transient failures (DNS_RETRY).
+ * Throws a DoHQueryError naming the last failure and the number of attempts.
+ */
 export async function querySingleResolver(
   resolverUrl: string,
   domain: string,
   recordType: number = 16
-): Promise<{ records: string[]; responseTime: number; response: string; url: string; authenticated: boolean; signatures: number }> {
+): Promise<DoHAnswer> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return { ...await queryOnce(resolverUrl, domain, recordType), attempts: attempt };
+    } catch (e) {
+      if (attempt >= DNS_RETRY.maxAttempts || !isRetryableDNSError(e)) throw new DoHQueryError(e, attempt);
+      await DNS_RETRY.sleep(DNS_RETRY.delaysMs[Math.min(attempt - 1, DNS_RETRY.delaysMs.length - 1)]);
+    }
+  }
+}
+
+async function queryOnce(
+  resolverUrl: string,
+  domain: string,
+  recordType: number
+): Promise<Omit<DoHAnswer, "attempts">> {
+  // A fresh ID each attempt, so a late answer to an earlier one can't be taken for this one
   const { query, id } = buildDNSQuery(domain, recordType);
 
   const queryBase64 = btoa(String.fromCharCode(...query))
@@ -66,7 +132,7 @@ export async function querySingleResolver(
     const responseTime = Date.now() - startTime;
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      throw new DoHHttpError(response.status);
     }
 
     const buffer = await response.arrayBuffer();
@@ -108,6 +174,7 @@ export async function queryDNSTXTMultiResolver(domain: string): Promise<{
         response: result.response,
         authenticated: result.authenticated,
         signatures: result.signatures,
+        ...(result.attempts > 1 ? { attempts: result.attempts } : {}),
         ...(resolver.witness ? { witness: true } : {})
       });
 
@@ -125,6 +192,7 @@ export async function queryDNSTXTMultiResolver(domain: string): Promise<{
         success: false,
         query: domain,
         error: errorMessage(e),
+        ...(e instanceof DoHQueryError && e.attempts > 1 ? { attempts: e.attempts } : {}),
         ...(resolver.witness ? { witness: true } : {})
       });
     }

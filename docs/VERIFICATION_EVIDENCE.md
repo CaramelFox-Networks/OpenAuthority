@@ -50,6 +50,13 @@ The operator's own resolver (CaramelFox) is queried too, but only as a **witness
 rule independently, telling resolvers apart by the host each response's `url` names, so an independent resolver can't
 be counted twice and the operator's resolver can't be counted at all.
 
+**Retries.** A resolver that answers SERVFAIL, times out (5 s), can't be reached, or answers HTTP 429 or 5xx is asked
+again, with a new query after 250 ms and then after 1 s. The third failure is that resolver's result. An answer is never
+retried: a missing or wrong record, NXDOMAIN, another RCODE (REFUSED, for example) or a malformed response. Only the
+last attempt's response is kept. A response that took more than one query says how many (`"attempts": 2`), and a
+failure after retries says so in its `error` ("HTTP 503 (after 3 attempts)"). The DNSKEY and DS queries for the DNSSEC
+chain are retried the same way before falling back to the second resolver.
+
 Every check also fetches the DNSKEY and DS answers for every name from the queried one up to the root (names that are
 not zone cuts just return nothing). These are signed data, so it doesn't matter which resolver returned them. They are
 recorded (`dnssec_chain`) whenever the zone is signed; an entry that could not be fetched has an `error` instead of a

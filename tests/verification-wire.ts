@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { verifyDNSTXT, verifyWHOIS, clearRdapBootstrapCache, extractBaseDomain, buildDNSQuery, dnssecChainNames, captureDnssecChain } from "../src/verification";
+import { DNS_RETRY, isRetryableDNSError, querySingleResolver } from "../src/verification/doh";
 import { dnsEvidence } from "../src/services/evidence";
 
 // The DNS wire-format parser and the DoH / RDAP transport, through the public
@@ -9,6 +10,8 @@ const HASH = "ab".repeat(64);
 const TXT = `openauthority-ca-sha512=${HASH}`;
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); clearRdapBootstrapCache(); });
+// No real waiting between retries; the delays asked for are checked where they matter
+beforeEach(() => { vi.spyOn(DNS_RETRY, "sleep").mockResolvedValue(undefined); });
 
 function decodeQuery(url: string): Uint8Array {
   const b64 = new URL(url).searchParams.get("dns")!.replace(/-/g, "+").replace(/_/g, "/");
@@ -89,7 +92,8 @@ describe("DNS response parsing", () => {
     ["a wrong transaction id", q => packet(q, { id: ((q[0] << 8) | q[1]) ^ 1 }), /transaction ID mismatch/],
     ["queries instead of responses", q => packet(q, { flags: 0x0100 }), /QR=1/],
     ["non-QUERY opcodes", q => packet(q, { flags: 0x8980 }), /opcode: 1/],
-    ["server errors", q => packet(q, { flags: 0x8182 }), /RCODE: 2/],
+    ["SERVFAIL, after retrying", q => packet(q, { flags: 0x8182 }), /RCODE: 2 \(after 3 attempts\)/],
+    ["REFUSED, without retrying", q => packet(q, { flags: 0x8185 }), /^DNS server returned error RCODE: 5$/],
     ["too many questions", q => packet(q, { qd: 5 }), /5 questions/],
     ["too many answers", q => packet(q, { an: 65 }), /65 answers/],
     ["names cut off mid-label", q => packet(q, { questions: [5, 0x61, 0x62], answers: [] }), /name label data/],
@@ -115,14 +119,17 @@ describe("DNS response parsing", () => {
 
 describe("DoH transport", () => {
   it("reports HTTP errors and thrown non-errors per resolver", async () => {
-    let n = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      if (n++ % 2) throw "plain string";
-      return new Response("no", { status: 502 });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).includes("cloudflare")) return new Response("no", { status: 502 });
+      if (String(url).includes("google")) return new Response("no", { status: 404 });
+      throw "plain string";
     }));
     vi.spyOn(console, "log").mockImplementation(() => {});
     const r = await verifyDNSTXT("example.com", HASH);
-    expect(errors(r).sort()).toEqual(["HTTP 502", "plain string"]);
+    // 5xx is retried; 404 and a thrown non-error are not
+    expect(errors(r).sort()).toEqual(["HTTP 404", "HTTP 502 (after 3 attempts)", "plain string"]);
+    expect(r.resolverResults!.find(x => x.resolver === "Cloudflare")!.attempts).toBe(3);
+    expect(r.resolverResults!.find(x => x.resolver === "Google")!.attempts).toBeUndefined();
   });
 
   it("gives up on a resolver that doesn't answer in time", async () => {
@@ -221,7 +228,108 @@ describe("DNSSEC chain capture", () => {
     }));
     const chain = await captureDnssecChain("example.com");
     expect(chain.find(e => e.name === "example.com" && e.type === "DNSKEY")!.resolver).toBe("Google");
-    expect(chain.find(e => e.name === "com" && e.type === "DS")).toEqual({ name: "com", type: "DS", error: "Google: HTTP 500" });
+    expect(chain.find(e => e.name === "com" && e.type === "DS")).toEqual({ name: "com", type: "DS", error: "Google: HTTP 500 (after 3 attempts)" });
+  });
+});
+
+describe("DoH retries", () => {
+  const url = "https://cloudflare-dns.com/dns-query";
+  /** fetch answers each query with the next of `answers` (a packet's flags, a status, or something to throw). */
+  function sequence(answers: Array<number | { status: number } | unknown>) {
+    const queue = [...answers];
+    const f = vi.fn(async (u: string) => {
+      const a = queue.shift();
+      if (typeof a === "number") return new Response(packet(decodeQuery(String(u)), { flags: a }) as BlobPart);
+      if (a && typeof a === "object" && "status" in a) return new Response("", { status: (a as { status: number }).status });
+      throw a;
+    });
+    vi.stubGlobal("fetch", f);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    return f;
+  }
+
+  it("asks again after SERVFAIL, waiting 250 ms, and records how many queries it took", async () => {
+    const f = sequence([0x8182, 0x8180]);
+    const r = await querySingleResolver(url, "example.com");
+    expect(r.records).toEqual([TXT]);
+    expect(r.attempts).toBe(2);
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(DNS_RETRY.sleep).toHaveBeenCalledWith(250);
+    // Each attempt is a new query with its own ID
+    const ids = f.mock.calls.map(c => { const q = decodeQuery(String(c[0])); return (q[0] << 8) | q[1]; });
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it("backs off 250 ms then 1 s, and gives up after the third attempt", async () => {
+    const f = sequence([{ status: 503 }, { status: 429 }, 0x8182, 0x8180]);
+    await expect(querySingleResolver(url, "example.com")).rejects.toMatchObject({
+      message: "DNS server returned error RCODE: 2 (after 3 attempts)", attempts: 3
+    });
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(DNS_RETRY.sleep).mock.calls).toEqual([[250], [1000]]);
+  });
+
+  it("retries timeouts and network failures", async () => {
+    sequence([new DOMException("timed out", "AbortError"), new TypeError("network down"), 0x8180]);
+    expect((await querySingleResolver(url, "example.com")).attempts).toBe(3);
+  });
+
+  it("doesn't retry answers: NXDOMAIN, other RCODEs, 4xx, parse errors", async () => {
+    for (const first of [0x8183]) {
+      const f = sequence([first]);
+      expect((await querySingleResolver(url, "example.com")).attempts).toBe(1);
+      expect(f).toHaveBeenCalledTimes(1);
+    }
+    for (const first of [0x8185, { status: 400 }, 0x0100]) {
+      const f = sequence([first, 0x8180]);
+      await expect(querySingleResolver(url, "example.com")).rejects.toMatchObject({ attempts: 1 });
+      expect(f).toHaveBeenCalledTimes(1);
+    }
+    expect(DNS_RETRY.sleep).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last delay when there are more attempts than delays", async () => {
+    DNS_RETRY.maxAttempts = 4;
+    try {
+      sequence([0x8182, 0x8182, 0x8182, 0x8180]);
+      expect((await querySingleResolver(url, "example.com")).attempts).toBe(4);
+    } finally {
+      DNS_RETRY.maxAttempts = 3;
+    }
+    expect(vi.mocked(DNS_RETRY.sleep).mock.calls).toEqual([[250], [1000], [1000]]);
+  });
+
+  it("only treats transient failures as retryable", () => {
+    expect(isRetryableDNSError("plain string")).toBe(false);
+    expect(isRetryableDNSError(new Error("other"))).toBe(false);
+  });
+
+  it("records the attempts in the evidence", async () => {
+    const answers = new Map<string, number>();
+    vi.stubGlobal("fetch", vi.fn(async (u: string) => {
+      const host = new URL(String(u)).host;
+      const n = (answers.get(host) ?? 0) + 1;
+      answers.set(host, n);
+      const flags = host === "dns.google" && n === 1 ? 0x8182 : 0x8180;
+      return new Response(packet(decodeQuery(String(u)), { flags }) as BlobPart);
+    }));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const r = await verifyDNSTXT("example.com", HASH);
+    expect(r.success).toBe(true);
+    const ev = dnsEvidence(r, HASH);
+    expect(ev.responses.find(x => x.resolver === "Google")!.attempts).toBe(2);
+    expect(ev.responses.find(x => x.resolver === "Cloudflare")).not.toHaveProperty("attempts");
+  });
+
+  it("uses real timers by default", async () => {
+    vi.mocked(DNS_RETRY.sleep).mockRestore();
+    vi.useFakeTimers();
+    const done = vi.fn();
+    void DNS_RETRY.sleep(250).then(done);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalled();
   });
 });
 
