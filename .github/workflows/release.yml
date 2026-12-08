@@ -116,9 +116,13 @@ jobs:
           ref: ${{ env.TAG }}
           persist-credentials: false
 
+      - name: Go version, from the toolchain line in go.mod
+        id: go
+        run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: client/go.mod
+          go-version: ${{ steps.go.outputs.version }}
           cache: false           # nothing restored from a cache goes into a release
 
       - run: go test ./...

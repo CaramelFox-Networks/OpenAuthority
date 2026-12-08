@@ -35,15 +35,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       EXE: ${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+      GOTOOLCHAIN: local
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Go version, from the toolchain line in go.mod
+        id: go
+        run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: client/go.mod
+          go-version: ${{ steps.go.outputs.version }}
           cache-dependency-path: client/go.sum
 
       - run: go vet ./...
@@ -90,9 +95,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Go version, from the toolchain line in go.mod
+        id: go
+        run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: client/go.mod
+          go-version: ${{ steps.go.outputs.version }}
           cache-dependency-path: client/go.sum
 
       - name: gofmt
