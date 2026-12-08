@@ -77,6 +77,9 @@ Which CAs are trusted is derived from that log, so trust store exports are deter
 verifiable.
 
 To be accepted, a CA must:
+- use a modern key and signature algorithm: RSA of at least 3072 bits signing with SHA-256, SHA-384 or SHA-512
+  (PKCS#1 v1.5 or PSS), or ECDSA P-384 signing with SHA-384. No P-256, SHA-1, Ed25519 or anything a root program
+  wouldn't accept ([docs/CA_POLICY.md](docs/CA_POLICY.md)). CAs already enrolled are held to it too;
 - be a self-signed root: its issuer is its subject, it is signed with its own key, and a Key Usage extension, if it has
   one, allows keyCertSign (the signature proves the uploader holds the key);
 - mark its Name Constraints extension critical;
@@ -121,7 +124,7 @@ for everything; use them only where you restrict purposes yourself.
 | Parameter | Values |
 |---|---|
 | `ip_scope` | `bounded` (default), or `any` for every CA in the release |
-| `dnssec` | `any` (default), or `proven` for only CAs whose every domain is DNSSEC-proven |
+| `dnssec` | `any` (default), or `proven` for only CAs whose every domain is DNSSEC-proven (a zone signed with a weak algorithm, such as ECDSA P-256, is not) |
 | `purpose` | `any` (default), or `email` for only CAs trusted for S/MIME |
 
 For example `?format=pem&ip_scope=any` is every CA. The signed release always covers every CA; an export is a subset

@@ -27,6 +27,19 @@
   served without `.schema` in its name (`/api/v2/schemas/release-summary.json`).
 
 ### Security
+- **CA key and signature algorithm policy** ([docs/CA_POLICY.md](docs/CA_POLICY.md)): a CA must use RSA of at least
+  3072 bits (a multiple of 8, exponent in 2^16+1..2^256-1) signing with SHA-256/384/512 as PKCS#1 v1.5 or PSS, or
+  ECDSA P-384 signing with SHA-384, with exactly the standard algorithm encodings. ECDSA P-256 and P-521, SHA-1, MD5,
+  SHA-224, DSA, Ed25519 and Ed448 are refused. This meets or exceeds the browser and OS root programs. It is enforced
+  on upload, pre-check and re-enrollment, and the constraint re-evaluation holds CAs already enrolled to it: one that
+  fails is revoked with the reason logged. Releases leave such a CA out, and `verifyRelease()` and the monitor fail a
+  release that includes one. Both live CAs (RSA-4096) pass.
+- **Weak DNSSEC algorithms are flagged**: ECDSA P-256 (13), RSA/SHA-1 (5, 7), RSA keys under 2048 bits, DSA, GOST
+  and SHA-1-only DS records. A weak zone below the TLD makes a check `weak` rather than `proven`: it still passes, but
+  doesn't count as proven in releases, for `dnssec=proven` or for `REQUIRE_DNSSEC_FOR_NEW_CAS`. A weak TLD or root is
+  recorded (`weak_links` in the evidence, the release and the release summary) and shown as a warning by the pre-check
+  and the monitor. With today's zones, winterfox.tech (algorithm 13) becomes weak, and caramelfox.net (Ed25519) stays
+  proven with a warning for `.net`.
 - **A checkpoint the log can't reconcile is refused, not published.** If the stored tree no longer reproduces the
   previous checkpoint's root, or has shrunk, `createCheckpoint` now throws before signing anything: no signature, no
   Rekor entry, no new release. Previously it signed, anchored and stored the checkpoint and only left its consistency

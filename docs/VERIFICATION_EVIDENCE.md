@@ -24,7 +24,9 @@ before November 2026 carry no evidence.)
     { "resolver": "Quad9", "query": "_openauthority.example.com", "ok": false, "error": "HTTP 503" }
   ],
   // the service's own DNSSEC validation at check time (since December 2026)
-  "dnssec": { "status": "proven", "detail": "_openauthority.example.com signed by example.com" },
+  "dnssec": { "status": "proven", "detail": "_openauthority.example.com signed by example.com",
+              // every weak link of the chain (since December 2026); here, the TLD's
+              "weak_links": [{ "zone": "com", "problem": "ECDSA P-256 (alg 13)" }] },
   // when the zone is DNSSEC-signed
   "dnssec_chain": [
     { "name": "_openauthority.example.com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
@@ -58,13 +60,20 @@ trust anchor down, and records the outcome as `dnssec.status`:
 
 | Status | Meaning | Check |
 |---|---|---|
-| `proven` | An independent resolver's signed answer validated to the root. | passes |
+| `proven` | An independent resolver's signed answer validated to the root, and no zone below the TLD uses a weak algorithm. | passes |
+| `weak` | It validated to the root, but a zone below the TLD uses a weak algorithm (ECDSA P-256, RSA/SHA-1, an RSA key under 2048 bits, a SHA-1-only DS; [CA_POLICY.md](CA_POLICY.md#dnssec-algorithms)). The record is genuine, but this doesn't count as proven. | passes |
 | `unsigned` | No answer was signed, and no zone holding the name is proven signed. Resolver agreement is all there is. | passes |
 | `unsupported` | Signed only with an algorithm WebCrypto lacks (Ed448), on a zone whose keys can't be checked either. | passes |
 | `invalid` | A signed answer didn't validate, or the zone is proven signed but the answers carried no (usable) signatures. | **fails** |
 
 So for a signed zone, a resolver or anyone on the network path can no longer get a forged or stripped answer
 accepted: it fails at once, rather than being caught by the monitor afterwards.
+
+For `proven` and `weak` answers, `weak_links` lists every zone of the chain, from the signer up to the root, that uses
+a weak algorithm, with the reason (for example `{ "zone": "tech", "problem": "ECDSA P-256 (alg 13)" }`). A weak
+zone below the TLD makes the answer `weak`. A weak TLD or root, which the domain's owner can't change, leaves it
+`proven`, and is a warning only. Evidence from before December 2026 has no `weak_links`, and its `proven` predates
+this distinction.
 
 ## RDAP evidence
 

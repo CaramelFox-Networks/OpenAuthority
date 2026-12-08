@@ -104,9 +104,15 @@ checkpoints before it. Nothing else changed from format 4.
 ## DNSSEC status
 
 Since release format 3, each certificate says what DNSSEC proves about its domains. Each domain's `status` is what the
-evidence of its latest successful check records (`proven`, `unsigned`, `unsupported`, or `not recorded` for evidence
-from before December 2026); see [`VERIFICATION_EVIDENCE.md`](VERIFICATION_EVIDENCE.md). The CA's `status` is `proven`
-when every domain is, `partial` when some are, and `none` otherwise (including a CA constrained to IP ranges only).
+evidence of its latest successful check records (`proven`, `weak`, `unsigned`, `unsupported`, or `not recorded` for
+evidence from before December 2026); see [`VERIFICATION_EVIDENCE.md`](VERIFICATION_EVIDENCE.md). The CA's `status` is
+`proven` when every domain is, `partial` when some are, and `none` otherwise (including a CA constrained to IP ranges
+only). A `weak` domain validated, but through a weak algorithm in its own zones ([`CA_POLICY.md`](CA_POLICY.md)), so
+it doesn't count as proven.
+
+A domain whose evidence records weak links has them in `weak_links` (`[{ "zone", "problem" }]`): for a `proven`
+domain, weak algorithms at its TLD or the root, shown as a warning. `/api/release/summary` carries each domain's
+status and weak links too.
 
 A relying party can prefer, or require, CAs whose status is `proven`: their domain checks validated from the IANA root
 down, so neither the operator nor a resolver could have produced them. The check entries are in the evidence, so the
@@ -134,7 +140,8 @@ Both can be checked against the certificate in the evidence; `verifyRelease()` a
    transition ([`LOG_KEYS.md`](LOG_KEYS.md)).
 2. Verify the checkpoint: its signature or signatures over `JCS{version, treeSize, rootHash, timestamp, previousSTH}` and
    `checkpoint_hash = SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash})`. Find it in Rekor.
-3. For each certificate, check `evidence_sha256`, and that the PEM's DER hashes to both fingerprints.
+3. For each certificate, check `evidence_sha256`, that the PEM's DER hashes to both fingerprints, and that its key and
+   signature algorithm meet [`CA_POLICY.md`](CA_POLICY.md).
 4. For each evidence entry, recompute its leaf hash and verify its inclusion proof (RFC 9162 §2.1.3.2) against the
    checkpoint root.
 5. Re-check rules 2, 3, 5, 6 and 7 from the evidence.

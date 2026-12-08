@@ -188,6 +188,8 @@ being caught by a monitor:
 | Sign a tree head that isn't a published checkpoint | Yes, if it surfaces: only checkpoints are signed, and all are in Rekor. |
 | Swap the signing key | Yes: the keys are pinned in `monitor/known-epochs.json`. |
 | Use a broken P-256 key to sign new history | Yes, after the key transition: anything after it needs both hybrid signatures (Ed25519 and ML-DSA-65), and a P-256-only checkpoint is refused whether or not it verifies (`docs/LOG_KEYS.md`). |
+| Admit a CA with a weak key (RSA under 3072 bits, ECDSA P-256, SHA-1) | Yes: the monitor applies the key policy (`docs/CA_POLICY.md`) to every CA in a release. |
+| Claim a DNSSEC proof that rests on a weak algorithm | Yes: the monitor works out each chain's weak links again from the evidence. |
 | Log a fabricated successful DNS check | For DNSSEC-signed zones, yes: the monitor validates the stored answer to the root trust anchor. For unsigned zones, only by the domain owner; the monitor warns if a zone with unsigned evidence is signed today. |
 | Show different views to different monitors | Only if monitors compare notes (see above). |
 
@@ -218,6 +220,9 @@ The current design assumes:
 - Cloudflare Workers and D1 behave correctly
 - External timestamp services are independently operated
 - Audit log observers independently verify exported state
+- The algorithms the CA policy accepts (RSA of 3072 bits or more, ECDSA P-384, SHA-256 and up) stay unbroken for the
+  life of a CA. DNSSEC proofs through a weak algorithm at a TLD or the root are only as strong as that algorithm; they
+  are flagged, not refused (`docs/CA_POLICY.md`).
 - Export signing keys remain uncompromised. After the key transition, this means the Ed25519 key and the ML-DSA-65
   key are not both compromised; breaking one algorithm alone forges nothing (`docs/LOG_KEYS.md`). Rekor anchors are
   still signed with P-256.
