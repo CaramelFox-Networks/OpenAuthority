@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- `compatibility_date` 2026-12-01 (was 2026-11-24).
+
 ### Added
 - **End-to-end tests run in CI** (the `e2e` job), with no network. `e2e/production-upgrade.mjs` loads a recorded copy
   of production (`e2e/fixtures/production.json.gz`) into the schema production started from, applies every migration
