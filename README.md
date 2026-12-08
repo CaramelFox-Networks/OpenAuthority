@@ -288,6 +288,7 @@ Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject,
 | `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
 | `superseded_by`, `reenrolled_from` | (details only) the re-enrollment that replaced this CA, or that it replaced; a replaced CA's `status` is `superseded` |
 | `history_ca_ids` | (details only) this CA and those it was re-enrolled from, whose entries make up `audit_log` and the totals |
+| `first_seen`, `probation_started_at` | (details only) when the CA was first enrolled (across re-enrollments), and when its probation started: `first_seen`, or the latest reinstatement after a revocation for failed checks, which starts probation over. The 7 days run from `probation_started_at`. |
 
 `ip_scope`, `key` and `name_constraints_email` are read from the stored certificate itself.
 

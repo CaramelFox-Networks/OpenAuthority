@@ -15,6 +15,9 @@
   from that entry and only the checks after it count toward the 28. The Worker's releases, `verifyRelease()` and the
   monitor apply it, so anyone can check from the log that a reinstated CA served a new probation. Four new
   eligibility conformance vectors cover it.
+- **`probation_started_at`** in `/api/certificate/<id>`: when the CA's probation started, as the log rules measure it
+  (`first_seen`, or the latest reinstatement after a revocation for failed checks). The website's promotion progress
+  counted days from the row's creation, so a reinstated CA showed its old probation days instead of starting over.
 
 ## 3.0.0 — 2026-12-08
 

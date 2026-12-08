@@ -219,6 +219,8 @@ export interface CertificateDetails extends CertificateAuthority {
   history_ca_ids: number[];
   audit_log: AuditLogEntry[];
   first_seen: string;
+  /** When probation started: first_seen, or the latest re-verification reinstatement, which starts it over */
+  probation_started_at: string;
   last_verified: string | null;
   next_verification: string;
   total_successful_verifications: number;

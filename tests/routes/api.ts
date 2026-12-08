@@ -229,6 +229,7 @@ describe("certificate routes", () => {
     const ca = await insertCA(db, { dns: "bare.example", serial: "02", status: "probationary" });
     const r = await json(`/api/certificate/${ca.id}`);
     expect(r.body.first_seen).toBeTruthy();
+    expect(r.body.probation_started_at).toBe(r.body.first_seen);
     expect(r.body.last_verified).toBeNull();
     expect(r.body.inclusion_proof).toBeNull();
     expect(r.body.eligibility_status.eligible_for_export).toBe(false);

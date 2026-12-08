@@ -19,7 +19,7 @@ import { ensureSchema } from "../db/schema";
 
 class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
-import { verifyCertificateEligibility, REENROLLED_FROM, lineage } from '../trust';
+import { verifyCertificateEligibility, REENROLLED_FROM, lineage, probationRestart } from '../trust';
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
 import { readCertificate, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
 import { handlePrecheck } from './precheck';
@@ -328,6 +328,12 @@ export async function handleGetCertificateDetails(
     (log: any) => log.check_type === 'certificate_added'
   ) || auditResults.results[auditResults.results.length - 1];
 
+  // When probation started, as the log eligibility rules measure it: the
+  // first enrollment in the history, or the latest re-verification
+  // reinstatement, which starts it over
+  const restart = probationRestart([...auditResults.results].reverse());
+  const probationStartedAt = restart?.checked_at || firstSeenEntry?.checked_at || cert.created_at;
+
   const lastVerifiedEntry = auditResults.results.find(
     (log: any) => ['dns', 'whois'].includes(log.check_type) && log.success === 1
   );
@@ -372,6 +378,7 @@ export async function handleGetCertificateDetails(
       tree_position: log.tree_position
     })),
     first_seen: firstSeenEntry?.checked_at || cert.created_at,
+    probation_started_at: probationStartedAt,
     last_verified: lastVerifiedEntry?.checked_at || null,
     next_verification: nextVerification.toISOString(),
     total_successful_verifications: successfulVerifications,
