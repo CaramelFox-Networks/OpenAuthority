@@ -93,6 +93,8 @@ to P-256.
    Until this is done, the monitor warns. Once it is, the monitor fails if the log ever reports a different
    transition, for example a history rewritten to start the hybrid keys later or never.
 
+   openauthority.dev made its transition at checkpoint 427 (2026-12-08), and it is pinned.
+
 ## Verifying
 
 - `oa_monitor.py` checks the served hybrid keys against the pinned ones, every hybrid signature, the transition
