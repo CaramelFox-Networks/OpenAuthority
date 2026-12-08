@@ -23,6 +23,7 @@ import { extractBaseDomain, verifyDNSTXT, verifyWHOIS, TXT_RECORD_PREFIX } from 
 import { ensureSchema } from "../db/schema";
 import { loadCertificate, sameKeyCAs } from "./certificate-intake";
 import { adoptionRefusal } from "./reenroll";
+import { reverifyRefusal } from "./reverify";
 import { isOwnZone } from "../dnssec";
 import { weakText } from "../verification/dnssec-check";
 
@@ -50,9 +51,11 @@ export interface PrecheckReport {
   /** Whether uploading this certificate now would succeed */
   ok: boolean;
   /** What an upload would do: enroll a new CA, re-enroll an existing one, or be refused */
-  outcome: "new" | "reenrollment" | "rejected";
+  outcome: "new" | "reenrollment" | "reinstatement" | "rejected";
   /** The CA an upload would re-enroll, for outcome "reenrollment" */
   reenrolls?: number;
+  /** The revoked CA an upload would re-verify and reinstate, for outcome "reinstatement" */
+  reinstates?: number;
   certificate?: {
     subject: string;
     fingerprintSha256: string;
@@ -69,14 +72,30 @@ export interface PrecheckReport {
 
 const ok = (checks: PrecheckResult[]) => checks.every(c => c.status !== "fail");
 
-/** Which CA (if any) an upload of this certificate would re-enroll, as upload would decide it. */
-async function trustStoreCheck(env: Env, parsed: ParsedCertificate): Promise<{ result: PrecheckResult; reenrolls?: CertificateAuthority }> {
+/** Which CA (if any) an upload of this certificate would re-enroll or reinstate, as upload would decide it. */
+async function trustStoreCheck(env: Env, parsed: ParsedCertificate): Promise<{
+  result: PrecheckResult; reenrolls?: CertificateAuthority; reinstates?: CertificateAuthority
+}> {
   await ensureSchema(env);   // superseded_by
   const existing = await env.DB.prepare("SELECT * FROM certificate_authorities WHERE fingerprint_sha512 = ?")
     .bind(parsed.fingerprint_sha512).first<CertificateAuthority>();
   const sameKey = (await sameKeyCAs(env, parsed.pemData)).filter(c => c.id !== existing?.id);
 
   if (existing) {
+    if (existing.status === "revoked") {
+      const check = await reverifyRefusal(env, existing);
+      if ("revocation" in check) {
+        return {
+          result: { check: "trust-store", status: "pass",
+                    message: `This certificate is CA ${existing.id}, revoked after failed checks. Uploading it again runs ` +
+                             "the checks again and, if they all pass, reinstates it on probation (which starts over)." },
+          reinstates: existing
+        };
+      }
+      return { result: { check: "trust-store", status: "fail",
+                         message: `This certificate is CA ${existing.id}, which is revoked and can't be re-verified: ${check.refusal}.`,
+                         fix: "Wait for the policy re-evaluation, or issue a new certificate that meets the policy." } };
+    }
     const older = sameKey.filter(c => c.id < existing.id);
     if (older.length === 1 && !(await adoptionRefusal(env, existing))) {
       return {
@@ -198,8 +217,9 @@ export async function precheckCertificate(env: Env, formData: FormData): Promise
   const passed = ok(checks);
   return {
     ok: passed,
-    outcome: !passed ? "rejected" : store.reenrolls ? "reenrollment" : "new",
+    outcome: !passed ? "rejected" : store.reenrolls ? "reenrollment" : store.reinstates ? "reinstatement" : "new",
     ...(store.reenrolls ? { reenrolls: store.reenrolls.id } : {}),
+    ...(store.reinstates ? { reinstates: store.reinstates.id } : {}),
     certificate: {
       subject: parsed.subject,
       fingerprintSha256: parsed.fingerprint_sha256,

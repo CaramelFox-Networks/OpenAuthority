@@ -18,10 +18,14 @@
       "enum": [
         "new",
         "reenrollment",
+        "reinstatement",
         "rejected"
       ]
     },
     "reenrolls": {
+      "type": "integer"
+    },
+    "reinstates": {
       "type": "integer"
     },
     "certificate": {

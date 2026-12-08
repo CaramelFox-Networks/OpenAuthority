@@ -43,7 +43,8 @@ same vectors (`key_policy` in [`conformance/certificates.json`](../conformance/c
 - **CAs already in the store** are held to it too. The constraint re-evaluation runs first on every cron run
   (`src/jobs/reevaluate-constraints.ts`). It re-parses each CA under the current policy, and a CA that no longer
   passes is revoked, with the reason in the log (`certificate_revoked`). If the policy is later relaxed so it passes
-  again, the same job reinstates it.
+  again, the same job reinstates it. Uploading its certificate again doesn't: that only re-verifies a CA revoked for
+  failed checks.
 - **Releases** leave out any CA that breaks it (`excluded`, with the reason), as a backstop for the time between a
   policy change and the next re-evaluation. `verifyRelease()` and the monitor fail a release that includes one.
 
