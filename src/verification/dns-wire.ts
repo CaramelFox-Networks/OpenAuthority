@@ -37,6 +37,17 @@ export class DNSParseError extends Error {
   }
 }
 
+/** A well-formed response whose RCODE is an error (anything but NOERROR and NXDOMAIN). */
+export class DNSRcodeError extends DNSParseError {
+  constructor(readonly rcode: number) {
+    super(`DNS server returned error RCODE: ${rcode}`);
+    this.name = 'DNSRcodeError';
+  }
+}
+
+/** RCODE 2: the resolver couldn't get an answer (upstream timeout, DNSSEC failure, lame delegation). */
+export const RCODE_SERVFAIL = 2;
+
 // ============================================================================
 // DNS PARSER HARDENING: Bounds Validation Helper
 // ============================================================================
@@ -192,7 +203,7 @@ export function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): Pars
 
   const rcode = flags & 0x000f;
   if (rcode !== 0 && rcode !== 3) {
-    throw new DNSParseError(`DNS server returned error RCODE: ${rcode}`);
+    throw new DNSRcodeError(rcode);
   }
 
   const qdcount = (data[4] << 8) | data[5];

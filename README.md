@@ -146,6 +146,18 @@ To verify a release before using it:
 `POST /api/transparency/verify-snapshot` runs them for you, but doing it yourself, or running the
 [monitor](monitor/README.md), is what makes it independent.
 
+**Verify, then install.** The [client](client/README.md) does all of this on your machine, with the keys built into
+it (or your own copy), and touches the trust store only if the release verifies. It is one static binary for Linux,
+macOS and Windows (amd64 and arm64), attached to each [release](https://github.com/CaramelFox-Networks/OpenAuthority/releases)
+with Sigstore build provenance. It installs into the system trust store, restricted to each CA's purposes wherever
+the store can express that (p11-kit on Fedora, RHEL and Arch; admin trust settings on macOS; Enhanced Key Usage on
+Windows), or writes a file in any of the formats above. It remembers what it installed, takes out CAs that leave
+the store, and refuses a log that went back since its last run:
+
+```bash
+sudo openauthority install          # Windows: openauthority.exe install, from an Administrator prompt
+```
+
 ---
 
 ## Submitting a CA
@@ -350,6 +362,10 @@ Every trust store export is a **release** tied to one signed checkpoint, carryin
 proofs behind each CA ([`docs/TRUST_STORE_RELEASES.md`](docs/TRUST_STORE_RELEASES.md)); each DNS and RDAP check keeps
 the raw responses it saw ([`docs/VERIFICATION_EVIDENCE.md`](docs/VERIFICATION_EVIDENCE.md)).
 
+Every format and rule (log entries, the tree, checkpoints, keys, evidence, eligibility and releases) is specified,
+separately from the code, in [`docs/PROTOCOL.md`](docs/PROTOCOL.md), for anyone writing their own verifier or
+auditing this one.
+
 ---
 
 ## Deployment
@@ -402,6 +418,9 @@ from D1 Time Travel or from the export, are in [docs/BACKUPS.md](docs/BACKUPS.md
 wrangler r2 bucket create openauthority-backups
 wrangler r2 bucket lifecycle add openauthority-backups expire-backups backups/ --expire-days 90
 ```
+
+When something goes wrong in production (an outage, a suspected key compromise, a log that can't be continued, a root
+KSK rollover), follow the runbooks in [docs/runbooks/](docs/runbooks/README.md).
 
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,
@@ -456,10 +475,12 @@ production; see `e2e/README.md`.
 Issues and pull requests are welcome. Before opening a pull request, run the checks CI runs: `npm run typecheck`,
 `npm run lint` (oxlint, `.oxlintrc.json`), `ruff check .` (`ruff.toml`), `npm run test:coverage` (it enforces
 coverage thresholds), and, for `monitor/`, the monitor tests at 100% line and
-branch coverage (see [`monitor/README.md`](monitor/README.md#tests)). The monitor uses only the Python standard
-library plus `cryptography`, and shares no code with the service; keep it that way. What the two must agree on is
-pinned by the shared test vectors in [`conformance/`](conformance/README.md): a change to a rule updates them and both
-implementations together. The DNS, certificate, JCS and Merkle code is also fuzzed with property-based tests (`tests/fuzz.ts`
+branch coverage (see [`monitor/README.md`](monitor/README.md#tests)), and for `client/`, `go vet` and `go test ./...`
+(see [`client/README.md`](client/README.md#building)). The monitor uses only the Python standard library plus
+`cryptography`, the client only Go's standard library plus `circl` (ML-DSA, Ed448) and `x/sys` (Windows), and
+neither shares code with the service or with each other; keep it that way. What they must agree on is pinned by the
+shared test vectors in [`conformance/`](conformance/README.md): a change to a rule updates them and every
+implementation together. The DNS, certificate, JCS and Merkle code is also fuzzed with property-based tests (`tests/fuzz.ts`
 with fast-check, `monitor/test_fuzz.py` with Hypothesis; `FUZZ_RUNS=20000` / `HYPOTHESIS_PROFILE=fuzz` for a long run),
 and mutation-tested weekly ([`mutation.yml`](.github/workflows/mutation.yml); `npm run test:mutation` locally, or
 `mutmut run` in `monitor/`). A surviving mutant is a change no test notices: add a test for it.

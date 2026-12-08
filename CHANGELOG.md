@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Added
+- **DNS queries are retried with backoff** (roadmap #4). A resolver that answers SERVFAIL, times out, can't be reached
+  or answers HTTP 429 or 5xx is asked again after 250 ms and then 1 s, three attempts in all, before its result counts
+  as a failure. Answers (a wrong or missing record, NXDOMAIN, REFUSED, a malformed response) are not retried. A
+  response that needed more than one query records `attempts` in the evidence, and a failure after retries says
+  "(after 3 attempts)". The same applies to the DNSKEY and DS queries for the DNSSEC chain. A resolver's brief
+  outage is much less likely to fail a check, and with it count toward a CA's consecutive failures.
+- **A verify-and-install client for Linux, macOS and Windows** (roadmap #15): [`client/`](client/README.md), one
+  static Go binary per operating system and architecture, attached to each release with Sigstore build provenance.
+  It fetches the latest release and verifies it with the keys pinned in it (manifest and checkpoint signatures, the
+  key transition, each CA's certificate, policy, IP scope and purposes, every evidence entry's leaf hash and
+  inclusion proof, the eligibility rules the evidence covers, `contentHash` and freshness), and only then installs
+  it: into the system trust store, limited to each CA's purposes where the store can express that (p11-kit on
+  Fedora, RHEL and Arch; admin trust settings for SSL and S/MIME on macOS; an Enhanced Key Usage property in the
+  Windows root store), or into a file (`pem`, `openssl`, `p11-kit`, byte for byte the API's exports). It remembers
+  the checkpoint and what it installed: it refuses a log that went back or doesn't extend the one it saw last
+  (consistency proof), takes out CAs that leave the store, and `uninstall` takes everything out. With
+  `--dnssec proven` it validates each CA's DNSSEC chain from its evidence, down from the IANA root. A third
+  implementation of the rules, after the Worker and the monitor: it shares no code with either and is tested against
+  the same conformance vectors. On macOS it never removes an admin trust setting directly, which can make macOS
+  ask an administrator to confirm; a change that waits on a confirmation no one gives stops after five minutes,
+  and the client says how to install unattended.
+- **A written protocol specification** (roadmap #18): [`docs/PROTOCOL.md`](docs/PROTOCOL.md) specifies, separately
+  from the code, every format and rule an independent verifier or an auditor needs: log entries and their leaf hashes,
+  the tree and proofs, checkpoints and their signatures, signed notes and anchors, the log keys and the key
+  transition, domain and IP range checks, evidence, the eligibility rules and status replay, and releases.
+- **Runbooks** (roadmap #26): [`docs/runbooks/`](docs/runbooks/README.md) covers incident response (modelled on the
+  2026-11-28 migration outage), key compromise for each secret, a log reset to a new epoch, and the root KSK rollover,
+  plus the common steps: freezing the log, rolling back, restoring and communicating.
+
 ## 3.1.1 — 2026-12-08
 
 Less Worker CPU time, end-to-end tests in CI and monitor improvements. No changes to the API, the log or its rules.

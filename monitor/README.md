@@ -8,6 +8,10 @@ is reimplemented from the specifications (RFC 6962 / RFC 9162, RFC 8785, Rekor `
 baseline, but it runs under the operator's own GitHub account. Domain owners, relying parties and anyone else who
 depends on the trust store should run their own copy and keep their own state file.
 
+To **install** the trust store on a machine, verified first, use the client in [`client/`](../client/README.md): it
+checks the latest release on its own (a subset of what the monitor checks, from the release alone) and installs it
+on Linux, macOS or Windows.
+
 ## Running it
 
 ```bash

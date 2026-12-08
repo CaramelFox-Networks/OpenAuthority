@@ -155,6 +155,8 @@ export interface ResolverResult {
   signatures?: number;
   /** The operator's own resolver: recorded, but never counted toward agreement */
   witness?: boolean;
+  /** Queries sent when more than one was needed (retries after SERVFAIL, timeouts and the like) */
+  attempts?: number;
 }
 
 // RDAP proof structure

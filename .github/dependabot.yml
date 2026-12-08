@@ -26,6 +26,16 @@ updates:
       pip:
         patterns: ["*"]
 
+  - package-ecosystem: gomod
+    directory: /client
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      gomod:
+        patterns: ["*"]
+
   # Actions are pinned to commit SHAs; Dependabot updates the SHA and its version comment together
   - package-ecosystem: github-actions
     directory: /

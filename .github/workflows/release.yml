@@ -1,10 +1,12 @@
 name: Release artifacts
 
-# When a release is published: build the Worker bundle and the monitor, write a CycloneDX SBOM for each, attest
-# them with Sigstore (signed with this workflow's GitHub OIDC identity, recorded in the public transparency log)
-# and attach them to the release. Verify a download with:
+# When a release is published: build the Worker bundle and the monitor, write a CycloneDX SBOM for each, build the
+# client (client/) for Linux, macOS and Windows on amd64 and arm64, attest them all with Sigstore (signed with this
+# workflow's GitHub OIDC identity, recorded in the public transparency log) and attach them to the release. Verify a
+# download with:
 #
 #   gh attestation verify openauthority-worker-<tag>.tar.gz --repo CaramelFox-Networks/OpenAuthority
+#   gh attestation verify openauthority-<tag>-linux-amd64 --repo CaramelFox-Networks/OpenAuthority
 
 on:
   release:
@@ -91,3 +93,60 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  # The client: one static binary per operating system and architecture, built reproducibly (the same tag and
+  # toolchain give the same bytes), its tests run first
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write        # attach the files to the release
+      id-token: write        # Sigstore signing identity
+      attestations: write    # record the attestations
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+    defaults:
+      run:
+        working-directory: client
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Go version, from the toolchain line in go.mod
+        id: go
+        run: echo "version=$(sed -n 's/^toolchain go//p' go.mod)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false           # nothing restored from a cache goes into a release
+
+      - run: go test ./...
+
+      - name: Build
+        run: |
+          mkdir -p ../out
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*} arch=${target#*/}
+            name="openauthority-$TAG-$os-$arch"
+            [ "$os" = windows ] && name="$name.exe"
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -buildid= -X main.version=$TAG" \
+              -o "../out/$name" ./cmd/openauthority
+          done
+          (cd ../out && sha256sum -- openauthority-"$TAG"-* > "openauthority-$TAG-SHA256SUMS")
+          cat "../out/openauthority-$TAG-SHA256SUMS"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/openauthority-${{ env.TAG }}-*
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" ../out/* --clobber --repo "$GITHUB_REPOSITORY"

@@ -100,3 +100,6 @@ htmlcov/
 reports/
 .hypothesis/
 mutants/
+
+# A public test fixture: the PEM bundle the service exported for client/internal/release/testdata/live-release.json
+!client/internal/trustfmt/testdata/live.pem

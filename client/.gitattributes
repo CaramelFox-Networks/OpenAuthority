@@ -1,0 +1,2 @@
+# Byte-exact fixtures (and the embedded pinned keys) must not get CRLF line endings on Windows checkouts
+* -text

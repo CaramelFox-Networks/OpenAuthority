@@ -84,6 +84,11 @@
               "witness": {
                 "type": "boolean"
               },
+              "attempts": {
+                "type": "integer",
+                "minimum": 2,
+                "description": "Queries sent to this resolver, when the first failed transiently (SERVFAIL, timeout, network error, HTTP 429 or 5xx) and was retried."
+              },
               "error": {
                 "type": "string"
               }
