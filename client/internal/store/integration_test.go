@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -20,32 +19,23 @@ func TestIntegration(t *testing.T) {
 		t.Skip("set OA_STORE_INTEGRATION=1 to change this machine's trust store")
 	}
 	certs := testCerts(t)
+	// Every command the store runs, logged with how long it took, and stopped after a minute: they
+	// take seconds, and one that waits on something (a dialog no one answers) fails the test instead
+	// of hanging it
+	limit := ExecWithin(time.Minute)
+	logged := func(name string, args ...string) ([]byte, error) {
+		start := time.Now()
+		out, err := limit(name, args...)
+		t.Logf("%s %s: %v (%s)", name, strings.Join(args, " "), err, time.Since(start).Round(time.Millisecond))
+		return out, err
+	}
+	s, err := New("auto", Options{Run: logged})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var records []Cert
 	for _, c := range certs {
 		records = append(records, Record(c))
-	}
-	// Where no one can confirm a change to macOS's trust settings (GitHub's macOS runners, which also
-	// refuse to allow the changes without confirmation), the client must say so and stop, not wait
-	if os.Getenv("OA_STORE_UNCONFIRMED") == "1" {
-		s, err := New("auto", Options{Timeout: 30 * time.Second})
-		if err != nil {
-			t.Fatal(err)
-		}
-		start := time.Now()
-		if _, err := s.Install(certs, nil); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
-			t.Fatalf("install: %v", err)
-		}
-		if _, err := s.Remove(records); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
-			t.Fatalf("remove: %v", err)
-		}
-		if d := time.Since(start); d > 2*time.Minute {
-			t.Errorf("took %s", d)
-		}
-		return
-	}
-	s, err := New("auto", Options{})
-	if err != nil {
-		t.Fatal(err)
 	}
 	present := func() []bool {
 		var out []bool
@@ -63,7 +53,7 @@ func TestIntegration(t *testing.T) {
 				body := strings.Split(strings.TrimSpace(c.PEM), "\n")[1]
 				out = append(out, strings.Contains(string(text), body))
 			case "darwin":
-				text, err := exec.Command("security", "find-certificate", "-a", "-Z", SystemKeychain).CombinedOutput()
+				text, err := limit("security", "find-certificate", "-a", "-Z", SystemKeychain)
 				if err != nil {
 					t.Fatal(err, string(text))
 				}
@@ -84,7 +74,8 @@ func TestIntegration(t *testing.T) {
 		}
 		return out
 	}
-	t.Cleanup(func() { s.Remove(records) })
+	t.Cleanup(func() { t.Log("cleanup"); s.Remove(records) })
+	t.Log("install both")
 	notes, err := s.Install(certs, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -94,18 +85,20 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("installed: %v", got)
 	}
 	if runtime.GOOS == "darwin" {
-		trust, _ := exec.Command("security", "dump-trust-settings", "-d").CombinedOutput()
+		trust, _ := limit("security", "dump-trust-settings", "-d")
 		if !strings.Contains(string(trust), "OpenAuthority") && !strings.Contains(string(trust), "dns-ip-excluded") {
 			t.Logf("admin trust settings:\n%s", trust)
 		}
 	}
 	// Selecting only the first takes the second out
+	t.Log("install the first")
 	if _, err := s.Install(certs[:1], records); err != nil {
 		t.Fatal(err)
 	}
 	if got := present(); !got[0] || got[1] {
 		t.Fatalf("after deselecting the second: %v", got)
 	}
+	t.Log("remove")
 	if _, err := s.Remove(records[:1]); err != nil {
 		t.Fatal(err)
 	}

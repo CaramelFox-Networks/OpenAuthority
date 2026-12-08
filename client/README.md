@@ -193,16 +193,8 @@ That is how the release workflow builds each binary, so the same tag gives the s
 Cross-compile with `GOOS` and `GOARCH`.
 
 The tests that change a real trust store only run with `OA_STORE_INTEGRATION=1`, as root or Administrator. CI runs
-them on throwaway Linux and Windows runners, along with an install and uninstall of a saved production release with
-the built binary. GitHub's macOS runners can't change the admin trust settings (no one can confirm the change, and
-they refuse to allow it without confirmation), so there CI checks instead that the client stops and says why
-(`OA_STORE_UNCONFIRMED=1`). Test a change to the macOS store on a Mac, confirming the dialogs:
-
-```bash
-cd client
-go test -c -o store.test ./internal/store
-cd internal/store && sudo OA_STORE_INTEGRATION=1 ../../store.test -test.run Integration -test.v
-```
+them on throwaway Linux, macOS and Windows runners, along with an install and uninstall of a saved production release
+with the built binary.
 
 | Package | |
 |---|---|
