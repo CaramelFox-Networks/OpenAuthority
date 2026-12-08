@@ -247,6 +247,20 @@ def eligibility_cases():
                                    "Certificate reinstated: it was revoked on name constraint re-evaluation (audit entry 9) "
                                    "and now satisfies the current name constraint policy. Restored status: active.")
     case("reinstated by the policy job: probation doesn't start over", h.checks(1, 3, AS_OF - dt.timedelta(hours=2)))
+
+    # A reissue of a CA that is still probationary starts probation over (days and checks) at the
+    # certificate_reenrolled entry; an active CA's reissue doesn't (the "re-enrolled" cases above).
+    def probationary(start):
+        return History().added(1, day(start), FP_A).checks(1, 6, day(start - 7))
+    h = reenroll(probationary(10), 1, FP_A, 2, FP_B, day(3)).checks(2, 6, AS_OF - dt.timedelta(hours=2))
+    case("re-enrolled while probationary: probation starts over",
+         h.add(2, "certificate_promoted", AS_OF - dt.timedelta(hours=1), "Promoted to active"), fp=FP_B)
+    h = reenroll(probationary(20), 1, FP_A, 2, FP_B, day(12)).checks(2, 3, day(11))
+    h.add(2, "certificate_promoted", day(2), "Promoted to active").checks(2, 3, AS_OF - dt.timedelta(hours=2))
+    case("re-enrolled while probationary: eligible after a new probation", h, fp=FP_B)
+    h = reenroll(probationary(20), 1, FP_A, 2, FP_B, day(12)).add(2, "certificate_promoted", day(2), "Promoted to active")
+    case("re-enrolled while probationary: checks before the re-enrollment don't count",
+         h.checks(2, 3, AS_OF - dt.timedelta(hours=2)), fp=FP_B)
     return {"as_of": iso(AS_OF), "rules": RULES, "cases": cases}
 
 

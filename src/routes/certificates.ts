@@ -19,7 +19,7 @@ import { ensureSchema } from "../db/schema";
 
 class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
-import { verifyCertificateEligibility, REENROLLED_FROM, lineage, probationRestart } from '../trust';
+import { verifyCertificateEligibility, REENROLLED_FROM, lineage, probationStartEntry } from '../trust';
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
 import { readCertificate, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
 import { handlePrecheck } from './precheck';
@@ -329,10 +329,9 @@ export async function handleGetCertificateDetails(
   ) || auditResults.results[auditResults.results.length - 1];
 
   // When probation started, as the log eligibility rules measure it: the
-  // first enrollment in the history, or the latest re-verification
-  // reinstatement, which starts it over
-  const restart = probationRestart([...auditResults.results].reverse());
-  const probationStartedAt = restart?.checked_at || firstSeenEntry?.checked_at || cert.created_at;
+  // first enrollment in the history, or the latest restart (a reissue while
+  // probationary, or a reinstatement after failed checks)
+  const probationStartedAt = probationStartEntry([...auditResults.results].reverse())?.checked_at || cert.created_at;
 
   const lastVerifiedEntry = auditResults.results.find(
     (log: any) => ['dns', 'whois'].includes(log.check_type) && log.success === 1

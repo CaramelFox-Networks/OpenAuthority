@@ -6,7 +6,7 @@
  */
 
 import { Env, CertificateAuthority, ParsedCertificate } from "../types";
-import { RATE_LIMIT_WINDOW_SECONDS } from "../config";
+import { RATE_LIMIT_WINDOW_SECONDS, PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS } from "../config";
 import { checkRateLimit } from "../utils";
 import { parseCertificate, constraintBroadenings, publicKeyHex } from "../certificate";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
@@ -139,6 +139,10 @@ export async function reenrollInto(
   const ipDocs = ipResults.map(r => rdapEvidence(r.result, r.range, next.fingerprint_sha512));
 
   let newId = 0;
+  // The status carried over, as the re-read inside the append found it. A CA
+  // still on probation starts it over: the log rules restart it at the
+  // certificate_reenrolled entry, and the check count starts again from 0.
+  let carried = "active" as "active" | "probationary";
   try {
     await appendAuditEntries(env, async () => {
       // Re-read inside the append: another re-enrollment may have won
@@ -147,6 +151,8 @@ export async function reenrollInto(
       if (current?.superseded_by || (current?.status !== "active" && current?.status !== "probationary")) {
         throw new Conflict(`CA ${old.id} changed while re-enrolling; try again`);
       }
+      carried = current.status as "active" | "probationary";
+      const carriedCount = carried === "probationary" ? 0 : (old.successful_verification_count ?? 0);
       const now = new Date().toISOString();
       const present = await env.DB.prepare("SELECT * FROM certificate_authorities WHERE fingerprint_sha512 = ?")
         .bind(next.fingerprint_sha512).first<CertificateAuthority>();
@@ -158,9 +164,9 @@ export async function reenrollInto(
         }
         newId = existing.id;
         successor = env.DB.prepare(`UPDATE certificate_authorities
-            SET status = ?, successful_verification_count = COALESCE(successful_verification_count, 0) + COALESCE(?, 0), last_check_at = ?
+            SET status = ?, successful_verification_count = ?, last_check_at = ?
             WHERE id = ? AND status = 'probationary' AND superseded_by IS NULL`)
-          .bind(old.status, old.successful_verification_count, now, newId);
+          .bind(carried, carried === "probationary" ? 0 : carriedCount + (present.successful_verification_count ?? 0), now, newId);
       } else {
         if (present) throw new Conflict("Certificate already exists in the trust store");
         const row = await env.DB.prepare(`SELECT MAX(m) AS m FROM (
@@ -178,7 +184,7 @@ export async function reenrollInto(
             newId, next.fingerprint_sha512, next.fingerprint_sha256, next.subject, next.issuer, next.serialNumber,
             next.notBefore.toISOString(), next.notAfter.toISOString(), next.pemData,
             JSON.stringify(next.nameConstraints.permittedDNS), JSON.stringify(next.nameConstraints.permittedIP),
-            now, now, now, old.status, old.successful_verification_count ?? 0
+            now, now, now, carried, carriedCount
           );
       }
       const dnsEv = await Promise.all(dnsDocs.map(d => evidenceStatement(env, newId, d)));
@@ -200,7 +206,8 @@ export async function reenrollInto(
           {
             caId: newId, checkType: 'certificate_reenrolled', target: next.subject, success: true,
             details: `Re-enrolled from CA ${old.id} (fingerprint sha256 ${old.fingerprint_sha256}). ` +
-                     `Subject: ${next.subject}, Fingerprint: ${next.fingerprint_sha256}`
+                     `Subject: ${next.subject}, Fingerprint: ${next.fingerprint_sha256}` +
+                     (carried === "probationary" ? ". It was still probationary, so probation starts over" : "")
           },
           ...dnsVerifications.map((v, i) => ({
             caId: newId, checkType: 'dns' as const, target: v.domain, success: v.success,
@@ -220,9 +227,10 @@ export async function reenrollInto(
 
   return json({
     success: true,
-    message: existing
-      ? `CA ${old.id} re-enrolled into CA ${newId} (already enrolled with this certificate), keeping its status (${old.status}) and history`
-      : `CA ${old.id} re-enrolled as CA ${newId}, keeping its status (${old.status}) and history`,
+    message: (existing
+      ? `CA ${old.id} re-enrolled into CA ${newId} (already enrolled with this certificate), keeping its status (${carried}) and history`
+      : `CA ${old.id} re-enrolled as CA ${newId}, keeping its status (${carried}) and history`) +
+      (carried === "probationary" ? `; it was still probationary, so probation starts over (${PROBATIONARY_PERIOD_DAYS} days and ${MIN_SUCCESSFUL_VERIFICATIONS} checks)` : ""),
     ca_id: newId,
     replaces: old.id,
     reenrolled: true,
