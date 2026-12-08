@@ -9,6 +9,13 @@
   response that needed more than one query records `attempts` in the evidence, and a failure after retries says
   "(after 3 attempts)". The same applies to the DNSKEY and DS queries for the DNSSEC chain. A resolver's brief
   outage is much less likely to fail a check, and with it count toward a CA's consecutive failures.
+- **A verify-and-install client** (roadmap #15): `monitor/oa_client.py` fetches the latest release, verifies it with
+  the keys pinned in `known-epochs.json` (manifest and checkpoint signatures, the key transition, each CA's
+  certificate, policy, IP scope and purposes, every evidence entry's leaf hash and inclusion proof, the eligibility
+  rules the evidence covers, `contentHash` and freshness), and only then installs it: into the system trust store
+  (`--system fedora|arch|debian`) or a file (`pem`, `openssl`, `p11-kit`). With `--state` it refuses a log that went
+  back or doesn't extend the one it saw last (consistency proof); with `--dnssec proven` it validates each CA's DNSSEC
+  claim from its evidence. Built from the monitor's code; its outputs are byte for byte the API's exports.
 - **A written protocol specification** (roadmap #18): [`docs/PROTOCOL.md`](docs/PROTOCOL.md) specifies, separately
   from the code, every format and rule an independent verifier or an auditor needs: log entries and their leaf hashes,
   the tree and proofs, checkpoints and their signatures, signed notes and anchors, the log keys and the key

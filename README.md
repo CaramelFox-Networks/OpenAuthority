@@ -146,6 +146,17 @@ To verify a release before using it:
 `POST /api/transparency/verify-snapshot` runs them for you, but doing it yourself, or running the
 [monitor](monitor/README.md), is what makes it independent.
 
+**Verify, then install.** `monitor/oa_client.py` does all of this on your machine, with keys you pinned, and writes
+the trust store only if the release verifies. It installs into the system trust store (Fedora, RHEL and Arch through
+p11-kit, which enforces each CA's purposes; Debian), or writes a file in any of the formats above, and can refuse a log
+that went back since its last run:
+
+```bash
+sudo python3 monitor/oa_client.py install --system fedora --state /var/lib/openauthority-client.json
+```
+
+See [`monitor/README.md`](monitor/README.md#installing-the-trust-store-oa_clientpy).
+
 ---
 
 ## Submitting a CA

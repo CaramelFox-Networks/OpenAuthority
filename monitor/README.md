@@ -8,6 +8,55 @@ is reimplemented from the specifications (RFC 6962 / RFC 9162, RFC 8785, Rekor `
 baseline, but it runs under the operator's own GitHub account. Domain owners, relying parties and anyone else who
 depends on the trust store should run their own copy and keep their own state file.
 
+## Installing the trust store: `oa_client.py`
+
+The monitor checks the whole log. A machine that only wants to **use** the trust store needs less: the latest release,
+verified before it is installed. `oa_client.py` does that with the monitor's code, offline, from the release alone
+([`docs/PROTOCOL.md`](../docs/PROTOCOL.md) §11.1):
+
+- the manifest's signatures (Ed25519 + ML-DSA-65 for release format 5) with the keys pinned in `known-epochs.json`,
+  and the pinned key transition;
+- the checkpoint's signatures and hash;
+- for each CA: its certificate matches its fingerprints, is a root that signed itself and meets the CA policy, its
+  IP scope and trust purposes, every evidence entry recomputes to its leaf hash and is proven in the checkpoint, and
+  the eligibility rules hold over its evidence (all but the total number of checks, which needs the whole log: the
+  monitor checks that);
+- `contentHash`, and that the release is fresh (`--max-age-hours`, default 48);
+- with `--state`, that the log only grew since the last run, and online, a consistency proof from the checkpoint
+  installed last time to this one;
+- with `--dnssec proven`, each CA's DNSSEC claim, by fetching its checks' evidence and validating the chain to the
+  IANA root.
+
+If anything fails, nothing is written and it exits with status 1.
+
+```bash
+pip install -r monitor/requirements.txt
+cp monitor/known-epochs.json /etc/openauthority-epochs.json      # pin your own copy of the keys
+
+# Fedora / RHEL (Arch: --system arch): purposes are enforced through p11-kit
+sudo python3 monitor/oa_client.py install --system fedora --epochs /etc/openauthority-epochs.json \
+     --state /var/lib/openauthority-client.json
+
+# Or write a file in any format: pem, openssl (TRUSTED CERTIFICATEs), p11-kit
+python3 monitor/oa_client.py install --format openssl --output openauthority-trusted.pem
+
+# Only verify (and keep a copy)
+python3 monitor/oa_client.py verify --save-release release.json
+```
+
+| Option | |
+|---|---|
+| `--system fedora\|arch\|debian` | Install into the system trust store and run its update (`update-ca-trust extract`, `trust extract-compat`, `update-ca-certificates --fresh`). `--root DIR` installs under another root; `--no-update` skips the update. Debian's store can't restrict purposes, so each CA is trusted for everything there. |
+| `--output FILE`, `--format` | Write the trust store to a file instead. The `pem` output for `--ip-scope any` is byte for byte the bundle the release's `contentHash` covers. |
+| `--ip-scope`, `--dnssec`, `--purpose` | The same filters as the API's exports (README, "How strict"); bounded IP scope by default. |
+| `--state FILE` | Remember the checkpoint; refuse a log that went back or forked. |
+| `--release FILE` | Verify a saved release instead of fetching one (offline: no consistency proof). |
+| `--epochs FILE` | The pinned keys. Keep your own copy, and update it only when `docs/LOG_KEYS.md` announces a change. |
+
+Run it from cron or a systemd timer, as often as the monitor. CAs that leave the store (revoked, expired) are
+removed on the next run. The outputs are byte for byte what the API serves for the same release, so either can be
+checked against the other.
+
 ## Running it
 
 ```bash
@@ -121,6 +170,7 @@ exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCH
 | `oa_rules.py` | the service's rules: status replay, release eligibility, re-enrollment history, IP scope and trust purposes, name-constraint coverage |
 | `oa_tiles.py` | the static tlog mirror: signed-note checkpoints, tiles and entry bundles (C2SP tlog-tiles); also runs on its own |
 | `oa_http.py` | the HTTP transport (urllib with retries) |
+| `oa_client.py` | the verify-and-install client (above); uses the modules here and `oa_monitor.py`'s checks |
 
 Run it from a checkout of the `monitor/` directory, not as a single copied file.
 
