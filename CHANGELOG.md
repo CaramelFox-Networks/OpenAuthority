@@ -22,7 +22,8 @@
   `--dnssec proven` it validates each CA's DNSSEC chain from its evidence, down from the IANA root. A third
   implementation of the rules, after the Worker and the monitor: it shares no code with either and is tested against
   the same conformance vectors. macOS asks an administrator to confirm trust settings changes, so an unattended
-  install there needs that allowed first; the client stops a change no one confirms after five minutes and says how.
+  install there needs a configuration profile or the changes allowed first; the client stops a change no one
+  confirms after five minutes and says how.
 - **A written protocol specification** (roadmap #18): [`docs/PROTOCOL.md`](docs/PROTOCOL.md) specifies, separately
   from the code, every format and rule an independent verifier or an auditor needs: log entries and their leaf hashes,
   the tree and proofs, checkpoints and their signatures, signed notes and anchors, the log keys and the key

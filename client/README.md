@@ -154,17 +154,23 @@ macOS: a launchd daemon in `/Library/LaunchDaemons` running `/usr/local/bin/open
 macOS asks an administrator to confirm every change to the system's trust settings, even one made as root, in a
 dialog. Run by hand in a logged-in session, `install` and `uninstall` wait while you confirm it. Unattended, there is
 no one to confirm: with no session to show the dialog in, macOS refuses the change, and with one, the dialog waits.
-The client stops after five minutes, changes nothing more, and says so. To install unattended, allow trust setting
-changes without confirmation once:
+The client stops after five minutes, changes nothing more, and says so.
 
-```bash
-sudo security authorizationdb write com.apple.trust-settings.admin allow
-```
+To install unattended, use one of these:
 
-That lets any administrator process change the system's trust settings without asking, not only this client, so
-weigh it as you would any change to the authorization database. `security authorizationdb write
-com.apple.trust-settings.admin admin` puts the confirmation back. Managed Macs can instead install the CAs with a
-configuration profile from their MDM, from a file written with `--output`.
+- **A configuration profile.** On a Mac managed by MDM, deploy the CAs in a profile, from a file written with
+  `--output --format pem`, and run the client with `--output` on a schedule to keep that file current. This is the
+  way Apple supports.
+- **Allowing trust setting changes without confirmation**, once, from an administrator's logged-in session:
+
+  ```bash
+  sudo security authorizationdb write com.apple.trust-settings.admin allow
+  ```
+
+  That lets any administrator process change the system's trust settings without asking, not only this client, so
+  weigh it as you would any change to the authorization database; `security authorizationdb write
+  com.apple.trust-settings.admin admin` puts the confirmation back. Recent macOS versions may refuse it
+  (`NO (-60005)`), as GitHub's macOS 15 and later runners do even as root. If yours does, use a profile.
 
 ## The pinned keys
 
@@ -187,8 +193,16 @@ That is how the release workflow builds each binary, so the same tag gives the s
 Cross-compile with `GOOS` and `GOARCH`.
 
 The tests that change a real trust store only run with `OA_STORE_INTEGRATION=1`, as root or Administrator. CI runs
-them on throwaway Linux, macOS and Windows runners, along with an install and uninstall of a saved production release
-with the built binary.
+them on throwaway Linux and Windows runners, along with an install and uninstall of a saved production release with
+the built binary. GitHub's macOS runners can't change the admin trust settings (no one can confirm the change, and
+they refuse to allow it without confirmation), so there CI checks instead that the client stops and says why
+(`OA_STORE_UNCONFIRMED=1`). Test a change to the macOS store on a Mac, confirming the dialogs:
+
+```bash
+cd client
+go test -c -o store.test ./internal/store
+cd internal/store && sudo OA_STORE_INTEGRATION=1 ../../store.test -test.run Integration -test.v
+```
 
 | Package | |
 |---|---|

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caramelfox-networks/openauthority/client/internal/trustfmt"
 )
@@ -19,13 +20,32 @@ func TestIntegration(t *testing.T) {
 		t.Skip("set OA_STORE_INTEGRATION=1 to change this machine's trust store")
 	}
 	certs := testCerts(t)
-	s, err := New("auto", Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var records []Cert
 	for _, c := range certs {
 		records = append(records, Record(c))
+	}
+	// Where no one can confirm a change to macOS's trust settings (GitHub's macOS runners, which also
+	// refuse to allow the changes without confirmation), the client must say so and stop, not wait
+	if os.Getenv("OA_STORE_UNCONFIRMED") == "1" {
+		s, err := New("auto", Options{Timeout: 30 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if _, err := s.Install(certs, nil); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
+			t.Fatalf("install: %v", err)
+		}
+		if _, err := s.Remove(records); err == nil || !strings.Contains(err.Error(), ConfirmHelp) {
+			t.Fatalf("remove: %v", err)
+		}
+		if d := time.Since(start); d > 2*time.Minute {
+			t.Errorf("took %s", d)
+		}
+		return
+	}
+	s, err := New("auto", Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	present := func() []bool {
 		var out []bool

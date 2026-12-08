@@ -60,19 +60,19 @@ jobs:
 
       # The store tests against this machine's real trust store: as root on Linux and macOS (the Windows runner is
       # already an Administrator)
-      # macOS asks an administrator to confirm every change to the admin trust settings, even as root, in a dialog
-      # no one on a runner can answer; the test would wait for it until the job timed out. Allow the changes
-      # without confirmation, as an unattended install has to (see the README)
-      - name: Allow trust settings changes without confirmation
-        if: runner.os == 'macOS'
-        run: sudo security authorizationdb write com.apple.trust-settings.admin allow
-
       - name: Trust store integration
         run: |
           go test -c -o "store.test$EXE" ./internal/store
           cd internal/store
           if [ "$RUNNER_OS" = Windows ]; then
             OA_STORE_INTEGRATION=1 "../../store.test$EXE" -test.run Integration -test.v
+          elif [ "$RUNNER_OS" = macOS ]; then
+            # macOS asks an administrator to confirm every change to the admin trust settings, even as root, in a
+            # dialog no one on a hosted runner can answer, and since macOS 15 these runners also refuse
+            # `security authorizationdb write` to allow the changes without confirmation. So here the test checks
+            # that the client says so and stops instead of waiting; the installation itself is tested on a Mac
+            # with someone at it (see the README)
+            sudo OA_STORE_INTEGRATION=1 OA_STORE_UNCONFIRMED=1 "../../store.test$EXE" -test.run Integration -test.v
           else
             sudo OA_STORE_INTEGRATION=1 "../../store.test$EXE" -test.run Integration -test.v
           fi
@@ -85,6 +85,8 @@ jobs:
           release=internal/release/testdata/live-release.json
           ./openauthority version
           ./openauthority verify --release "$release" --max-age-hours 1000000 --dnssec any
+          # The trust store, as above, except on macOS, where no one can confirm the change
+          [ "$RUNNER_OS" = macOS ] && exit 0
           sudo_() { if [ "$RUNNER_OS" = Windows ]; then "$@"; else sudo "$@"; fi; }
           sudo_ ./openauthority install --release "$release" --max-age-hours 1000000 --ip-scope any --state state.json
           sudo_ cat state.json
