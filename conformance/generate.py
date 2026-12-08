@@ -29,7 +29,7 @@ import oa_rules as RU  # noqa: E402
 import oa_tiles as TL  # noqa: E402
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa  # noqa: E402
 from cryptography.x509.oid import NameOID  # noqa: E402
 
 
@@ -228,7 +228,11 @@ def eligibility_cases():
 # ---------------------------------------------------------------- certificates
 
 # A fixed key and RFC 6979 deterministic signatures, so the file only changes when its inputs do.
-KEY = ec.derive_private_key(int.from_bytes(hashlib.sha256(b"openauthority conformance").digest(), "big"), ec.SECP256R1())
+def _ec_key(curve, label=b"openauthority conformance"):
+    return ec.derive_private_key(int.from_bytes(hashlib.sha256(label).digest(), "big"), curve)
+
+KEY = _ec_key(ec.SECP384R1())
+LOG_KEY = _ec_key(ec.SECP256R1())   # the log's P-256 key, for signed notes (type 0x02)
 
 def make_ca(cn, permitted=(), excluded=(), serial=1):
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
@@ -238,10 +242,134 @@ def make_ca(cn, permitted=(), excluded=(), serial=1):
          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True))
     if permitted or excluded:
         b = b.add_extension(x509.NameConstraints(list(permitted) or None, list(excluded) or None), critical=True)
-    return b.sign(KEY, hashes.SHA256(), ecdsa_deterministic=True).public_bytes(serialization.Encoding.PEM).decode()
+    return b.sign(KEY, hashes.SHA384(), ecdsa_deterministic=True).public_bytes(serialization.Encoding.PEM).decode()
 
 DNS, IP, EMAIL = x509.DNSName, lambda n: x509.IPAddress(ipaddress.ip_network(n)), x509.RFC822Name
 ALL_IP = [IP("0.0.0.0/0"), IP("::/0")]
+
+# ---- CA key policy (src/certificates/key-policy.ts, ca_key_policy_problem in monitor/oa_rules.py)
+# RSA keys come from deterministic primes and PSS signatures from a fixed salt, so these too only
+# change when their inputs do.
+
+_SMALL_PRIMES = [p for p in range(3, 2000) if all(p % q for q in range(2, int(p ** 0.5) + 1))]
+
+def _is_prime(n, rng):
+    if any(n % p == 0 for p in _SMALL_PRIMES):
+        return False
+    d, r = n - 1, 0
+    while d % 2 == 0:
+        d, r = d // 2, r + 1
+    for _ in range(40):
+        x = pow(rng.randrange(2, n - 1), d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(r - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+def _prime(bits, rng, e):
+    import math
+    while True:
+        p = rng.getrandbits(bits) | (3 << (bits - 2)) | 1
+        if math.gcd(p - 1, e) == 1 and _is_prime(p, rng):
+            return p
+
+def _rsa_key(bits, e=65537, label=""):
+    import random
+    rng = random.Random(f"openauthority conformance rsa {bits} {e} {label}")
+    p, q = _prime(bits - bits // 2, rng, e), _prime(bits // 2, rng, e)
+    n, d = p * q, pow(e, -1, (p - 1) * (q - 1))
+    assert n.bit_length() == bits
+    return rsa.RSAPrivateNumbers(p, q, d, d % (p - 1), d % (q - 1), pow(q, -1, p),
+                                 rsa.RSAPublicNumbers(e, n)).private_key()
+
+def _pss_resign(der, key, h, salt_len):
+    """Replace a PSS certificate signature with one made with a fixed salt (RFC 8017 §9.1.1)."""
+    nums = key.private_numbers()
+    n, d = nums.public_numbers.n, nums.d
+    k, em_bits = (n.bit_length() + 7) // 8, n.bit_length() - 1
+    em_len = (em_bits + 7) // 8
+    cert = x509.load_der_x509_certificate(der)
+    hf = getattr(hashlib, h)
+    m_hash = hf(cert.tbs_certificate_bytes).digest()
+    salt = hf(b"salt").digest()[:salt_len].ljust(salt_len, b"s")
+    hh = hf(b"\0" * 8 + m_hash + salt).digest()
+    db = b"\0" * (em_len - salt_len - len(hh) - 2) + b"\1" + salt
+    mask, c = b"", 0
+    while len(mask) < len(db):
+        mask += hf(hh + c.to_bytes(4, "big")).digest()
+        c += 1
+    masked = bytearray(x ^ y for x, y in zip(db, mask[:len(db)], strict=True))
+    masked[0] &= 0xFF >> (8 * em_len - em_bits)
+    sig = pow(int.from_bytes(bytes(masked) + hh + b"\xbc", "big"), d, n).to_bytes(k, "big")
+    assert der[-k:] != sig
+    return der[:-k] + sig
+
+def policy_ca(key, alg=None, pss=None, cn="Policy CA"):
+    """A self-signed root with `key`, signed with hash `alg` (None for EdDSA); pss=(hash, salt) for PSS."""
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    b = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+         .serial_number(1).not_valid_before(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+         .not_valid_after(dt.datetime(2036, 1, 1, tzinfo=dt.timezone.utc))
+         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True))
+    if pss:
+        h, salt = pss
+        hash_alg = {"sha256": hashes.SHA256(), "sha384": hashes.SHA384(), "sha512": hashes.SHA512()}[h]
+        der = b.sign(key, hash_alg, rsa_padding=padding.PSS(padding.MGF1(hash_alg), salt)).public_bytes(
+            serialization.Encoding.DER)
+        der = _pss_resign(der, key, h, salt)
+    elif isinstance(key, ec.EllipticCurvePrivateKey):
+        der = b.sign(key, alg, ecdsa_deterministic=True).public_bytes(serialization.Encoding.DER)
+    else:
+        der = b.sign(key, alg).public_bytes(serialization.Encoding.DER)
+    return x509.load_der_x509_certificate(der).public_bytes(serialization.Encoding.PEM).decode()
+
+def key_policy_vectors():
+    r3072, r4096 = _rsa_key(3072), _rsa_key(4096)
+    p384 = _ec_key(ec.SECP384R1(), b"policy p384")
+    certs = {
+        "rsa-3072-sha256": policy_ca(r3072, hashes.SHA256()),
+        "rsa-4096-sha512": policy_ca(r4096, hashes.SHA512()),
+        "rsa-4096-pss-sha256": policy_ca(r4096, pss=("sha256", 32)),
+        "rsa-4096-pss-sha384": policy_ca(r4096, pss=("sha384", 48)),
+        "rsa-4096-pss-sha512": policy_ca(r4096, pss=("sha512", 64)),
+        "p384-sha384": policy_ca(p384, hashes.SHA384()),
+        "p256-sha256": policy_ca(_ec_key(ec.SECP256R1(), b"policy p256"), hashes.SHA256()),
+        "p384-sha256": policy_ca(p384, hashes.SHA256()),
+        "p384-sha512": policy_ca(p384, hashes.SHA512()),
+        "p521-sha512": policy_ca(_ec_key(ec.SECP521R1(), b"policy p521"), hashes.SHA512()),
+        "secp256k1-sha256": policy_ca(_ec_key(ec.SECP256K1(), b"policy k1"), hashes.SHA256()),
+        "ed25519": policy_ca(ed25519.Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"policy ed").digest())),
+        "rsa-2048-sha256": policy_ca(_rsa_key(2048), hashes.SHA256()),
+        "rsa-3076-sha256": policy_ca(_rsa_key(3076), hashes.SHA256()),
+        "rsa-3072-exponent-3": policy_ca(_rsa_key(3072, e=3), hashes.SHA256()),
+        "rsa-3072-sha224": policy_ca(r3072, hashes.SHA224()),
+        "rsa-4096-pss-sha384-salt-32": policy_ca(r4096, pss=("sha384", 32)),
+    }
+    # sha1WithRSAEncryption, inner and outer (cryptography won't sign a certificate with SHA-1)
+    der = RU_pem_der(certs["rsa-3072-sha256"])
+    sha1_rsa = bytes.fromhex("300d06092a864886f70d0101050500")
+    der = der.replace(bytes.fromhex("300d06092a864886f70d01010b0500"), sha1_rsa)
+    tbs = x509.load_der_x509_certificate(der).tbs_certificate_bytes
+    der = der[:-384] + r3072.sign(tbs, padding.PKCS1v15(), hashes.SHA1())
+    certs["rsa-3072-sha1"] = _pem(der)
+    # The inner signature algorithm (in tbsCertificate) changed to sha384WithRSAEncryption
+    der = RU_pem_der(certs["rsa-3072-sha256"])
+    sha256_rsa, sha384_rsa = bytes.fromhex("300d06092a864886f70d01010b0500"), bytes.fromhex("300d06092a864886f70d01010c0500")
+    certs["rsa-3072-inner-outer-differ"] = _pem(der.replace(sha256_rsa, sha384_rsa, 1))
+    return [{"name": n, "pem": p, "problem": RU.ca_key_policy_problem(RU_pem_der(p))} for n, p in certs.items()]
+
+def RU_pem_der(pem):
+    return base64.b64decode("".join(pem.strip().splitlines()[1:-1]))
+
+def _pem(der):
+    b64 = base64.b64encode(der).decode()
+    return "-----BEGIN CERTIFICATE-----\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64)) + \
+        "\n-----END CERTIFICATE-----\n"
 
 def certificate_vectors():
     certs = {
@@ -274,6 +402,7 @@ def certificate_vectors():
                     for i, (n, p) in enumerate((p["name"], p) for p in profiles[:4])]
     bundle = RU.pem_bundle(bundle_certs)
     return {"certificates": [{"name": n, "pem": p} for n, p in certs.items()], "profiles": profiles,
+            "key_policy": key_policy_vectors(),
             "narrowing": narrowing,
             "pem_bundle": {"certificates": bundle_certs, "content_hash": hashlib.sha256(bundle.encode()).hexdigest()}}
 
@@ -294,8 +423,8 @@ def tlog_entries(n):
 
 def tlog_note(size, root):
     body = f"{TLOG_ORIGIN}\n{size}\n{base64.b64encode(root).decode()}\n"
-    spki = KEY.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-    sig = KEY.sign(body.encode(), ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
+    spki = LOG_KEY.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    sig = LOG_KEY.sign(body.encode(), ec.ECDSA(hashes.SHA256(), deterministic_signing=True))
     return f"{body}\n\u2014 {TLOG_ORIGIN} {base64.b64encode(TL.note_key_id(spki) + sig).decode()}\n"
 
 
@@ -313,13 +442,13 @@ def tlog_vectors():
             files[TL.tile_path(1, 0, size // 256)] = b"".join(tree.mth(i * 256, 256) for i in range(size // 256))
         checkpoints.append({"tree_size": size, "root_hash": tree.root(size).hex(), "note": tlog_note(size, tree.root(size))})
     files["checkpoint"] = checkpoints[-1]["note"].encode()
-    view = TL.read_mirror(files.__getitem__, TLOG_ORIGIN, KEY.public_key().public_bytes(
+    view = TL.read_mirror(files.__getitem__, TLOG_ORIGIN, LOG_KEY.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
     assert view.size == TLOG_SIZES[-1] and view.entries == canon
-    pkcs8 = KEY.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    pkcs8 = LOG_KEY.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     return {
         "origin": TLOG_ORIGIN,
-        "public_key": base64.b64encode(KEY.public_key().public_bytes(
+        "public_key": base64.b64encode(LOG_KEY.public_key().public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode(),
         "private_key": base64.b64encode(pkcs8).decode(),
         "entries": entries,

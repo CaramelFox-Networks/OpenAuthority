@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import { caKeyPolicyProblem } from "../certificates/key-policy";
 import { Env } from "../types";
 import { MAX_EXPORT_CERTIFICATES, MERKLE_TREE_VERSION } from "../config";
 import { TransparencyCheckpoint } from "../merkle/types";
@@ -316,6 +317,15 @@ export async function buildRelease(
     const der = pemToDer(ca.pem_data);
     if (await sha256Hex(der) !== ca.fingerprint_sha256 || await sha512Hex(der) !== ca.fingerprint_sha512) {
       exclude("Stored certificate does not match its fingerprints");
+      continue;
+    }
+
+    // The key and signature algorithm must meet the current policy (a CA that
+    // doesn't is revoked by the next constraint re-evaluation; until then it
+    // is left out here)
+    const keyProblem = caKeyPolicyProblem(der);
+    if (keyProblem) {
+      exclude(`Key or signature algorithm not accepted: ${keyProblem}`);
       continue;
     }
 
@@ -665,6 +675,8 @@ export async function verifyRelease(
     const der = pemToDer(doc.pem);
     if (await sha256Hex(der) !== c.fingerprint_sha256) errors.push(`${label}: PEM does not match SHA-256 fingerprint`);
     if (await sha512Hex(der) !== c.fingerprint_sha512) errors.push(`${label}: PEM does not match SHA-512 fingerprint`);
+    const keyProblem = caKeyPolicyProblem(der);
+    if (keyProblem) errors.push(`${label}: key or signature algorithm not accepted: ${keyProblem}`);
     if (m.release_format >= 4) {
       // The IP scope and trust purposes must be what the certificate itself says
       const profile = certificateProfile(doc.pem);

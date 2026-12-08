@@ -109,6 +109,23 @@ describe("trust store releases", () => {
 });
 
 describe("snapshot", () => {
+  it("leaves out a CA whose key the key policy refuses, and verifyRelease refuses a release that includes one", async () => {
+    const old = await insertCA(db, { dns: "old.example", serial: "03", p256: true });
+    await eligibleHistory(env, old);
+    await createCheckpoint(env);
+    const r = (await publishLatestRelease(env))!;
+    expect(r.manifest.certificates.map(c => c.ca_id)).toEqual([good.id]);
+    expect(r.excluded).toContainEqual({ ca_id: old.id, fingerprint_sha256: old.fingerprint_sha256,
+      reason: "Key or signature algorithm not accepted: ECDSA P-256 keys are not accepted (use P-384)" });
+    // The same release with the P-256 CA's certificate in place of the good one
+    const t = clone(r);
+    t.evidence[0].pem = old.pem;
+    t.evidence[0].fingerprint_sha256 = t.manifest.certificates[0].fingerprint_sha256 = old.fingerprint_sha256;
+    t.manifest.certificates[0].fingerprint_sha512 = old.fingerprint_sha512;
+    const v = await verifyRelease(t, env.SIGNING_PUBLIC_KEY);
+    expect(v.errors).toContain(`${old.fingerprint_sha256.slice(0, 16)}: key or signature algorithm not accepted: ECDSA P-256 keys are not accepted (use P-384)`);
+  });
+
   it("is the latest release, and verifies", async () => {
     expect(await generateTrustStoreSnapshot({ ...env, DB: createTestD1() })).toBeNull();
     await publishLatestRelease(env);

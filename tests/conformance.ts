@@ -8,6 +8,7 @@ import { canonicalEntry, evaluateEligibility, replayStatus } from "../src/trust/
 import { buildPemBundle, trustPurposes } from "../src/trust/release";
 import { certificateProfile, constraintBroadenings, parseNameConstraints } from "../src/certificate";
 import { verifyCheckpointNote } from "../src/merkle/note";
+import { caKeyPolicyProblem } from "../src/certificates/key-policy";
 import { appendLeavesStatements } from "../src/merkle/store";
 import { runTlogMirror } from "../src/jobs/tlog-mirror";
 import { createTestD1 } from "./helpers/d1";
@@ -90,6 +91,16 @@ describe("conformance: certificates", () => {
       expect(constraintBroadenings(constraints(n.from), constraints(n.to)).length === 0).toBe(n.narrows);
     });
   }
+
+  for (const c of v.key_policy) {
+    it(`key policy: ${c.name}`, () => {
+      expect(caKeyPolicyProblem(new x509.X509Certificate(c.pem).rawData)).toBe(c.problem);
+    });
+  }
+
+  it("every profile certificate meets the key policy", () => {
+    for (const c of v.certificates) expect(caKeyPolicyProblem(new x509.X509Certificate(c.pem).rawData), c.name).toBeNull();
+  });
 
   it("the PEM bundle a release's contentHash covers", async () => {
     expect(await sha256(buildPemBundle(v.pem_bundle.certificates))).toBe(v.pem_bundle.content_hash);

@@ -84,7 +84,7 @@ from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_c
 from oa_tiles import DEFAULT_ORIGIN, MirrorError, http_getter, read_mirror
 from oa_rules import (
     REENROLLED_FROM, certificate_scope_and_purposes, pem_bundle, constraint_broadenings, evaluate_eligibility, history,
-    history_ca_ids, name_constraints, parse_iso, self_signed_problem,
+    ca_key_policy_problem, history_ca_ids, name_constraints, parse_iso, self_signed_problem,
 )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1027,6 +1027,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], keys: LogKeys,
             fail("PEM does not match its fingerprints")
         if self_signed_problem(der):
             fail("certificate is not a root that signed itself")
+        if ca_key_policy_problem(der):
+            fail("key or signature algorithm the CA policy does not accept")
         if m.get("release_format", 0) >= 4:
             scope, purposes = certificate_scope_and_purposes(der)
             if c.get("ip_scope") != scope or c.get("trust_purposes") != purposes:
@@ -1047,7 +1049,8 @@ def check_release(snap: Snapshot, tree: Tree, by_pos: list[dict], keys: LogKeys,
                                          [bytes.fromhex(h) for h in p["path"]], root):
                 fail("evidence entry is not proven in the checkpoint")
     for label in ["evidence document is missing", "evidence does not match its hash", "PEM does not match its fingerprints",
-                  "certificate is not a root that signed itself", "IP scope or trust purposes are not what its certificate says",
+                  "certificate is not a root that signed itself",
+                  "key or signature algorithm the CA policy does not accept", "IP scope or trust purposes are not what its certificate says",
                   "evidence entry is not the log entry at its position", "evidence entry does not match its leaf hash",
                   "evidence entry is not proven in the checkpoint"]:
         ids = bad.get(label, [])
@@ -1172,6 +1175,9 @@ def check_reenrollments(snap: Snapshot, by_pos: list[dict], R: Report) -> None:
         unsigned = self_signed_problem(new_der)
         if unsigned:
             problems.append(f"{label}: the new certificate is not signed by that key ({unsigned})")
+        weak = ca_key_policy_problem(new_der)
+        if weak:
+            problems.append(f"{label}: the new certificate's key or signature algorithm is not accepted ({weak})")
         wider = constraint_broadenings(name_constraints(old_der), name_constraints(new_der))
         if wider:
             problems.append(f"{label}: grants more than CA {old_id}: {'; '.join(wider)}")

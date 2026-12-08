@@ -236,7 +236,7 @@ class Deployment:
         import ipaddress
         from cryptography import x509
         from cryptography.x509.oid import NameOID
-        key = key or ec.generate_private_key(ec.SECP256R1())
+        key = key or ec.generate_private_key(ec.SECP384R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Test CA {ca_id}")])
         b = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
              .serial_number(ca_id).not_valid_before(now - timedelta(days=30))
@@ -247,7 +247,8 @@ class Deployment:
                                x509.RFC822Name(x[6:]) if x.startswith("email:") else x509.DNSName(x) for x in xs]
             b = b.add_extension(x509.NameConstraints(conv(permitted or []) or None, conv(excluded or []) or None),
                                 critical=True)
-        cert = b.sign(signer or key, hashes.SHA256())
+        p256 = isinstance(key, ec.EllipticCurvePrivateKey) and key.curve.name == "secp256r1"
+        cert = b.sign(signer or key, hashes.SHA256() if p256 else hashes.SHA384())
         der = cert.public_bytes(serialization.Encoding.DER)
         pem = cert.public_bytes(serialization.Encoding.PEM).decode()
         ca = {"id": ca_id, "pem": pem, "subject": f"CN=Test CA {ca_id}", "key": key,
@@ -274,8 +275,8 @@ class Deployment:
                         f"Verified [evidence sha256:{self.make_dns_evidence(new, 'ca.test')}]", True))
         return new
 
-    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None, signer=None):
-        ca = self.make_ca(now, ca_id, None, permitted, excluded, signer)
+    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None, signer=None, key=None):
+        ca = self.make_ca(now, ca_id, key, permitted, excluded, signer)
         pending = self.__dict__.setdefault("pending", [])
         def add(check_type, at, details, success=True):
             if check_type == "dns":
@@ -638,6 +639,11 @@ class EndToEnd(unittest.TestCase):
         dep = self.release_deployment(signer=ec.generate_private_key(ec.SECP256R1()))   # CA 11 is a forgery
         dep.release_ca_ids = {10, 11}
         self.assertDetects(dep, "No certificate whose certificate is not a root that signed itself")
+
+    def test_release_with_a_ca_the_key_policy_refuses_fails(self):
+        dep = self.release_deployment(key=ec.generate_private_key(ec.SECP256R1()))   # CA 11 is ECDSA P-256
+        dep.release_ca_ids = {10, 11}
+        self.assertDetects(dep, "No certificate whose key or signature algorithm the CA policy does not accept")
 
     def test_release_omitting_an_eligible_ca_only_warns(self):
         dep = self.release_deployment()

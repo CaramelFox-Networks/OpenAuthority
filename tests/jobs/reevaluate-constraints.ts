@@ -102,6 +102,15 @@ describe("reevaluateStoredConstraints", () => {
     expect(auditTypes(db, id)).toEqual(["certificate_revoked"]);
   });
 
+  it("revokes a CA whose key the key policy no longer accepts (ECDSA P-256), and its releases leave it out", async () => {
+    const id = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { p256: true }));
+    const result = await reevaluateStoredConstraints(env);
+    expect(result.revoked).toEqual([
+      { id, reason: expect.stringMatching(/key or signature algorithm is not accepted: ECDSA P-256 keys are not accepted/) }
+    ]);
+    expect(getCA(db, id).status).toBe("revoked");
+  });
+
   it("corrects IP constraints the old parser dropped and returns the CA to probation", async () => {
     const pem = await makeCA(
       [{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }],

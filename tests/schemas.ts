@@ -205,7 +205,7 @@ describe("responses match their schemas", () => {
 
   it("pre-check reports", async () => {
     const form = new FormData();
-    form.append("certificate", new File([await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 2048 })], "ca.pem"));
+    form.append("certificate", new File([await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { rsaBits: 3072 })], "ca.pem"));
     const res = await v2("/precheck", { method: "POST", body: form, headers: { "CF-Connecting-IP": "192.0.2.1" } });
     const body = await res.json() as any;
     expect(body.checks.length).toBeGreaterThan(2);

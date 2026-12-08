@@ -88,6 +88,12 @@ class Conformance(unittest.TestCase):
             with self.subTest(f"{n['from']} -> {n['to']}"):
                 broader = RU.constraint_broadenings(RU.name_constraints(der[n["from"]]), RU.name_constraints(der[n["to"]]))
                 self.assertEqual(not broader, n["narrows"])
+        for c in v["key_policy"]:
+            with self.subTest(c["name"]):
+                self.assertEqual(RU.ca_key_policy_problem(x509.load_pem_x509_certificate(c["pem"].encode()).public_bytes(
+                    serialization.Encoding.DER)), c["problem"])
+        for name, d in der.items():
+            self.assertIsNone(RU.ca_key_policy_problem(d), name)
         b = v["pem_bundle"]
         self.assertEqual(hashlib.sha256(RU.pem_bundle(b["certificates"]).encode()).hexdigest(), b["content_hash"])
 

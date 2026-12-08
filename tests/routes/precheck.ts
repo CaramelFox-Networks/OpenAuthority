@@ -34,7 +34,7 @@ async function precheck(file: string | null, ip = "192.0.2.1") {
 const caCount = () => (db.raw.prepare("SELECT COUNT(*) AS n FROM certificate_authorities").get() as any).n;
 const logCount = () => (db.raw.prepare("SELECT COUNT(*) AS n FROM verification_log").get() as any).n;
 const statuses = (body: any) => body.checks.map((c: any) => `${c.check}${c.target ? `:${c.target}` : ""}=${c.status}`);
-const rsaCA = (permitted: any[], excluded = [V4_ALL, V6_ALL]) => makeCA(permitted, excluded, { rsaBits: 2048 });
+const rsaCA = (permitted: any[], excluded = [V4_ALL, V6_ALL]) => makeCA(permitted, excluded, { rsaBits: 3072 });
 
 describe("upload pre-check", () => {
   it("passes a certificate that would be enrolled, and stores nothing", async () => {

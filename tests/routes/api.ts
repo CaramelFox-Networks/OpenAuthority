@@ -174,11 +174,11 @@ describe("certificate routes", () => {
     });
 
     it("key: type, size or curve, and signature algorithm", async () => {
-      const ec = { type: "EC", curve: "P-256", signature_algorithm: "ecdsa-with-SHA256" };
+      const ec = { type: "EC", curve: "P-384", signature_algorithm: "ecdsa-with-SHA384" };
       expect((await detail()).key).toEqual(ec);
       expect((await listed()).key).toEqual(ec);
-      setPem(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL], { serialNumber: "05", rsaBits: 2048 }));
-      const rsa = { type: "RSA", bits: 2048, signature_algorithm: "sha512WithRSAEncryption" };
+      setPem(await makeCA([{ dns: "a.example" }], [V4_ALL, V6_ALL], { serialNumber: "05", rsaBits: 3072 }));
+      const rsa = { type: "RSA", bits: 3072, signature_algorithm: "sha512WithRSAEncryption" };
       expect((await detail()).key).toEqual(rsa);
       expect((await listed()).key).toEqual(rsa);
     });
