@@ -6,9 +6,13 @@ name: Transparency monitor
 # (GitHub notifies the repository owner) and, with the DISCORD_WEBHOOK_URL
 # secret set, posts the result to Discord.
 
+# Hourly. GitHub runs scheduled workflows on a best-effort basis: runs start late or are skipped when it is busy
+# (the old 6-hourly schedule ran about 1.5 times a day), so the monitor warns when it finds the last passing run more
+# than 12 hours old. GitHub also disables scheduled workflows in a repository with no activity for 60 days; re-enable
+# this one from the Actions tab if that happens (monitor/README.md).
 on:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       full:

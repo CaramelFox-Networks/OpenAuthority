@@ -11,6 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p .",
     "e2e:build": "wrangler deploy --dry-run --outdir e2e/.build",
+    "e2e": "npm run e2e:build && node e2e/production-upgrade.mjs && node e2e/fresh-install.mjs --monitor",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "lint": "oxlint",
