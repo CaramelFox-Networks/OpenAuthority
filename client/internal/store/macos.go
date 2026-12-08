@@ -27,10 +27,10 @@ type macOS struct {
 
 func (m *macOS) Name() string { return "macos" }
 
-// ConfirmHelp explains why macOS refused, or never finished, a change to the admin trust settings.
-const ConfirmHelp = "macOS asks an administrator to confirm every change to the system's trust settings, " +
-	"even one made as root, and no one confirmed this one. Run the client in a logged-in session and confirm " +
-	"the dialog. To install unattended, deploy the CAs in a configuration profile (write them with --output), " +
+// ConfirmHelp explains why macOS refused, or never finished, a change to the admin trust settings:
+// it wanted an administrator to confirm it, in a dialog no one answered.
+const ConfirmHelp = "macOS wanted an administrator to confirm this change to the system's trust settings, " +
+	"and no one did. Run the client in a logged-in session and confirm the dialog. To install unattended, deploy the CAs in a configuration profile (write them with --output), " +
 	"or allow trust setting changes without confirmation with " +
 	"`sudo security authorizationdb write com.apple.trust-settings.admin allow`; see the client's README"
 

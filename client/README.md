@@ -153,12 +153,11 @@ schtasks /Create /TN OpenAuthority /SC HOURLY /MO 6 /RU SYSTEM /TR "C:\Program F
 macOS: a launchd daemon in `/Library/LaunchDaemons` running `/usr/local/bin/openauthority install` with a
 `StartInterval` of 21600.
 
-macOS asks an administrator to confirm every change to the system's trust settings, even one made as root, in a
-dialog. Run by hand in a logged-in session, `install` and `uninstall` wait while you confirm it. Unattended, there is
-no one to confirm: with no session to show the dialog in, macOS refuses the change, and with one, the dialog waits.
-The client stops after five minutes, changes nothing more, and says so.
-
-To install unattended, use one of these:
+Run as root, the client adds and changes the system's admin trust settings without a dialog, so the launchd daemon
+works unattended. It never removes one directly, which can make macOS ask an administrator to confirm (see
+`uninstall` above). If your Mac asks anyway (another macOS version, or a stricter policy), `install` and `uninstall`
+wait for the dialog: run by hand in a logged-in session, confirm it. Unattended, with no one to confirm, the client
+stops after five minutes, changes nothing more, and says so. Then use one of these:
 
 - **A configuration profile.** On a Mac managed by MDM, deploy the CAs in a profile, from a file written with
   `--output --format pem`, and run the client with `--output` on a schedule to keep that file current. This is the
