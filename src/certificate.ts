@@ -24,6 +24,7 @@ import { MAX_NAME_CONSTRAINTS } from "./config/constants";
 import { ipRangeFromConstraintBytes, parseCIDR, rangeCovers } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
 import { caKeyPolicyProblem, CA_KEY_POLICY } from "./certificates/key-policy";
+import { LruCache } from "./utils/lru";
 
 // OID for Name Constraints extension
 const NAME_CONSTRAINTS_OID = "2.5.29.30";
@@ -428,10 +429,38 @@ export function assertConstraintsBoundAllNameTypes(nc: NameConstraints): void {
   }
 }
 
+// ============================================================
+// PER-ISOLATE CACHE OF PARSE RESULTS
+// ============================================================
+//
+// Stored certificates are parsed over and over: the constraint re-evaluation
+// re-checks every CA on each cron run, and releases and the certificate API
+// read each CA's profile. Parsing is a pure function of the certificate and
+// this code (the self-signature check ignores validity dates), so results,
+// failures included, are kept for the life of the isolate, keyed by the PEM
+// text. Callers get copies, so changing one can't change the cache.
+
+const CERTIFICATE_CACHE_LIMIT = 256;
+const parsedCache = new LruCache<Promise<ParsedCertificate>>(CERTIFICATE_CACHE_LIMIT);
+const profileCache = new LruCache<CertificateProfile>(CERTIFICATE_CACHE_LIMIT);
+
+/** Empty the parse caches (tests). */
+export function clearCertificateCaches(): void {
+  parsedCache.clear();
+  profileCache.clear();
+}
+
 /**
- * Parse a PEM or DER encoded certificate
+ * Parse a PEM or DER encoded certificate, and check it against the trust
+ * store's policy (CA, key, self-signed root, name constraints). Results for
+ * PEM text are cached per isolate.
  */
-export async function parseCertificate(certData: string | Uint8Array<ArrayBuffer>): Promise<ParsedCertificate> {
+export function parseCertificate(certData: string | Uint8Array<ArrayBuffer>): Promise<ParsedCertificate> {
+  if (typeof certData !== 'string') return parseCertificateUncached(certData);
+  return parsedCache.get(certData, () => parseCertificateUncached(certData)).then(p => structuredClone(p));
+}
+
+async function parseCertificateUncached(certData: string | Uint8Array<ArrayBuffer>): Promise<ParsedCertificate> {
   // Parse the certificate
   const normalizedCertData =
     typeof certData === 'string'
@@ -544,6 +573,10 @@ function ipScope(nc: NameConstraints): IpScope {
  * re-evaluation reports such CAs.
  */
 export function certificateProfile(pem: string): CertificateProfile {
+  return structuredClone(profileCache.get(pem, () => certificateProfileUncached(pem)));
+}
+
+function certificateProfileUncached(pem: string): CertificateProfile {
   try {
     const cert = new x509.X509Certificate(pem);
     const nc = parseNameConstraints(cert);

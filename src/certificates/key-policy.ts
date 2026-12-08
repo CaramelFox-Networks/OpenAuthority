@@ -32,6 +32,7 @@
 // vectors both are tested against.
 
 import * as asn1js from "asn1js";
+import { LruCache } from "../utils/lru";
 
 const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
 
@@ -120,6 +121,20 @@ function rsaKeyProblem(subjectPublicKey: Uint8Array): string | null {
  */
 export function caKeyPolicyProblem(der: ArrayBuffer | Uint8Array): string | null {
   const bytes = der instanceof Uint8Array ? der : new Uint8Array(der);
+  // A pure function of the bytes, checked for every stored CA on every release: cached per isolate
+  return policyCache.get(latin1(bytes), () => caKeyPolicyProblemUncached(bytes));
+}
+
+const policyCache = new LruCache<string | null>(256);
+
+/** The bytes as a string, one character per byte (a cache key). */
+function latin1(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return s;
+}
+
+function caKeyPolicyProblemUncached(bytes: Uint8Array): string | null {
   let tbsSig: Uint8Array, outerSig: asn1js.AsnType, spkiAlg: asn1js.AsnType, subjectPublicKey: Uint8Array;
   try {
     const cert = asn1js.fromBER(bytes);
