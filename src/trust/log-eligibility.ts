@@ -81,15 +81,30 @@ export const REENROLLED_FROM = /^Re-enrolled from CA (\d+) \(fingerprint sha256 
 
 /**
  * Start of a reinstatement entry for a CA revoked for failed checks that
- * passed them all again when its certificate was uploaded. Probation and the
- * successful-check count start over from the latest such entry.
+ * passed them all again when its certificate was uploaded. It restarts
+ * probation (see probationRestart).
  */
 export const REVERIFIED_PREFIX = "Certificate reinstated after a new round of verification";
 
-/** The latest entry that restarted probation (a re-verification reinstatement), if any. */
+/**
+ * The entry probation runs from (entries in log order, over the CA's whole
+ * history): the latest restart (probationRestart), or else the first
+ * certificate_added.
+ */
+export function probationStartEntry(entries: LogEntryRow[]): LogEntryRow | undefined {
+  return probationRestart(entries) ?? entries.find(e => e.check_type === 'certificate_added');
+}
+
+/**
+ * The latest entry that restarted probation, if any (entries in log order):
+ *   - a re-verification reinstatement (REVERIFIED_PREFIX), or
+ *   - a certificate_reenrolled entry for a CA that was still probationary:
+ *     a reissue of a CA that hasn't finished probation starts it over. (An
+ *     active CA that re-enrolls stays active.)
+ * Probation's 7 days and its successful checks both count from it.
+ */
 export function probationRestart(entries: LogEntryRow[]): LogEntryRow | undefined {
-  return [...entries].reverse().find(e =>
-    e.check_type === 'certificate_reinstated' && (e.details ?? "").startsWith(REVERIFIED_PREFIX));
+  return replay(entries).restart;
 }
 
 export interface EligibilityResult {
@@ -140,6 +155,12 @@ export function addedEntryNamesFingerprint(e: LogEntryRow, fingerprintSha256: st
  * skipped.
  */
 export function replayStatus(entries: LogEntryRow[]): LogStatus {
+  return replay(entries).status;
+}
+
+/** replayStatus, and the latest entry that restarted probation (probationRestart). */
+function replay(entries: LogEntryRow[]): { status: LogStatus; restart?: LogEntryRow } {
+  let restart: LogEntryRow | undefined;
   let status: LogStatus = 'none';
   let beforeSuperseded: LogStatus = 'none';
   const reenrolledAt = new Map<number, number>();
@@ -152,7 +173,12 @@ export function replayStatus(entries: LogEntryRow[]): LogStatus {
       case 'certificate_superseded':
         if (status === 'active' || status === 'probationary') { beforeSuperseded = status; status = 'superseded'; }
         break;
-      case 'certificate_reenrolled': if (status === 'superseded') status = beforeSuperseded; break;
+      case 'certificate_reenrolled':
+        if (status === 'superseded') {
+          status = beforeSuperseded as LogStatus;
+          if (status === 'probationary') restart = e;
+        }
+        break;
       case 'certificate_added': status = 'probationary'; break;
       case 'certificate_promoted': if (status !== 'revoked' && status !== 'expired') status = 'active'; break;
       case 'constraints_reevaluated': if (status !== 'revoked' && status !== 'expired') status = 'probationary'; break;
@@ -161,11 +187,12 @@ export function replayStatus(entries: LogEntryRow[]): LogStatus {
       case 'certificate_reinstated': {
         const m = /Restored status: (active|probationary)/.exec(e.details || "");
         if (status === 'revoked' && m) status = m[1] as LogStatus;
+        if ((e.details ?? "").startsWith(REVERIFIED_PREFIX)) restart = e;
         break;
       }
     }
   }
-  return status;
+  return { status, restart };
 }
 
 export async function evaluateEligibility(
@@ -207,20 +234,20 @@ export async function evaluateEligibility(
   if (status !== 'active') return result(false, status, `Log status is ${status}`);
 
   // 6. Probation, measured from the log: from certificate_added, or from the
-  //    latest re-verification reinstatement, which starts it over
+  //    latest restart (probationRestart)
   const restart = probationRestart(sorted);
   const probationStart = restart ?? added;
   const probationEnds = new Date(probationStart.checked_at).getTime() + rules.probationaryPeriodDays * 86400_000;
   if (asOf.getTime() < probationEnds) {
     return result(false, status, restart
-      ? 'Probationary period since reinstatement has not ended' : 'Probationary period has not ended');
+      ? 'Probationary period since its restart has not ended' : 'Probationary period has not ended');
   }
 
   // 4. Enough successful verifications (since the restart, if any)
   const counted = restart ? successes.filter(e => e.tree_position > restart.tree_position) : successes;
   if (counted.length < rules.minSuccessfulVerifications) {
     return result(false, status, restart
-      ? `Insufficient verifications since reinstatement: ${counted.length}/${rules.minSuccessfulVerifications}`
+      ? `Insufficient verifications since probation restarted: ${counted.length}/${rules.minSuccessfulVerifications}`
       : `Insufficient verifications: ${counted.length}/${rules.minSuccessfulVerifications}`);
   }
 

@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { insertCA, appendAt, TestCA } from "../helpers/log";
-import { handleUpload } from "../../src/routes/certificates";
+import { handleUpload, handleGetCertificateDetails } from "../../src/routes/certificates";
 import { handlePrecheck } from "../../src/routes/precheck";
 import { promoteEligibleCertificates } from "../../src/jobs/ca-promotion";
 import { replayStatus } from "../../src/trust/log-eligibility";
@@ -189,6 +189,21 @@ describe("pre-check of a revoked CA", () => {
     expect(report.checks.find((c: any) => c.check === "trust-store")).toMatchObject({ status: "fail",
       message: expect.stringMatching(new RegExp(`^This certificate is CA ${ca.id}, which is revoked and can't be re-verified: it was revoked by the key`)),
       fix: "Wait for the policy re-evaluation, or issue a new certificate that meets the policy." });
+  });
+});
+
+describe("certificate details after reinstatement", () => {
+  it("count probation from the reinstatement, not the enrollment", async () => {
+    const ca = await revokedForFailures();
+    const details = async () => (await handleGetCertificateDetails(env, String(ca.id), {})).json() as Promise<any>;
+    const before = await details();
+    expect(before.probation_started_at).toBe(before.first_seen);
+    expect((await upload(ca.pem)).status).toBe(200);
+    const after = await details();
+    const reinstated = entries(ca.id).find(e => e.check_type === "certificate_reinstated");
+    expect(after.probation_started_at).toBe(reinstated.checked_at);
+    expect(after.first_seen).toBe(before.first_seen);
+    expect(after.successful_verification_count).toBe(0);
   });
 });
 

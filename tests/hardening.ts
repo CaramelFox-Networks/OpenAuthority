@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "./helpers/d1";
-import { insertCA } from "./helpers/log";
+import { insertCA, appendAt } from "./helpers/log";
 import { makeCA } from "./helpers/certs";
 import { pagination, paginationFromURL } from "../src/utils/pagination";
 import { csvField } from "../src/routes/audit";
@@ -64,6 +64,33 @@ describe("promotion", () => {
     const ca = await candidate({});
     await promoteEligibleCertificates(env);
     expect(status(ca.id)).toBe("active");
+  });
+
+  it("measures probation from the log: a reissue while probationary starts it over", async () => {
+    // CA 1 enrolled 8 days ago, still probationary, re-enrolled as CA 2 yesterday: CA 2 starts over
+    const old = await insertCA(db, { status: "probationary" });
+    await appendAt(env, { caId: old.id, checkType: "certificate_added", target: old.subject,
+      details: `Certificate added. Fingerprint: ${old.fingerprint_sha256}`, checkedAt: new Date(Date.now() - 8 * 86400_000) });
+    const next = await insertCA(db, { status: "probationary", dns: "next.example", serial: "02" });
+    db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 30, created_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 8 * 86400_000).toISOString(), next.id);
+    await appendAt(env, { caId: old.id, checkType: "certificate_superseded", target: old.subject,
+      details: `Superseded by CA ${next.id}`, checkedAt: new Date(Date.now() - 86400_000) });
+    await appendAt(env, { caId: next.id, checkType: "certificate_reenrolled", target: next.subject,
+      details: `Re-enrolled from CA ${old.id} (fingerprint sha256 ${old.fingerprint_sha256}). Fingerprint: ${next.fingerprint_sha256}`,
+      checkedAt: new Date(Date.now() - 86400_000) });
+    db.raw.prepare("UPDATE certificate_authorities SET superseded_by = ? WHERE id = ?").run(next.id, old.id);
+    await promoteEligibleCertificates(env);
+    expect(status(next.id)).toBe("probationary");
+
+    // Enrolled 2 days ago, though its row says 8: the log decides
+    const young = await insertCA(db, { status: "probationary", dns: "young.example", serial: "03" });
+    db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 30, created_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 8 * 86400_000).toISOString(), young.id);
+    await appendAt(env, { caId: young.id, checkType: "certificate_added", target: young.subject,
+      details: `Certificate added. Fingerprint: ${young.fingerprint_sha256}`, checkedAt: new Date(Date.now() - 2 * 86400_000) });
+    await promoteEligibleCertificates(env);
+    expect(status(young.id)).toBe("probationary");
   });
 
   it("does not promote with outstanding failures or a stale last check", async () => {

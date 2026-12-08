@@ -123,7 +123,9 @@ async function trustStoreCheck(env: Env, parsed: ParsedCertificate): Promise<{
                          fix: "A replacement can only narrow the name constraints. A certificate that grants more needs a new key." } };
     }
     return { result: { check: "trust-store", status: "pass",
-                       message: `This certificate has the key of CA ${old.id}: uploading it re-enrolls that CA, which keeps its standing.` },
+                       message: old.status === "probationary"
+                         ? `This certificate has the key of CA ${old.id}: uploading it re-enrolls that CA. It is still probationary, so its probation starts over.`
+                         : `This certificate has the key of CA ${old.id}: uploading it re-enrolls that CA, which keeps its standing.` },
              reenrolls: old };
   }
   return { result: { check: "trust-store", status: "pass", message: "A new CA: uploading it starts probation." } };

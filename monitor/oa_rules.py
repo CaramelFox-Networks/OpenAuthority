@@ -34,7 +34,12 @@ def replay_status(entries: list[dict]) -> str:
     successor's "reenrolled", which carries the status on. A successor that was first enrolled on its
     own and then adopted by a re-enrollment: its status events before its "reenrolled" entry are
     replaced by the history it adopted, so they are skipped."""
-    status, before_superseded = "none", "none"
+    return replay(entries)[0]
+
+
+def replay(entries: list[dict]) -> tuple[str, Optional[dict]]:
+    """replay_status, and the latest entry that restarted probation (probation_restart)."""
+    status, before_superseded, restart = "none", "none", None
     reenrolled_at = {e["ca_id"]: e["tree_position"] for e in entries
                      if e["check_type"] == "certificate_reenrolled" and e.get("ca_id") is not None}
     for e in entries:
@@ -47,6 +52,8 @@ def replay_status(entries: list[dict]) -> str:
         elif t == "certificate_reenrolled":
             if status == "superseded":
                 status = before_superseded
+                if status == "probationary":
+                    restart = e
         elif t == "certificate_added":
             status = "probationary"
         elif t == "certificate_promoted" and status not in ("revoked", "expired"):
@@ -61,19 +68,22 @@ def replay_status(entries: list[dict]) -> str:
             m = re.search(r"Restored status: (active|probationary)", e.get("details") or "")
             if status == "revoked" and m:
                 status = m.group(1)
-    return status
+            if (e.get("details") or "").startswith(REVERIFIED_PREFIX):
+                restart = e
+    return status, restart
 
 
 REENROLLED_FROM = re.compile(r"^Re-enrolled from CA (\d+) \(fingerprint sha256 ([0-9a-f]{64})\)")
-# A reinstatement of a CA revoked for failed checks that passed them all again on re-upload:
-# probation and the successful-check count start over from the latest one.
+# A reinstatement of a CA revoked for failed checks that passed them all again on re-upload. It
+# restarts probation, as does a re-enrollment of a CA that was still probationary (probation_restart).
 REVERIFIED_PREFIX = "Certificate reinstated after a new round of verification"
 
 
 def probation_restart(entries: list[dict]) -> Optional[dict]:
-    """The latest entry that restarted probation, if any (entries in log order)."""
-    return next((e for e in reversed(entries) if e["check_type"] == "certificate_reinstated"
-                 and (e.get("details") or "").startswith(REVERIFIED_PREFIX)), None)
+    """The latest entry that restarted probation, if any (entries in log order): a re-verification
+    reinstatement, or a certificate_reenrolled entry for a CA that was still probationary. Probation's
+    days and its successful checks both count from it."""
+    return replay(entries)[1]
 
 
 def history(by_ca: dict[int, list], ca_id: int) -> list[dict]:
@@ -122,11 +132,11 @@ def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_af
         return False, f"log status is {status}"
     restart = probation_restart(entries)
     if as_of < parse_iso((restart or added)["checked_at"]) + timedelta(days=rules["probationaryPeriodDays"]):
-        return False, "in probation since reinstatement" if restart else "in probation"
+        return False, "in probation since its restart" if restart else "in probation"
     ok = [e for e in entries if e["check_type"] in ("dns", "whois") and bool(e["success"])]
     counted = [e for e in ok if e["tree_position"] > restart["tree_position"]] if restart else ok
     if len(counted) < rules["minSuccessfulVerifications"]:
-        return False, f"{len(counted)} successful checks" + (" since reinstatement" if restart else "")
+        return False, f"{len(counted)} successful checks" + (" since probation restarted" if restart else "")
     # Every target that has passed since the identity entry has passed recently, not just one of them
     current = {(e["check_type"], e["target"]): e for e in ok if e["tree_position"] > identity["tree_position"]}
     if not current:

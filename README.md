@@ -91,9 +91,9 @@ To be accepted, a CA must:
 
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
 active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
-more than 48 hours ago, and is revoked after 3 consecutive failed checks. (The 28 checks are counted over the CA's
-whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record. A CA
-reinstated after a revocation for failed checks starts both over.)
+more than 48 hours ago, and is revoked after 3 consecutive failed checks. (An active CA keeps its
+standing when it re-enrolls with a reissued certificate. A CA that re-enrolls while still probationary, or is
+reinstated after a revocation for failed checks, starts both the 7 days and the 28 checks over.)
 
 ---
 
@@ -199,8 +199,9 @@ Progress is public at `/api/certificate/<id>` and `/api/certificate/<id>/audit`.
 
 ### Re-enrolling a CA
 
-A CA can replace its certificate with a reissued one and keep its standing: status, probation progress and check
-history. For example, a CA that left IP addresses unconstrained (`ip_scope: "unconstrained"`, left out of strict
+A CA can replace its certificate with a reissued one and keep its status and check history. An active CA stays
+active: it has already passed probation. A CA that is still probationary starts probation over from the
+re-enrollment (7 days and 28 new successful checks), since it hasn't yet shown a sustained record. For example, a CA that left IP addresses unconstrained (`ip_scope: "unconstrained"`, left out of strict
 exports) can reissue its root excluding them. The new certificate must:
 
 - use the **same key** as the one it replaces;
@@ -288,6 +289,7 @@ Each CA in `/certificates` and `/certificate/<id>` carries, besides its subject,
 | `consecutive_failures` | Failed checks in a row; the CA is revoked at 3 |
 | `superseded_by`, `reenrolled_from` | (details only) the re-enrollment that replaced this CA, or that it replaced; a replaced CA's `status` is `superseded` |
 | `history_ca_ids` | (details only) this CA and those it was re-enrolled from, whose entries make up `audit_log` and the totals |
+| `first_seen`, `probation_started_at` | (details only) when the CA was first enrolled (across re-enrollments), and when its probation started: `first_seen`, or the latest restart (a re-enrollment while still probationary, or a reinstatement after a revocation for failed checks). The 7 days run from `probation_started_at`. |
 
 `ip_scope`, `key` and `name_constraints_email` are read from the stored certificate itself.
 

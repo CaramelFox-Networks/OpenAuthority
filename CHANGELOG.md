@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 3.1.0 — 2026-12-08
+
+Probation now restarts in two cases, and the log rules, the Worker and the monitor agree on both: a CA revoked for
+failed checks can be re-verified by uploading its certificate again (so a DNS or RDAP outage no longer means
+reissuing it), and a CA that reissues while still on probation starts it over. An active CA that reissues keeps its
+standing. Both restarts are part of the public eligibility rules, so anyone can check them from the log.
+
 ### Added
 - **A CA revoked for failed checks can be re-verified** by uploading the same certificate again, so a temporary cause
   such as a DNS or RDAP outage no longer means reissuing it. Every check runs again as for a new CA, and if they all
@@ -15,6 +22,19 @@
   from that entry and only the checks after it count toward the 28. The Worker's releases, `verifyRelease()` and the
   monitor apply it, so anyone can check from the log that a reinstated CA served a new probation. Four new
   eligibility conformance vectors cover it.
+- **`probation_started_at`** in `/api/certificate/<id>`: when the CA's probation started, as the log rules measure it
+  (`first_seen`, or the latest restart of probation). The website's promotion progress
+  counted days from the row's creation, so a reinstated CA showed its old probation days instead of starting over.
+
+### Fixed
+- **A reissue of a CA still on probation starts probation over**, in the log rules as well as the Worker. Before, the
+  promotion job counted the 7 days from the new row's creation but carried the checks over, while the log rules
+  measured from the first enrollment and counted every check, so the two disagreed and neither restarted the checks.
+  Now a `certificate_reenrolled` entry that carries on a probationary status restarts probation (rules 4 and 6): the
+  7 days run from it and only checks after it count, the re-enrolled CA's check count starts at 0, and the promotion
+  job measures probation from the log over the CA's whole history. An active CA that re-enrolls stays active, as
+  before. The re-enrollment response, its log entry and the pre-check say when probation starts over;
+  `probation_started_at` follows the same rule. Three new eligibility conformance vectors.
 
 ## 3.0.0 — 2026-12-08
 

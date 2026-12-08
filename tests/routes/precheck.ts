@@ -178,7 +178,14 @@ describe("upload pre-check", () => {
     const old = await insertCA(db, { dns: "example.com", permitted: [{ dns: "example.org" }] });
     const r = await precheck(await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "02" }));
     expect(r.body).toMatchObject({ ok: true, outcome: "reenrollment", reenrolls: old.id });
-    expect(r.body.checks[2].message).toMatch(new RegExp(`key of CA ${old.id}`));
+    expect(r.body.checks[2].message).toBe(`This certificate has the key of CA ${old.id}: uploading it re-enrolls that CA, which keeps its standing.`);
+  });
+
+  it("says a re-enrollment starts probation over for a CA still on it", async () => {
+    const old = await insertCA(db, { dns: "example.com", permitted: [{ dns: "example.org" }], status: "probationary" });
+    const r = await precheck(await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "02" }));
+    expect(r.body.checks[2].message).toBe(`This certificate has the key of CA ${old.id}: uploading it re-enrolls that CA. ` +
+      "It is still probationary, so its probation starts over.");
   });
 
   it("checks DNSSEC policy only for new CAs", async () => {

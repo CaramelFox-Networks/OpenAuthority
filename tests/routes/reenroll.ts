@@ -1,7 +1,9 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
-import { insertCA, eligibleHistory, signingKeys, TestCA } from "../helpers/log";
+import { insertCA, eligibleHistory, signingKeys, appendAt, TestCA } from "../helpers/log";
+import { checkpointedEntries } from "../../src/trust/release";
+import { probationRestart, replayStatus } from "../../src/trust/log-eligibility";
 import { makeCA, V4_ALL, V6_ALL } from "../helpers/certs";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { publishLatestRelease, verifyRelease } from "../../src/trust/release";
@@ -75,6 +77,30 @@ describe("re-enrollment", () => {
     expect(after.eligibility_status.eligible_for_export).toBe(true);
     const listed = (await json("/api/certificates")).certificates.map((c: any) => c.id);
     expect(listed).toEqual([r.body.ca_id]);
+  });
+
+  it("starts probation over for a CA that hasn't finished it", async () => {
+    // Back on probation (its constraints were re-evaluated), with checks to its name
+    await appendAt(env, { caId: old.id, checkType: "constraints_reevaluated", target: old.subject,
+      details: "Constraints corrected", checkedAt: new Date() });
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'probationary', successful_verification_count = 20 WHERE id = ?").run(old.id);
+
+    const r = await reenroll(narrower);
+    expect(r.status).toBe(201);
+    expect(r.body.message).toBe(`CA ${old.id} re-enrolled as CA ${r.body.ca_id}, keeping its status (probationary) and history; ` +
+      "it was still probationary, so probation starts over (7 days and 28 checks)");
+    expect(ca(r.body.ca_id)).toMatchObject({ status: "probationary", successful_verification_count: 0 });
+    const reenrolled = log().find(e => e.check_type === "certificate_reenrolled");
+    expect(reenrolled.details).toMatch(/\. It was still probationary, so probation starts over$/);
+
+    // The log rules restart probation at that entry, and the API reports it
+    await createCheckpoint(env);
+    const entries = await checkpointedEntries(env, r.body.ca_id, 1e9);
+    expect(replayStatus(entries)).toBe("probationary");
+    expect(probationRestart(entries)?.check_type).toBe("certificate_reenrolled");
+    const details = await json(`/api/certificate/${r.body.ca_id}`);
+    expect(details.probation_started_at).toBe(probationRestart(entries)!.checked_at);
+    expect(details.probation_started_at).not.toBe(details.first_seen);
   });
 
   it("puts the new certificate in the next release, with its predecessor's history as evidence", async () => {
@@ -231,6 +257,15 @@ describe("a reissued certificate enrolled as a new CA", () => {
     const rel = (await publishLatestRelease(env))!;
     expect(rel.manifest.certificates.map(c => c.ca_id)).toEqual([dup]);
     expect((await verifyRelease(rel, env.SIGNING_PUBLIC_KEY)).valid).toBe(true);
+  });
+
+  it("starts probation over when a probationary CA is re-enrolled into an adopted one", async () => {
+    const dup = await uploadedSeparately(narrower);
+    db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 3 WHERE id = ?").run(dup);
+    db.raw.prepare("UPDATE certificate_authorities SET status = 'probationary' WHERE id = ?").run(old.id);
+    const r = await reenroll(narrower);
+    expect(r.status).toBe(200);
+    expect(ca(dup)).toMatchObject({ status: "probationary", successful_verification_count: 0 });
   });
 
   it("can't be adopted once it has a history of its own", async () => {
