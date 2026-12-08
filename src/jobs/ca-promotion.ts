@@ -13,6 +13,7 @@
 import { Env, CertificateAuthority } from "../types";
 import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, PROBATIONARY_CHECK_HOURS } from "../config";
 import { createAuditLogEntry } from "../services";
+import { REVERIFIED_PREFIX } from "../trust/log-eligibility";
 
 export async function promoteEligibleCertificates(env: Env): Promise<void> {
   const now = new Date();
@@ -28,10 +29,17 @@ export async function promoteEligibleCertificates(env: Env): Promise<void> {
   .all<CertificateAuthority>();
 
   for (const cert of candidates.results) {
-    const probationEndDate = new Date(
-      new Date(cert.created_at).getTime() +
-      PROBATIONARY_PERIOD_DAYS * 24 * 60 * 60 * 1000
+    // Probation runs from enrollment, or starts over when a CA revoked for
+    // failed checks is reinstated by passing them again on re-upload.
+    const reverified = await env.DB.prepare(`
+      SELECT MAX(checked_at) AS at FROM verification_log
+      WHERE ca_id = ? AND check_type = 'certificate_reinstated' AND details LIKE ?
+    `).bind(cert.id, `${REVERIFIED_PREFIX}%`).first<{ at: string | null }>();
+    const probationStart = Math.max(
+      new Date(cert.created_at).getTime(),
+      reverified?.at ? new Date(reverified.at).getTime() : 0
     );
+    const probationEndDate = new Date(probationStart + PROBATIONARY_PERIOD_DAYS * 24 * 60 * 60 * 1000);
 
     // Only promote a CA whose latest check succeeded recently: no outstanding
     // failures (filtered above) and checked within two probationary intervals.

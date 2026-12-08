@@ -222,6 +222,31 @@ def eligibility_cases():
     case("re-enrolled: nothing has passed since", copy.deepcopy(h), fp=FP_B)
     h.checks(2, 1, AS_OF - dt.timedelta(hours=1))
     case("re-enrolled: a domain only the old certificate had no longer counts", h, fp=FP_B)
+
+    # A CA revoked for failed checks and reinstated by passing them again on re-upload: probation and the
+    # successful-check count start over from the reinstatement. A reinstatement by the policy job doesn't.
+    def revoked_for_failures():
+        h = History().added(1, day(40), FP_A).checks(1, 6, day(34))
+        h.add(1, "certificate_promoted", day(33), "Promoted to active")
+        return h.add(1, "certificate_revoked", day(20),
+                     "Certificate revoked after 3 consecutive verification failures. Last error: SERVFAIL", False)
+    def reverified(h, at):
+        return h.add(1, "certificate_reinstated", at,
+                     f"{RU.REVERIFIED_PREFIX}: it was revoked for failed checks (audit entry 9) and passed every check "
+                     f"again when its certificate was uploaded. Restored status: probationary (probation starts over). "
+                     f"Fingerprint: {FP_A}")
+    h = reverified(revoked_for_failures(), day(5)).checks(1, 6, AS_OF - dt.timedelta(hours=2))
+    case("re-verified: probation starts over", h.add(1, "certificate_promoted", AS_OF - dt.timedelta(hours=1),
+                                                     "Promoted to active"))
+    h = reverified(revoked_for_failures(), day(10)).checks(1, 3, day(9))
+    h.add(1, "certificate_promoted", day(2), "Promoted to active").checks(1, 3, AS_OF - dt.timedelta(hours=2))
+    case("re-verified: eligible after a new probation", h)
+    h = reverified(revoked_for_failures(), day(10)).add(1, "certificate_promoted", day(2), "Promoted to active")
+    case("re-verified: checks before the reinstatement don't count", h.checks(1, 3, AS_OF - dt.timedelta(hours=2)))
+    h = revoked_for_failures().add(1, "certificate_reinstated", day(5),
+                                   "Certificate reinstated: it was revoked on name constraint re-evaluation (audit entry 9) "
+                                   "and now satisfies the current name constraint policy. Restored status: active.")
+    case("reinstated by the policy job: probation doesn't start over", h.checks(1, 3, AS_OF - dt.timedelta(hours=2)))
     return {"as_of": iso(AS_OF), "rules": RULES, "cases": cases}
 
 

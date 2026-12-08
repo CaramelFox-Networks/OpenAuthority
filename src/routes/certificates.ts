@@ -23,6 +23,7 @@ import { verifyCertificateEligibility, REENROLLED_FROM, lineage } from '../trust
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
 import { readCertificate, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
 import { handlePrecheck } from './precheck';
+import { reverifyRefusal, reverifyRevoked } from './reverify';
 
 export async function handleUpload(request: Request, env: Env, corsHeaders: Record<string, string>): Promise<Response> {
   const responseHeaders = { ...corsHeaders, "Content-Type": "application/json" };
@@ -57,6 +58,16 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
   const sameKey = (await sameKeyCAs(env, parsed.pemData)).filter(c => c.id !== existing?.id);
 
   if (existing) {
+    // A CA revoked for failed checks: uploading its certificate again runs a
+    // new round of verification, and reinstates it on probation if it passes.
+    if (existing.status === 'revoked') {
+      const check = await reverifyRefusal(env, existing);
+      if ("revocation" in check) return reverifyRevoked(env, existing, parsed, responseHeaders, rateLimit.remaining);
+      return new Response(
+        JSON.stringify({ error: `Certificate already exists in the trust store as CA ${existing.id}, which is revoked and can't be re-verified: ${check.refusal}` }),
+        { status: 409, headers: responseHeaders }
+      );
+    }
     // A reissued certificate that was enrolled as a CA of its own, before
     // uploads recognized reissues: uploading it again re-enrolls the CA it
     // duplicates into it, if it is still a fresh enrollment.

@@ -79,6 +79,19 @@ export const STATUS_EVENTS = [
  */
 export const REENROLLED_FROM = /^Re-enrolled from CA (\d+) \(fingerprint sha256 ([0-9a-f]{64})\)/;
 
+/**
+ * Start of a reinstatement entry for a CA revoked for failed checks that
+ * passed them all again when its certificate was uploaded. Probation and the
+ * successful-check count start over from the latest such entry.
+ */
+export const REVERIFIED_PREFIX = "Certificate reinstated after a new round of verification";
+
+/** The latest entry that restarted probation (a re-verification reinstatement), if any. */
+export function probationRestart(entries: LogEntryRow[]): LogEntryRow | undefined {
+  return [...entries].reverse().find(e =>
+    e.check_type === 'certificate_reinstated' && (e.details ?? "").startsWith(REVERIFIED_PREFIX));
+}
+
 export interface EligibilityResult {
   eligible: boolean;
   reason?: string;
@@ -193,16 +206,22 @@ export async function evaluateEligibility(
   const status = replayStatus(sorted);
   if (status !== 'active') return result(false, status, `Log status is ${status}`);
 
-  // 6. Probation, measured from the log
-  const probationEnds = new Date(added.checked_at).getTime() + rules.probationaryPeriodDays * 86400_000;
+  // 6. Probation, measured from the log: from certificate_added, or from the
+  //    latest re-verification reinstatement, which starts it over
+  const restart = probationRestart(sorted);
+  const probationStart = restart ?? added;
+  const probationEnds = new Date(probationStart.checked_at).getTime() + rules.probationaryPeriodDays * 86400_000;
   if (asOf.getTime() < probationEnds) {
-    return result(false, status, 'Probationary period has not ended');
+    return result(false, status, restart
+      ? 'Probationary period since reinstatement has not ended' : 'Probationary period has not ended');
   }
 
-  // 4. Enough successful verifications
-  if (successes.length < rules.minSuccessfulVerifications) {
-    return result(false, status,
-      `Insufficient verifications: ${successes.length}/${rules.minSuccessfulVerifications}`);
+  // 4. Enough successful verifications (since the restart, if any)
+  const counted = restart ? successes.filter(e => e.tree_position > restart.tree_position) : successes;
+  if (counted.length < rules.minSuccessfulVerifications) {
+    return result(false, status, restart
+      ? `Insufficient verifications since reinstatement: ${counted.length}/${rules.minSuccessfulVerifications}`
+      : `Insufficient verifications: ${counted.length}/${rules.minSuccessfulVerifications}`);
   }
 
   // 5. Every current target recently verified: the latest success of each

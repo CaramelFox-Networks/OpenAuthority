@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+- **A CA revoked for failed checks can be re-verified** by uploading the same certificate again, so a temporary cause
+  such as a DNS or RDAP outage no longer means reissuing it. Every check runs again as for a new CA, and if they all
+  pass the CA keeps its id and history and is reinstated on probation, which starts over (7 days and 28 new successful
+  checks before it rejoins releases). One atomic log append records `certificate_reinstated` ("Restored status:
+  probationary") and the new checks with their evidence. If a check fails, nothing changes. A CA revoked by the
+  policy re-evaluation is still refused (that job reinstates it if the policy allows). The pre-check reports outcome
+  `reinstatement` with the CA in `reinstates`.
+- **The probation restart is part of the log eligibility rules** (rules 4 and 6 in
+  [docs/TRUST_STORE_RELEASES.md](docs/TRUST_STORE_RELEASES.md)): after a re-verification reinstatement, the 7 days run
+  from that entry and only the checks after it count toward the 28. The Worker's releases, `verifyRelease()` and the
+  monitor apply it, so anyone can check from the log that a reinstated CA served a new probation. Four new
+  eligibility conformance vectors cover it.
+
 ## 3.0.0 — 2026-12-08
 
 A major release: the log moves to hybrid Ed25519 + ML-DSA-65 keys (release format 5), CAs must use modern keys and

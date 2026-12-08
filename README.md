@@ -92,7 +92,8 @@ To be accepted, a CA must:
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
 active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
 more than 48 hours ago, and is revoked after 3 consecutive failed checks. (The 28 checks are counted over the CA's
-whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record.)
+whole history, which a re-enrollment carries on; the 7-day probation is what requires a sustained record. A CA
+reinstated after a revocation for failed checks starts both over.)
 
 ---
 
@@ -166,7 +167,7 @@ To verify a release before using it:
    curl -F certificate=@ca.pem https://openauthority.dev/api/precheck
    ```
 
-   It answers `ok`, `outcome` (`new`, `reenrollment` or `rejected`), `dnsRecords`, and `checks`: one per check, each
+   It answers `ok`, `outcome` (`new`, `reenrollment`, `reinstatement` or `rejected`), `dnsRecords`, and `checks`: one per check, each
    `pass`, `fail` or `warn` (e.g. a zone without DNSSEC), with a `message` and, unless it passed, a `fix`. It allows
    30 requests an hour per address, separately from uploads.
 5. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
@@ -179,6 +180,20 @@ To verify a release before using it:
 6. The CA is then **probationary**: checked every 6 hours, it joins the trust store after 7 days and 28 successful
    checks. Keep the records in place. A CA whose records disappear drops out of releases, and is revoked after 3
    failed checks in a row.
+
+### After a revocation for failed checks
+
+A CA revoked after 3 failed checks in a row doesn't need a new certificate if the cause was temporary, such as a DNS
+or RDAP outage. Put the records back if they were removed, then upload the same certificate again. Every check runs
+again as for a new CA (`REQUIRE_DNSSEC_FOR_NEW_CAS` included). If they all pass, the CA keeps its id and history and is
+reinstated on probation, which starts over: 7 days and 28 new successful checks before it rejoins releases. The log
+records it as `certificate_reinstated` ("Restored status: probationary"), followed by the new checks. The restart is
+part of the log eligibility rules ([docs/TRUST_STORE_RELEASES.md](docs/TRUST_STORE_RELEASES.md), rules 4 and 6), so
+releases, `verifyRelease()` and the monitor all check it. If a check still
+fails, nothing changes. The pre-check reports this as outcome `reinstatement`, with the CA's id in `reinstates`.
+
+This applies only to a revocation for failed checks. A CA revoked by the key or name constraint policy is reinstated by
+the policy re-evaluation if the policy later allows it, and an expired certificate can't be uploaded.
 
 Progress is public at `/api/certificate/<id>` and `/api/certificate/<id>/audit`.
 
@@ -244,7 +259,7 @@ against the schemas.
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
 | `POST /transparency/verify-snapshot` | Verifies a submitted release |
 | `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
-| `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it |
+| `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it, and the certificate of a CA revoked for failed checks is re-verified (200) |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
 
 ### Feeds for domain owners

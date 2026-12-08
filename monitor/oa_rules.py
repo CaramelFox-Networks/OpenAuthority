@@ -65,6 +65,15 @@ def replay_status(entries: list[dict]) -> str:
 
 
 REENROLLED_FROM = re.compile(r"^Re-enrolled from CA (\d+) \(fingerprint sha256 ([0-9a-f]{64})\)")
+# A reinstatement of a CA revoked for failed checks that passed them all again on re-upload:
+# probation and the successful-check count start over from the latest one.
+REVERIFIED_PREFIX = "Certificate reinstated after a new round of verification"
+
+
+def probation_restart(entries: list[dict]) -> Optional[dict]:
+    """The latest entry that restarted probation, if any (entries in log order)."""
+    return next((e for e in reversed(entries) if e["check_type"] == "certificate_reinstated"
+                 and (e.get("details") or "").startswith(REVERIFIED_PREFIX)), None)
 
 
 def history(by_ca: dict[int, list], ca_id: int) -> list[dict]:
@@ -111,11 +120,13 @@ def evaluate_eligibility(entries: list[dict], fingerprint: Optional[str], not_af
     status = replay_status(entries)
     if status != "active":
         return False, f"log status is {status}"
-    if as_of < parse_iso(added["checked_at"]) + timedelta(days=rules["probationaryPeriodDays"]):
-        return False, "in probation"
+    restart = probation_restart(entries)
+    if as_of < parse_iso((restart or added)["checked_at"]) + timedelta(days=rules["probationaryPeriodDays"]):
+        return False, "in probation since reinstatement" if restart else "in probation"
     ok = [e for e in entries if e["check_type"] in ("dns", "whois") and bool(e["success"])]
-    if len(ok) < rules["minSuccessfulVerifications"]:
-        return False, f"{len(ok)} successful checks"
+    counted = [e for e in ok if e["tree_position"] > restart["tree_position"]] if restart else ok
+    if len(counted) < rules["minSuccessfulVerifications"]:
+        return False, f"{len(counted)} successful checks" + (" since reinstatement" if restart else "")
     # Every target that has passed since the identity entry has passed recently, not just one of them
     current = {(e["check_type"], e["target"]): e for e in ok if e["tree_position"] > identity["tree_position"]}
     if not current:
