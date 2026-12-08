@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-08
+
+A major release: the log moves to hybrid Ed25519 + ML-DSA-65 keys (release format 5), CAs must use modern keys and
+signature algorithms, and weak DNSSEC algorithms are flagged. **API consumers and CA operators: see "Breaking
+changes".**
+
+### Breaking changes
+- **Releases from the key transition on are format 5**, signed with the hybrid keys instead of P-256. Verifiers need
+  the hybrid public keys (`logKeys` from `/api/public-key`, or pinned): `verifyRelease()` and
+  `POST /api/transparency/verify-snapshot` take them, and refuse a format 4 release for a checkpoint at or after the
+  transition. Checkpoints and tree heads after the transition carry `signatures` and no P-256 signature.
+- **CAs with ECDSA P-256 or P-521 keys, RSA under 3072 bits, or SHA-1 and other legacy signature algorithms are
+  refused** on upload, pre-check and re-enrollment, and enrolled ones are revoked by the constraint re-evaluation (see
+  "Security"). Both live CAs pass.
+- **DNSSEC status can be `weak`**: a domain whose own zone uses a weak algorithm no longer counts as `proven`.
+
 ### Added
 - **Hybrid log keys: Ed25519 + ML-DSA-65.** The log can sign with two keys at once, Ed25519 (RFC 8032) and
   ML-DSA-65 (FIPS 204, post-quantum), set as `LOG_ED25519_SEED` and `LOG_MLDSA65_SEED` (32-byte seeds, generated with
@@ -16,7 +32,8 @@
   transition.
 - **The monitor checks the transition**: hybrid signatures against the keys pinned in `known-epochs.json`
   (`log_keys`), that nothing after the transition is P-256-signed, and that the transition is the one pinned there
-  (`key_transition`). `oa_tiles.py` verifies Ed25519 note signatures.
+  (`key_transition`). `oa_tiles.py` verifies Ed25519 note signatures. The hybrid public keys are pinned now; until
+  the log signs with them the monitor only warns ("The pinned hybrid keys are in use").
 - **Release summary**: `GET /api/v2/release/summary` (also `/api/release/summary`) is a lightweight view of the
   current release for the website: its id, format, time, contentHash and checkpoint; each CA's id, SHA-256
   fingerprint, subject, IP scope, trust purposes and DNSSEC status; and every active CA the release left out, with the
@@ -56,6 +73,9 @@
   release verifier and the conformance vectors apply the same rule. Both CAs on openauthority.dev pass.
 
 ### Upgrading
+- Generate the hybrid seeds (`scripts/generate-log-keys.py`) and set `LOG_ED25519_SEED` and `LOG_MLDSA65_SEED`
+  as Worker secrets. Keep `SIGNING_PRIVATE_KEY`: it cross-signs the transition checkpoint. After the first hybrid
+  checkpoint, pin it as `key_transition` in `monitor/known-epochs.json`. See [docs/LOG_KEYS.md](docs/LOG_KEYS.md).
 - Apply migration 0007 (`npm run db:migrate -- --remote`). It fails if the checkpoint chain has already forked; see
   `migrations/README.md` for the query to check first. Without it the atomic insert still prevents forks.
 
