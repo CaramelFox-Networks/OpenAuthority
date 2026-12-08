@@ -350,6 +350,10 @@ Every trust store export is a **release** tied to one signed checkpoint, carryin
 proofs behind each CA ([`docs/TRUST_STORE_RELEASES.md`](docs/TRUST_STORE_RELEASES.md)); each DNS and RDAP check keeps
 the raw responses it saw ([`docs/VERIFICATION_EVIDENCE.md`](docs/VERIFICATION_EVIDENCE.md)).
 
+Every format and rule (log entries, the tree, checkpoints, keys, evidence, eligibility and releases) is specified,
+separately from the code, in [`docs/PROTOCOL.md`](docs/PROTOCOL.md), for anyone writing their own verifier or
+auditing this one.
+
 ---
 
 ## Deployment
@@ -402,6 +406,9 @@ from D1 Time Travel or from the export, are in [docs/BACKUPS.md](docs/BACKUPS.md
 wrangler r2 bucket create openauthority-backups
 wrangler r2 bucket lifecycle add openauthority-backups expire-backups backups/ --expire-days 90
 ```
+
+When something goes wrong in production (an outage, a suspected key compromise, a log that can't be continued, a root
+KSK rollover), follow the runbooks in [docs/runbooks/](docs/runbooks/README.md).
 
 Optional: `DISCORD_WEBHOOK_URL` (notifications), `SIGNING_PUBLIC_KEY_PEM`, `REKOR_URL`, and
 `CONSTRAINT_REEVALUATION_MODE = "report"` to only log what the constraint re-evaluation would change. With a webhook,

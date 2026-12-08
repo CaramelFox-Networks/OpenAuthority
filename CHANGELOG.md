@@ -9,6 +9,13 @@
   response that needed more than one query records `attempts` in the evidence, and a failure after retries says
   "(after 3 attempts)". The same applies to the DNSKEY and DS queries for the DNSSEC chain. A resolver's brief
   outage is much less likely to fail a check, and with it count toward a CA's consecutive failures.
+- **A written protocol specification** (roadmap #18): [`docs/PROTOCOL.md`](docs/PROTOCOL.md) specifies, separately
+  from the code, every format and rule an independent verifier or an auditor needs: log entries and their leaf hashes,
+  the tree and proofs, checkpoints and their signatures, signed notes and anchors, the log keys and the key
+  transition, domain and IP range checks, evidence, the eligibility rules and status replay, and releases.
+- **Runbooks** (roadmap #26): [`docs/runbooks/`](docs/runbooks/README.md) covers incident response (modelled on the
+  2026-11-28 migration outage), key compromise for each secret, a log reset to a new epoch, and the root KSK rollover,
+  plus the common steps: freezing the log, rolling back, restoring and communicating.
 
 ## 3.1.1 — 2026-12-08
 
