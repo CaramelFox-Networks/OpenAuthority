@@ -77,7 +77,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
 
 from oa_dns import (
-    DnssecError, DnssecValidator, LiveDns, T_RRSIG, T_TXT, dns_rrs, parse_dns_txt, zone_signed_now,
+    DnssecError, DnssecValidator, LiveDns, T_RRSIG, T_TXT, dns_rrs, is_own_zone, parse_dns_txt, weak_text,
+    zone_signed_now,
 )
 from oa_http import FetchError, HttpTransport
 from oa_merkle import Tree, canonical_entry, jcs, leaf_hash, node_hash, verify_consistency, verify_inclusion
@@ -816,7 +817,13 @@ INDEPENDENT_DOH_HOSTS = frozenset({"cloudflare-dns.com", "dns.google", "dns.quad
 
 
 def validate_dns_evidence(doc: dict) -> tuple[str, str]:
-    """('proven' | 'unsigned' | 'no-chain' | 'invalid', detail) for a successful DNS check's evidence."""
+    """('proven' | 'weak' | 'unsigned' | 'no-chain' | 'invalid', detail) for a successful DNS check's evidence."""
+    return assess_dns_evidence(doc)[:2]
+
+
+def assess_dns_evidence(doc: dict) -> tuple[str, str, list[dict]]:
+    """validate_dns_evidence, plus the validated chain's weak links (as src/verification/dnssec-check.ts):
+    'weak' when a zone below the TLD uses a weak algorithm; weak links at the TLD or root leave it 'proven'."""
     want = re.sub(r"\s+", "", doc.get("expected_record", "")).lower()
     signed: list[tuple[str, bytes]] = []
     for r in doc.get("responses", []):
@@ -832,25 +839,30 @@ def validate_dns_evidence(doc: dict) -> tuple[str, str]:
         if has_record and any(rr.rtype == T_RRSIG and rr.name == q for rr in rrs):
             signed.append((q, raw))
     if not signed:
-        return "unsigned", ""
+        return "unsigned", "", []
     chain = [e for e in doc.get("dnssec_chain") or [] if e.get("response")]
     if not doc.get("dnssec_chain"):
-        return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded"
+        return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded", []
     try:
         at = int(parse_iso(doc["captured_at"]).timestamp())
         chain_msgs = [b64d(e["response"]) for e in chain]
     except (KeyError, ValueError):
-        return "invalid", "evidence time or chain is unreadable"
+        return "invalid", "evidence time or chain is unreadable", []
     reasons = []
     for q, raw in signed:
         try:
             v = DnssecValidator([raw] + chain_msgs, at)
             # Only the TXT record itself counts, not other TXT records in the RRset
             zone = v.validate(q, T_TXT)
-            return "proven", f"{q} signed by {zone or '.'}"
         except (DnssecError, ValueError, IndexError) as e:
             reasons.append(str(e))
-    return "invalid", reasons[0]
+            continue
+        links = v.weak_links(zone)
+        own = [w for w in links if is_own_zone(w["zone"])]
+        if own:
+            return "weak", f"{q} signed by {zone or '.'}, with weak algorithms in its own zones: {weak_text(own)}", links
+        return "proven", f"{q} signed by {zone or '.'}", links
+    return "invalid", reasons[0], []
 
 
 def _txt_text(rdata: bytes) -> str:
@@ -962,6 +974,7 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
               "; ".join(stripped), warn_only=True)
     if dnssec:
         R.facts["dnssec_validation"] = (f"{dnssec.get('proven', 0)} proven to the root, "
+                                        f"{dnssec.get('weak', 0)} validated through a weak algorithm in their own zones, "
                                         f"{dnssec.get('no-chain', 0)} signed without a recorded chain, "
                                         f"{dnssec.get('unsigned', 0)} unsigned")
 
@@ -1106,16 +1119,36 @@ def release_dnssec_claim_problem(c: dict, doc: Optional[dict], evidence: dict) -
     if claim.get("status") != overall:
         return f"says {claim.get('status')} where its domains make it {overall}"
     for d in domains:
-        if d["status"] != "proven":
+        if d["status"] not in ("proven", "weak"):
+            if d.get("weak_links"):
+                return f"{d['domain']}: lists weak links for a {d['status']} domain"
             continue
         ref = EVIDENCE_REF.search(latest[d["domain"]].get("details") or "")
         raw = evidence.get(ref.group(1)) if ref else None
         if raw is None or hashlib.sha256(raw).hexdigest() != ref.group(1):
-            return f"{d['domain']}: claimed proven, but its evidence is not retrievable"
-        status, detail = validate_dns_evidence(json.loads(raw))
-        if status != "proven":
-            return f"{d['domain']}: claimed proven, but its evidence is {status} {detail}".rstrip()
+            return f"{d['domain']}: claimed {d['status']}, but its evidence is not retrievable"
+        doc = json.loads(raw)
+        status, detail, links = assess_dns_evidence(doc)
+        # Evidence from before weak links were recorded counted a weak zone as proven
+        legacy = "weak_links" not in (doc.get("dnssec") or {})
+        if legacy and status == "weak":
+            status = "proven"
+        if status != d["status"]:
+            return f"{d['domain']}: claimed {d['status']}, but its evidence is {status} {detail}".rstrip()
+        if d.get("weak_links", []) != ([] if legacy else links):
+            return f"{d['domain']}: its weak links are not the ones its evidence's chain shows"
     return None
+
+
+def release_dnssec_warnings(m: dict) -> list[str]:
+    """The weak links a release shows for its proven domains: at the TLD or root (which the domain's owner
+    can't change), or in the domain's own zones for evidence from before weak links were recorded."""
+    out = []
+    for c in m["certificates"]:
+        for d in (c.get("dnssec") or {}).get("domains", []):
+            if d["status"] == "proven" and d.get("weak_links"):
+                out.append(f"CA {c['ca_id']} {d['domain']}: {weak_text(d['weak_links'])}")
+    return out
 
 
 def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None:
@@ -1130,6 +1163,9 @@ def check_release_dnssec(snap: Snapshot, m: dict, docs: dict, R: Report) -> None
         if why:
             problems.append(f"CA {c['ca_id']}: {why}")
     R.add(S, "Every CA's DNSSEC status is backed by its evidence", not problems, "; ".join(problems[:5]))
+    warnings = release_dnssec_warnings(m)
+    R.add(S, "No proven domain relies on a weak DNSSEC algorithm (at its TLD or root)", not warnings,
+          "; ".join(warnings[:5]), warn_only=True)
     counts = {k: sum(c["dnssec"]["status"] == k for c in with_claims) for k in ("proven", "partial", "none")}
     R.facts["release_dnssec"] = ", ".join(f"{v} {k}" for k, v in counts.items())
 

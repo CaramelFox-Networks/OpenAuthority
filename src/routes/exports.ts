@@ -17,7 +17,7 @@ import { extractCN, generateMobileConfig } from '../certificates';
 import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
 import { loadLogKeys } from '../crypto/log-keys';
 import { keyTransition } from '../merkle/checkpoints';
-import type { ReleaseVerificationKeys } from '../trust/release';
+import type { DnssecSummary, ReleaseVerificationKeys } from '../trust/release';
 import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot, getOrPublishLatestRelease, buildPemBundle, Release, ReleaseUnavailableError, ReleaseManifest, trustPurposes } from '../trust';
 import { buildOpenSSLTrusted, buildP11Kit } from '../trust/trust-formats';
 import { certificateProfile } from '../certificate';
@@ -155,7 +155,8 @@ export interface ReleaseSummary {
     subject: string;
     ip_scope: string;
     trust_purposes: string[];
-    dnssec: { status: string };
+    /** domains: each one's status and, when there are any, its chain's weak links (warnings at the TLD or root) */
+    dnssec: { status: string; domains: DnssecSummary["domains"] };
   }>;
   excluded: Array<{ ca_id: number; reason: string }>;
 }
@@ -179,7 +180,7 @@ export function releaseSummary(release: Release): ReleaseSummary {
         subject: d.subject,
         ip_scope: d.ip_scope,
         trust_purposes: d.trust_purposes,
-        dnssec: { status: d.dnssec?.status ?? "none" }
+        dnssec: { status: d.dnssec?.status ?? "none", domains: d.dnssec?.domains ?? [] }
       };
     }),
     excluded: release.excluded.map(e => ({ ca_id: e.ca_id, reason: e.reason }))

@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import {
-  DnssecValidator, DnssecError, dnsRecords, keyTag, dsDigest, verifyDnssecSignature, compareBytes, nameWire, show, T_TXT
+  DnssecValidator, DnssecError, dnsRecords, keyTag, dsDigest, verifyDnssecSignature, compareBytes, nameWire, show, T_TXT,
+  dnskeyWeakness, isOwnZone
 } from "../../src/dnssec";
 
 const vectors = JSON.parse(readFileSync(new URL("../../conformance/dnssec.json", import.meta.url), "utf8"));
@@ -95,5 +96,25 @@ describe("validator rules", () => {
     expect(await v.zoneKeys("ca.test")).toBe(keys);
     expect(await v.signedZoneOf("_openauthority.ca.test")).toBe("ca.test");
     expect(await new DnssecValidator([], 0).signedZoneOf("_openauthority.ca.test")).toBeNull();
+  });
+});
+
+describe("weak DNSSEC keys", () => {
+  const key = (alg: number, pub: number[]) => Uint8Array.from([1, 1, 3, alg, ...pub]);
+  const rsa = (bits: number, longExponent = false) => {
+    const modulus = new Array(bits / 8).fill(0); modulus[0] = 0x80; modulus[modulus.length - 1] = 1;
+    return [...(longExponent ? [0, 0, 3] : [3]), 1, 0, 1, ...modulus];
+  };
+  it("names the weak algorithms and short RSA keys, as the monitor does", () => {
+    const cases: Array<[Uint8Array, string | null]> = [
+      [key(1, [0]), "RSA/MD5 (alg 1)"], [key(3, [0]), "DSA (alg 3)"], [key(6, [0]), "DSA (alg 6)"],
+      [key(5, [0]), "RSA/SHA-1 (alg 5)"], [key(7, [0]), "RSA/SHA-1 (alg 7)"], [key(12, [0]), "GOST (alg 12)"],
+      [key(13, [0]), "ECDSA P-256 (alg 13)"], [key(8, rsa(1024)), "RSA key of 1024 bits (alg 8)"],
+      [key(10, rsa(1280, true)), "RSA key of 1280 bits (alg 10)"], [key(8, [3, 1, 0, 1, 0, 0]), "RSA key of 0 bits (alg 8)"],
+      [key(8, rsa(2048)), null], [key(10, rsa(4096, true)), null],
+      [key(14, [0]), null], [key(15, [0]), null], [key(16, [0]), null]
+    ];
+    for (const [rdata, want] of cases) expect(dnskeyWeakness(rdata), String(rdata[3])).toBe(want);
+    expect([".", "net", "caramelfox.net", "a.b.c"].map(isOwnZone)).toEqual([false, false, true, true]);
   });
 });

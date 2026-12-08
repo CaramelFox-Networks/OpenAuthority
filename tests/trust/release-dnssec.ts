@@ -20,8 +20,9 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 /** A successful DNS check of `domain` whose evidence records `status` (or none). */
-async function check(ca: TestCA, domain: string, status?: string, hoursAgo = 1) {
-  const doc = dnsEvidence({ success: true, domain, ...(status ? { dnssec: { status } } : {}) } as any, ca.fingerprint_sha512);
+async function check(ca: TestCA, domain: string, status?: string, hoursAgo = 1, weak_links?: unknown) {
+  const doc = dnsEvidence({ success: true, domain, ...(status ? { dnssec: { status, ...(weak_links ? { weak_links } : {}) } } : {}) } as any,
+                          ca.fingerprint_sha512);
   const hash = await storeEvidence(env, ca.id, doc);
   await appendAt(env, { caId: ca.id, checkType: "dns", target: domain, checkedAt: new Date(Date.now() - hoursAgo * HOUR),
                         details: `Verified [evidence sha256:${hash}]` });
@@ -49,6 +50,21 @@ describe("DNSSEC status in releases", () => {
     const dns = r.evidence[0].entries.filter(e => e.check_type === "dns").map(e => e.target);
     expect(dns.sort()).toEqual(["b.example", "example.com"]);
     expect((await verifyRelease(r, env.SIGNING_PUBLIC_KEY)).valid).toBe(true);
+  });
+
+  it("counts a weak domain as not proven, and carries every domain's weak links", async () => {
+    const ca = await insertCA(db, { dns: "a.example" });
+    await eligibleHistory(env, ca);                      // example.com: checks without evidence
+    const tld = [{ zone: "example", problem: "ECDSA P-256 (alg 13)" }];
+    const own = [{ zone: "b.example", problem: "ECDSA P-256 (alg 13)" }, ...tld];
+    await check(ca, "a.example", "proven", 1, tld);      // a weak TLD: a warning only
+    await check(ca, "b.example", "weak", 1, own);
+    await check(ca, "c.example", "proven", 1, []);
+    const { dnssec } = (await release()).manifest.certificates[0];
+    expect(dnssec).toEqual({ status: "partial", domains: [
+      { domain: "a.example", status: "proven", weak_links: tld }, { domain: "b.example", status: "weak", weak_links: own },
+      { domain: "c.example", status: "proven" }, { domain: "example.com", status: "not recorded" }
+    ] });
   });
 
   it("is partial when only some domains are proven, and says why for each", async () => {

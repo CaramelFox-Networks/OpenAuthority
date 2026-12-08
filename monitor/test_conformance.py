@@ -106,10 +106,14 @@ class Conformance(unittest.TestCase):
                 status, detail = v["monitor"]["status"], v["monitor"]["detail"]
                 if status == "unsigned":
                     self.assertFalse(any(rr.rtype == D.T_RRSIG for rr in D.dns_rrs(messages[0])))
-                elif status == "proven":
+                elif status in ("proven", "weak"):
                     zone = v["qname"].split(".", 1)[1]
                     self.assertEqual(validator.validate(v["qname"], D.T_TXT), zone)
-                    self.assertEqual(detail, f"{v['qname']} signed by {zone}")
+                    self.assertEqual(validator.weak_links(zone), v["monitor"]["weak_links"])
+                    own = [w for w in v["monitor"]["weak_links"] if D.is_own_zone(w["zone"])]
+                    self.assertEqual(status, "weak" if own else "proven")
+                    self.assertEqual(detail, f"{v['qname']} signed by {zone}" + (
+                        f", with weak algorithms in its own zones: {D.weak_text(own)}" if own else ""))
                 else:
                     with self.assertRaises(D.DnssecError) as e:
                         validator.validate(v["qname"], D.T_TXT)

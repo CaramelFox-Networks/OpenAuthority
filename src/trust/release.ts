@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import type { WeakLink } from "../dnssec";
 import { caKeyPolicyProblem } from "../certificates/key-policy";
 import { Env } from "../types";
 import { MAX_EXPORT_CERTIFICATES, MERKLE_TREE_VERSION } from "../config";
@@ -97,14 +98,17 @@ export interface ReleaseManifest {
 /**
  * The DNSSEC status of each domain's latest successful check, as its evidence
  * records it (see docs/VERIFICATION_EVIDENCE.md): "proven" means that check's
- * answer validated to the IANA root. Overall: "proven" if every domain is,
+ * answer validated to the IANA root; "weak" that it did, but through a weak
+ * algorithm in the domain's own zones, so it doesn't count as proven. Overall:
+ * "proven" if every domain is,
  * "partial" if some are, "none" otherwise (including a CA with no domains).
  * The check entries are in the release's evidence, so anyone can fetch each
  * one's evidence and validate it again.
  */
 export interface DnssecSummary {
   status: "proven" | "partial" | "none";
-  domains: Array<{ domain: string; status: string }>;
+  /** weak_links: from evidence that records them, the chain's weak links when there are any (src/dnssec.ts) */
+  domains: Array<{ domain: string; status: string; weak_links?: WeakLink[] }>;
 }
 
 const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]/;
@@ -118,15 +122,17 @@ async function dnssecSummary(env: Env, entries: LogEntryRow[]): Promise<DnssecSu
   for (const [domain, e] of [...latest].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const ref = EVIDENCE_REF.exec(e.details)?.[1];
     let status = "not recorded";
+    let weak: WeakLink[] = [];
     if (ref) {
       try {
-        const doc = JSON.parse((await getEvidence(env, ref)) ?? "null") as { dnssec?: { status?: unknown } } | null;
+        const doc = JSON.parse((await getEvidence(env, ref)) ?? "null") as { dnssec?: { status?: unknown; weak_links?: unknown } } | null;
         if (typeof doc?.dnssec?.status === "string") status = doc.dnssec.status;
+        if (Array.isArray(doc?.dnssec?.weak_links)) weak = doc.dnssec.weak_links as WeakLink[];
       } catch {
         // unreadable evidence proves nothing
       }
     }
-    domains.push({ domain, status });
+    domains.push({ domain, status, ...(weak.length ? { weak_links: weak } : {}) });
   }
   const proven = domains.filter(d => d.status === "proven").length;
   return { status: proven > 0 && proven === domains.length ? "proven" : proven > 0 ? "partial" : "none", domains };

@@ -335,11 +335,13 @@ class Deployment:
             self.rehash(e)
             self.entries.append(e)
 
-    def dnssec_status(self, entry):
-        """What the Worker records: the evidence's dnssec.status, or "not recorded"."""
+    def dnssec_domain(self, domain, entry):
+        """What the Worker records: the evidence's dnssec.status (or "not recorded") and its weak links."""
         m = M.EVIDENCE_REF.search(entry.get("details") or "")
         doc = json.loads(self.evidence[m.group(1)]) if m and m.group(1) in self.evidence else {}
-        return (doc.get("dnssec") or {}).get("status", "not recorded")
+        d = doc.get("dnssec") or {}
+        return {"domain": domain, "status": d.get("status", "not recorded"),
+                **({"weak_links": d["weak_links"]} if d.get("weak_links") else {})}
 
     def release_json(self):
         c = self.checkpoints[-1]
@@ -363,7 +365,7 @@ class Deployment:
                 entries.append(d)
             doc = {"fingerprint_sha256": ca["fingerprint_sha256"], "pem": ca["pem"], "entries": entries}
             docs.append(doc)
-            domains = [{"domain": d, "status": self.dnssec_status(e)} for d, e in sorted(latest.items())]
+            domains = [self.dnssec_domain(d, e) for d, e in sorted(latest.items())]
             proven = sum(d["status"] == "proven" for d in domains)
             certs.append({"ca_id": ca["id"], "fingerprint_sha256": ca["fingerprint_sha256"],
                           "fingerprint_sha512": ca["fingerprint_sha512"], "subject": ca["subject"],

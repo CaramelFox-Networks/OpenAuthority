@@ -254,7 +254,11 @@
                           "type": "string"
                         },
                         "status": {
-                          "type": "string"
+                          "type": "string",
+                          "description": "proven, weak (validates, but the domain's own zones use a weak algorithm), unsigned, unsupported, invalid, or not recorded"
+                        },
+                        "weak_links": {
+                          "$ref": "#/$defs/weakLinks"
                         }
                       }
                     }
@@ -366,6 +370,26 @@
         "ml-dsa-65": {
           "type": "string",
           "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
+    },
+    "weakLinks": {
+      "type": "array",
+      "description": "The chain's weak links (src/dnssec.ts): zones that use RSA/SHA-1, ECDSA P-256, an RSA key under 2048 bits, or only a SHA-1 DS. A zone below the TLD makes the domain weak; the TLD or root is a warning only.",
+      "items": {
+        "type": "object",
+        "required": [
+          "zone",
+          "problem"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "zone": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          }
         }
       }
     }
