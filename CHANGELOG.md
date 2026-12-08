@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 3.1.0 — 2026-12-08
+
+Probation now restarts in two cases, and the log rules, the Worker and the monitor agree on both: a CA revoked for
+failed checks can be re-verified by uploading its certificate again (so a DNS or RDAP outage no longer means
+reissuing it), and a CA that reissues while still on probation starts it over. An active CA that reissues keeps its
+standing. Both restarts are part of the public eligibility rules, so anyone can check them from the log.
+
 ### Added
 - **A CA revoked for failed checks can be re-verified** by uploading the same certificate again, so a temporary cause
   such as a DNS or RDAP outage no longer means reissuing it. Every check runs again as for a new CA, and if they all
