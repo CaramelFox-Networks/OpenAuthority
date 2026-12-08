@@ -153,6 +153,19 @@ class Transition(unittest.TestCase):
         self.assertEqual(detail, "the log's hybrid keys changed")
         self.assertIn("Checkpoints: Every hybrid signature verifies with the pinned hybrid keys", failed(rep))
 
+    def test_keys_pinned_before_the_log_uses_them_only_warn(self):
+        dep = Deployment(n_entries=14)
+        recent(dep)
+        dep.start_hybrid()
+        ep = dep.epochs()
+        dep.hybrid = None   # pinned, but the secrets aren't set yet: nothing hybrid-signed
+        rep = M.run(M.OpenAuthorityAPI("https://oa.test/api", dep.transport()), None, ep, {}, rekor=False, seed=1,
+                    live_dns=False)
+        self.assertEqual(failed(rep), [], rep.text())
+        w = next(c for c in rep.checks if c.label == "The pinned hybrid keys are in use")
+        self.assertTrue(w.warn_only)
+        self.assertNotIn("Hybrid log keys equal the pinned keys in known-epochs.json", labels(rep))
+
     def test_pinned_keys_the_log_doesnt_serve(self):
         dep = transitioned(release=False)
         ep = dep.epochs()

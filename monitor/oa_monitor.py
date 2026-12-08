@@ -1320,7 +1320,12 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
     key_pub = keys.p256
     served = snap.key_info.get("logKeys") or None
     pins = epochs.get("log_keys")
-    if served or pins:
+    if pins and not served and key_transition(snap.checkpoints) is None:
+        # Pinned ahead of the transition (docs/LOG_KEYS.md: pin first, then set the secrets)
+        R.add(S, "The pinned hybrid keys are in use", False,
+              "known-epochs.json pins hybrid keys the log doesn't serve yet; nothing is signed with them so far",
+              warn_only=True)
+    elif served or pins:
         same = bool(served and pins) and all(served.get(k, {}).get("publicKey") == pins.get(k) for k in ("ed25519", "ml-dsa-65"))
         R.add(S, "Hybrid log keys equal the pinned keys in known-epochs.json", same,
               "" if same else "the log serves hybrid keys known-epochs.json doesn't pin" if served and not pins
