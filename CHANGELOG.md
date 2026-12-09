@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 3.2.0 — 2026-12-09
+
+A native verify-and-install client for Linux, macOS and Windows, a written protocol specification, runbooks, and DNS
+queries retried with backoff. Evidence entries can now record `attempts`; nothing else changes in the API, the log or
+its rules.
 
 ### Added
 - **DNS queries are retried with backoff** (roadmap #4). A resolver that answers SERVFAIL, times out, can't be reached
