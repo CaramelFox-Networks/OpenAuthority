@@ -6,6 +6,8 @@ export default defineConfig({
     include: ["tests/**/*.ts"],
     // Shared test utilities, not test suites
     exclude: ["tests/helpers/**", "node_modules/**"],
+    // No test reaches the network (see the file)
+    setupFiles: ["tests/helpers/no-network.ts"],
 
     coverage: {
       provider: "v8",
