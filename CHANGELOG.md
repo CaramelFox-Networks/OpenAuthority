@@ -15,6 +15,13 @@
   How soon a change reaches a release is unchanged. A run from a cron that isn't one of these (a manual trigger) runs
   every step. A failing step's Discord alert now says it is retried on its next scheduled run.
 
+### Fixed
+- **Tests no longer reach the network.** The re-enrollment and forged-key tests created checkpoints without
+  stubbing `fetch`, so every run of the suite (including each CI run) submitted about 30 entries to the public
+  Rekor log, which is permanent, and waited on Rekor and the timestamp service. Whenever either was slow, those tests
+  timed out. A test setup file (`tests/helpers/no-network.ts`) now makes any request a test hasn't stubbed fail at
+  once; `tests/no-network.ts` checks that.
+
 ## 3.2.0 — 2026-12-09
 
 A native verify-and-install client for Linux, macOS and Windows, a written protocol specification, runbooks, and DNS
