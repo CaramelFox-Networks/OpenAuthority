@@ -122,8 +122,8 @@ export default {
     }
   },
 
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runCron(env));
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runCron(env, event.cron));
   },
 
   /** Per-CA checks queued by the cron job (VERIFY_QUEUE). A failed check is retried by the queue. */

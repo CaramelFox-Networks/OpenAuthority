@@ -40,8 +40,8 @@ same vectors (`key_policy` in [`conformance/certificates.json`](../conformance/c
   Certificate's key or signature algorithm is not accepted: ECDSA P-256 keys are not accepted (use P-384).
   ```
 
-- **CAs already in the store** are held to it too. The constraint re-evaluation runs first on every cron run
-  (`src/jobs/reevaluate-constraints.ts`). It re-parses each CA under the current policy, and a CA that no longer
+- **CAs already in the store** are held to it too. The constraint re-evaluation runs every hour, before
+  promotion (`src/jobs/reevaluate-constraints.ts`). It re-parses each CA under the current policy, and a CA that no longer
   passes is revoked, with the reason in the log (`certificate_revoked`). If the policy is later relaxed so it passes
   again, the same job reinstates it. Uploading its certificate again doesn't: that only re-verifies a CA revoked for
   failed checks.

@@ -8,7 +8,7 @@
 import { readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { createHash, X509Certificate } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { startWorker, execSqlFile, signingKeys, outboundLog, txtForCAs, expect, finish, LIVE } from "./harness.mjs";
+import { startWorker, execSqlFile, signingKeys, outboundLog, txtForCAs, expect, finish, LIVE, runCron } from "./harness.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const repo = new URL("..", import.meta.url).pathname;
@@ -95,7 +95,7 @@ expect("Every DNS check has evidence whose SHA-256 matches its log entry",
 
 // Cron: genesis checkpoint + first release (both CAs are probationary: empty release)
 const worker = await mf.getWorker();
-await worker.scheduled({ cron: "*/30 * * * *", scheduledTime: new Date() });
+await runCron(worker);
 const th = JSON.parse((await get("/api/transparency/tree-head")).text);
 const exp = JSON.parse((await get("/api/export?format=json")).text);
 const pk = JSON.parse((await get("/api/public-key")).text);
@@ -116,7 +116,7 @@ writeFileSync(state + "fresh-epochs.json", JSON.stringify({
 }, null, 2));
 
 // A second run with nothing new must not create a checkpoint or release
-await worker.scheduled({ cron: "*/30 * * * *", scheduledTime: new Date() });
+await runCron(worker);
 out.afterCron2 = (await db.prepare("SELECT (SELECT COUNT(*) FROM transparency_checkpoints) AS checkpoints, (SELECT COUNT(*) FROM trust_store_releases) AS releases").first());
 expect("A second cron run with nothing new adds no checkpoint or release",
   out.afterCron2.checkpoints === 1 && out.afterCron2.releases === 1, out.afterCron2);

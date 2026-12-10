@@ -9,7 +9,7 @@
 import { writeFileSync, readFileSync, rmSync, mkdirSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
-import { startWorker, execSqlFile, signingKeys, outboundLog, txtForCAs, expect, finish, LIVE } from "./harness.mjs";
+import { startWorker, execSqlFile, signingKeys, outboundLog, txtForCAs, expect, finish, LIVE, runCron } from "./harness.mjs";
 
 const here = new URL(".", import.meta.url).pathname;
 const repo = new URL("..", import.meta.url).pathname;
@@ -203,7 +203,7 @@ expect("The tree head is production's latest checkpoint", out.beforeCron.treeHea
 // ============================================================
 
 const worker = await mf.getWorker();
-await worker.scheduled({ cron: "*/30 * * * *", scheduledTime: new Date() });
+await runCron(worker);
 
 const exp = await get("/api/export?format=json");
 const newEntries = (await db.prepare("SELECT tree_position, check_type, target, success, details FROM verification_log WHERE tree_position >= ? ORDER BY tree_position").bind(n).all()).results;

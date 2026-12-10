@@ -46,16 +46,19 @@ bucket_name = "openauthority-tlog"
 binding = "BACKUP_BUCKET"
 bucket_name = "openauthority-backups"
 
-# Cron trigger for periodic verification (runs every half hour)
+# Cron triggers
 [triggers]
-crons = ["*/30 * * * *"]
+# Three schedules, set apart so they never fire together (src/jobs/cron.ts, SCHEDULES):
+# the log every 30 minutes, housekeeping hourly at :15, the consistency proof backfill
+# every 6 hours at :45
+crons = ["*/30 * * * *", "15 * * * *", "45 */6 * * *"]
 
 [vars]
 TIMESTAMP_SERVICE_URL = "http://timestamp.digicert.com"
 # The tlog mirror's checkpoint origin: its URL without the scheme
 TLOG_ORIGIN = "tlog.openauthority.dev"
-# Name constraint re-evaluation (src/jobs/reevaluate-constraints.ts) runs on
-# every cron tick and, by default, revokes or returns to probation any CA whose
+# Name constraint re-evaluation (src/jobs/reevaluate-constraints.ts) runs
+# hourly and, by default, revokes or returns to probation any CA whose
 # stored state does not match its certificate. Set to "report" to only log
 # what it would change (e.g. for a first deploy).
 # CONSTRAINT_REEVALUATION_MODE = "report"

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **The cron job runs on three schedules** instead of every step every 30 minutes, set apart so they never fire
+  together (`wrangler.toml`, `SCHEDULES` in `src/jobs/cron.ts`):
+  - every 30 minutes, at :00 and :30, the log: the CAs that are due are checked, then new entries are
+    checkpointed, anchored, released and mirrored;
+  - hourly at :15, housekeeping: stored constraints are re-derived before anything is promoted, rate-limit
+    counters are pruned, and the daily backup carries on;
+  - every 6 hours at :45, the consistency proof backfill, which reads every checkpoint and only has work after a
+    format change.
+
+  How soon a change reaches a release is unchanged. A run from a cron that isn't one of these (a manual trigger) runs
+  every step. A failing step's Discord alert now says it is retried on its next scheduled run.
+
 ## 3.2.0 — 2026-12-09
 
 A native verify-and-install client for Linux, macOS and Windows, a written protocol specification, runbooks, and DNS

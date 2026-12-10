@@ -31,8 +31,8 @@ npx wrangler d1 time-travel restore openauthority-db --timestamp=2026-12-05T03:0
 # or: --bookmark=<bookmark from info>
 ```
 
-To undo a restore, restore again to the bookmark `info` printed before it. Pause the cron trigger first (remove
-`[triggers]` and deploy, or disable it in the dashboard) so nothing writes during the restore, and turn it back on
+To undo a restore, restore again to the bookmark `info` printed before it. Pause the cron triggers first (remove
+`[triggers]` and deploy, or disable them in the dashboard) so nothing writes during the restore, and turn them back on
 afterwards.
 
 Afterwards:
@@ -44,7 +44,7 @@ Afterwards:
 
 ## The daily export
 
-With `BACKUP_BUCKET` bound (`wrangler.toml`), the first cron run of each UTC day writes:
+With `BACKUP_BUCKET` bound (`wrangler.toml`), the first hourly housekeeping run of each UTC day (at :15) writes:
 
 ```
 backups/<YYYY-MM-DD>/<table>.ndjson.gz   one JSON object per row; R2 metadata: rows, sha256
@@ -53,7 +53,7 @@ backups/<YYYY-MM-DD>/manifest.json       written last: each table's CREATE state
 ```
 
 A day without `manifest.json` is incomplete. Each run stops starting new tables after 20 seconds, and the next run
-(30 minutes later) carries on with the tables still missing. A failed export shows as the `backup` step at
+(an hour later) carries on with the tables still missing. A failed export shows as the `backup` step at
 `/api/health` and is posted to Discord like any other step.
 
 Each table is compressed in the Worker's memory before it is written, so a single table can be at most a few tens of

@@ -13,6 +13,19 @@ const { ProxyAgent, fetch: ufetch } = require("undici");
 const compatibilityDate = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8")
   .match(/^compatibility_date\s*=\s*"([^"]+)"/m)[1];
 
+// The Worker's cron triggers. A "cron run" here fires every one, housekeeping first, then the log, then the
+// backfill: the order of the single schedule they replaced, so promotions reach the same run's checkpoint
+const crons = JSON.parse(readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8").match(/^crons = (\[.*\])$/m)[1]);
+const CRON_ORDER = ["15 * * * *", "*/30 * * * *", "45 */6 * * *"];
+if (JSON.stringify([...crons].sort()) !== JSON.stringify([...CRON_ORDER].sort())) {
+  throw new Error(`wrangler.toml's crons ${JSON.stringify(crons)} are not the ones e2e/harness.mjs runs`);
+}
+
+/** Fire every cron trigger, as production does over the course of a few hours. */
+export async function runCron(worker) {
+  for (const cron of CRON_ORDER) await worker.scheduled({ cron, scheduledTime: new Date() });
+}
+
 export const ALLOWED_OUTBOUND = new Set(["cloudflare-dns.com", "dns.google", "dns.quad9.net"]);
 export const outboundLog = [];
 
