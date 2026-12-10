@@ -31,7 +31,7 @@ import { errorMessage } from "../utils/errors";
 //   - accepted CAs that left a whole name type unconstrained (e.g. DNS-only
 //     CAs that did not exclude IP addresses).
 //
-// It runs on every cron tick, so it also catches future drift between the
+// It runs hourly, before promotion, so it also catches future drift between the
 // stored columns and the certificate (e.g. direct database edits).
 //
 // Outcomes per non-revoked CA:

@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { appendAt, insertCA, signingKeys, HOUR } from "../helpers/log";
 import { recordStep, cronStatus, checkCheckpointFreshness, CHECKPOINT_STALE_HOURS } from "../../src/jobs/cron-status";
-import { runCron } from "../../src/jobs/cron";
+import { runCron, SCHEDULES } from "../../src/jobs/cron";
+import { readFileSync } from "node:fs";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { sendCronAlert } from "../../src/notifications";
 import worker from "../../src/index";
@@ -61,11 +62,56 @@ describe("cron step status", () => {
     expect(console.error).toHaveBeenCalledWith("Discord notification failed:", expect.any(Error));
   });
 
-  it("every cron run records each step", async () => {
+  it("a run of no known schedule runs and records every step", async () => {
     await runCron(env);
     const steps = (await cronStatus(env)).map(s => s.step);
     expect(steps).toEqual(expect.arrayContaining(["validate", "checkpoint", "retry anchors", "checkpoint freshness"]));
     expect(steps).toHaveLength(11);
+    db = createTestD1();
+    env = { ...env, DB: db };
+    await runCron(env, "* * * * *");
+    expect(await cronStatus(env)).toHaveLength(11);
+  });
+});
+
+describe("cron schedules", () => {
+  const stepsOf = async (cron: string) => {
+    db = createTestD1();
+    env = { ...env, DB: db };
+    await runCron(env, cron);
+    return (await cronStatus(env)).map(s => s.step).sort();
+  };
+
+  it("each schedule runs only its own steps, and together they run every step once", async () => {
+    const log = await stepsOf("*/30 * * * *");
+    const hourly = await stepsOf("15 * * * *");
+    const sixHourly = await stepsOf("45 */6 * * *");
+    expect(log).toEqual(["checkpoint", "checkpoint freshness", "publish release", "retry anchors", "tlog mirror", "validate"]);
+    expect(hourly).toEqual(["backup", "promote", "prune rate limits", "reevaluate constraints"]);
+    expect(sixHourly).toEqual(["backfill consistency proofs"]);
+    expect(new Set([...log, ...hourly, ...sixHourly]).size).toBe(11);
+  });
+
+  it("re-derives constraints before it promotes", async () => {
+    await runCron(env, "15 * * * *");
+    expect(console.error).not.toHaveBeenCalled();
+    const ran = (db.raw.prepare("SELECT step FROM cron_status ORDER BY rowid").all() as any[]).map(r => r.step);
+    expect(ran.indexOf("reevaluate constraints")).toBeLessThan(ran.indexOf("promote"));
+  });
+
+  it("wrangler.toml triggers exactly the schedules the code knows, at different minutes", () => {
+    const toml = readFileSync(new URL("../../wrangler.toml", import.meta.url), "utf8");
+    const crons = JSON.parse(toml.match(/^crons = (\[.*\])$/m)![1]);
+    expect(crons).toEqual(Object.keys(SCHEDULES));
+    const minutes = crons.map((c: string) => c.split(" ")[0]);
+    expect(new Set(minutes).size).toBe(minutes.length);
+  });
+
+  it("the scheduled handler runs the schedule that fired", async () => {
+    let job: Promise<unknown> | undefined;
+    await worker.scheduled({ cron: "45 */6 * * *" } as any, env, { waitUntil: (p: Promise<unknown>) => { job = p; } } as any);
+    await job;
+    expect((await cronStatus(env)).map(s => s.step)).toEqual(["backfill consistency proofs"]);
   });
 });
 

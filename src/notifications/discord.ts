@@ -161,7 +161,7 @@ export async function sendCronAlert(
     title: failed ? `🛠️ Cron step failing: ${step}` : `✅ Cron step recovered: ${step}`,
     color: failed ? RED : GREEN,
     description: failed
-      ? `The step failed and is retried every cron run (30 minutes). Recovery will be posted.\n` +
+      ? `The step failed and is retried on its next scheduled run. Recovery will be posted.\n` +
         `**Error:** ${escapeMarkdown(detail).slice(0, 1000)}`
       : `Succeeded again ${detail}.`,
     timestamp: new Date().toISOString(),

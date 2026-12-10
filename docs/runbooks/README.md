@@ -39,7 +39,7 @@ was rewritten or restored too far back. Never delete it during an incident.
 Stop the log from changing, while keeping it readable:
 
 1. **Pause cron** (checkpoints, releases, scheduled checks, backups): Workers & Pages → `openauthority-api` →
-   Settings → Trigger Events → disable the cron trigger. Or remove `[triggers]` from `wrangler.toml` and
+   Settings → Trigger Events → disable all three cron triggers. Or remove `[triggers]` from `wrangler.toml` and
    `npx wrangler deploy`.
 2. **Pause the check queue**, so checks already queued don't run:
 
@@ -55,7 +55,7 @@ Stop the log from changing, while keeping it readable:
    ```
 
 Unfreeze in reverse order: delete the WAF rule, `npx wrangler queues resume-delivery openauthority-verify`, then
-re-enable the cron trigger. Each paused cron step catches up on its first run.
+re-enable the cron triggers. Each paused cron step catches up on its first run.
 
 To take the Worker off the internet entirely (for example, if the Worker itself is the problem), remove its route
 in Workers & Pages → `openauthority-api` → Settings → Domains & Routes. The website and the tlog mirror stay up.

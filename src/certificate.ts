@@ -145,7 +145,7 @@ export async function assertSelfSignedRoot(cert: x509.X509Certificate): Promise<
 /**
  * The CA's key and signature algorithm must be ones the trust store accepts
  * (src/certificates/key-policy.ts, docs/CA_POLICY.md). Stored CAs are held to
- * it too: the constraint re-evaluation job re-parses them on every cron run.
+ * it too: the constraint re-evaluation job re-parses them every hour.
  */
 export function assertKeyPolicy(der: ArrayBuffer): void {
   const problem = caKeyPolicyProblem(der);
@@ -434,7 +434,7 @@ export function assertConstraintsBoundAllNameTypes(nc: NameConstraints): void {
 // ============================================================
 //
 // Stored certificates are parsed over and over: the constraint re-evaluation
-// re-checks every CA on each cron run, and releases and the certificate API
+// re-checks every CA every hour, and releases and the certificate API
 // read each CA's profile. Parsing is a pure function of the certificate and
 // this code (the self-signature check ignores validity dates), so results,
 // failures included, are kept for the life of the isolate, keyed by the PEM

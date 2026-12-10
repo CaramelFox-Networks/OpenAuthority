@@ -37,8 +37,8 @@ The release also requires that the stored PEM hashes to the CA's recorded finger
 the leaves of the signed tree. CAs the database lists as active but that fail are recorded, with the reason, in the
 release's `excluded` list (shown under `_meta.excluded` in the JSON export).
 
-Because only checkpointed entries count, a change reaches the trust store at the next checkpoint (within one cron
-run, 30 minutes).
+Because only checkpointed entries count, a change reaches the trust store at the next checkpoint: after 100 new entries or
+an hour, whichever comes first, checked every 30 minutes.
 
 ### Re-enrolled CAs
 

@@ -18,8 +18,45 @@ import { runBackup } from "./backup";
 import { runTlogMirror } from "./tlog-mirror";
 import { recordStep, checkCheckpointFreshness } from "./cron-status";
 
-export async function runCron(env: Env): Promise<void> {
-  console.log("Executing cron tasks...");
+// ============================================================
+// SCHEDULES
+// ============================================================
+//
+// The steps run on three schedules (wrangler.toml [triggers]), set apart so
+// they never fire together:
+//
+//   - every 30 minutes, the log: check the CAs that are due, checkpoint new
+//     entries, anchor, release and mirror them. Each is a no-op when there is
+//     nothing to do, and new entries reach a checkpoint and a release within
+//     CHECKPOINT_INTERVAL_HOURS.
+//   - hourly at :15, housekeeping: re-derive stored constraints, then promote
+//     (in that order, so nothing is promoted on stale constraints), prune
+//     rate-limit counters, and the daily backup (which carries on where an
+//     earlier run stopped, and is one bucket lookup once the day is done).
+//   - every 6 hours at :45: backfill consistency proofs. createCheckpoint
+//     stores each checkpoint's proof, so this only has work after a format
+//     change, but it reads every checkpoint.
+//
+// A run whose cron isn't one of these (a manual trigger, an old config) runs
+// every step, as a single schedule did before.
+
+export type Schedule = "log" | "hourly" | "six-hourly";
+
+/** wrangler.toml's crons, and what each runs. A test keeps the two in step. */
+export const SCHEDULES: Record<string, Schedule> = {
+  "*/30 * * * *": "log",
+  "15 * * * *": "hourly",
+  "45 */6 * * *": "six-hourly"
+};
+
+/**
+ * Run the steps for the cron that fired (event.cron), or every step when it is
+ * not one of SCHEDULES or not given.
+ */
+export async function runCron(env: Env, cron?: string): Promise<void> {
+  const schedule = cron !== undefined ? SCHEDULES[cron] : undefined;
+  const runs = (s: Schedule) => schedule === undefined || schedule === s;
+  console.log(`Executing cron tasks (${schedule ?? "all steps"})...`);
   try {
     await ensureSchema(env);   // tables and columns the steps below read
   } catch (e) {
@@ -43,39 +80,47 @@ export async function runCron(env: Env): Promise<void> {
     }
   }
 
-  // 1. Re-derive name constraints from each stored certificate and fail closed
-  //    on any mismatch, before anything can be promoted on stale constraints.
-  await step("reevaluate constraints", () => reevaluateStoredConstraints(env));
+  if (runs("hourly")) {
+    // Re-derive name constraints from each stored certificate and fail closed
+    // on any mismatch, before anything can be promoted on stale constraints.
+    await step("reevaluate constraints", () => reevaluateStoredConstraints(env));
 
-  // 2. Promote CAs that completed probation.
-  await step("promote", () => promoteEligibleCertificates(env));
+    // Promote CAs that completed probation (released by the next log run).
+    await step("promote", () => promoteEligibleCertificates(env));
+  }
 
-  // 3. Re-verify DNS / RDAP for CAs that are due.
-  await step("validate", () => runValidator(env));
+  if (runs("log")) {
+    // Re-verify DNS / RDAP for CAs that are due.
+    await step("validate", () => runValidator(env));
 
-  // 4. Checkpoint everything logged above (sign, anchor in Rekor, timestamp).
-  await step("checkpoint", () => runCheckpointMaintenance(env));
+    // Checkpoint everything logged above (sign, anchor in Rekor, timestamp).
+    await step("checkpoint", () => runCheckpointMaintenance(env));
 
-  // 4b. Retry anchors that failed earlier (Rekor or the timestamp service was down).
-  await step("retry anchors", () => runAnchorRetry(env));
+    // Retry anchors that failed earlier (Rekor or the timestamp service was down).
+    await step("retry anchors", () => runAnchorRetry(env));
 
-  // 5. Publish the trust store release for the latest checkpoint.
-  await step("publish release", () => publishLatestRelease(env));
+    // Publish the trust store release for the latest checkpoint.
+    await step("publish release", () => publishLatestRelease(env));
 
-  // 5b. Publish the log to the static tlog mirror, up to the latest checkpoint (if TLOG_BUCKET is bound).
-  await step("tlog mirror", () => runTlogMirror(env));
+    // Publish the log to the static tlog mirror, up to the latest checkpoint (if TLOG_BUCKET is bound).
+    await step("tlog mirror", () => runTlogMirror(env));
 
-  // 6. Fill in / regenerate consistency proofs between checkpoints.
-  await step("backfill consistency proofs", () => backfillConsistencyProofs(env));
+    // Alert if log entries have waited too long for a checkpoint.
+    await step("checkpoint freshness", () => checkCheckpointFreshness(env));
+  }
 
-  // 7. Drop upload rate-limit counters from windows that have ended.
-  await step("prune rate limits", () => pruneRateLimits(env));
+  if (runs("six-hourly")) {
+    // Fill in / regenerate consistency proofs between checkpoints.
+    await step("backfill consistency proofs", () => backfillConsistencyProofs(env));
+  }
 
-  // 8. Alert if log entries have waited too long for a checkpoint.
-  await step("checkpoint freshness", () => checkCheckpointFreshness(env));
+  if (runs("hourly")) {
+    // Drop upload rate-limit counters from windows that have ended.
+    await step("prune rate limits", () => pruneRateLimits(env));
 
-  // 9. Export every table to the private backup bucket, once a day (if BACKUP_BUCKET is bound).
-  await step("backup", () => runBackup(env));
+    // Export every table to the private backup bucket, once a day (if BACKUP_BUCKET is bound).
+    await step("backup", () => runBackup(env));
+  }
 
   console.log("Cron tasks finished...");
 }
