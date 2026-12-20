@@ -2,9 +2,9 @@
 # implementation to build test messages and signed zones, Hypothesis for property-based tests, and mutmut (which runs
 # the tests with pytest) for mutation testing. The monitor itself needs only requirements.txt.
 -r requirements.txt
-coverage==7.17.5
+coverage==7.18.0
 dnspython==2.9.2
 ruff==0.17.6
-hypothesis==6.170.17
-mutmut==3.8.1
+hypothesis==6.170.29
+mutmut==3.10.0
 pytest==9.2.0
