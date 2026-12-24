@@ -9,26 +9,127 @@ package jcs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 )
 
-// Decode parses JSON keeping numbers as json.Number.
+// maxDepth is how deeply arrays and objects may be nested; nothing read here comes near it.
+const maxDepth = 100
+
+// Decode parses JSON keeping numbers as json.Number. It refuses an object with the same key twice:
+// parsers differ on which one counts.
 func Decode(data []byte) (any, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	var v any
-	if err := d.Decode(&v); err != nil {
+	v, err := decode(d, 0)
+	if err != nil {
 		return nil, err
 	}
-	if d.More() {
-		return nil, fmt.Errorf("trailing data after JSON value")
+	if _, err := d.Token(); err != io.EOF {
+		return nil, errors.New("trailing data after JSON value")
 	}
 	return v, nil
+}
+
+func decode(d *json.Decoder, depth int) (any, error) {
+	if depth > maxDepth {
+		return nil, errors.New("JSON is nested too deeply")
+	}
+	tok, err := d.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch tok {
+	case json.Delim('['):
+		out := []any{}
+		for d.More() {
+			v, err := decode(d, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		}
+		_, err = d.Token()
+		return out, err
+	case json.Delim('{'):
+		out := map[string]any{}
+		for d.More() {
+			k, err := d.Token()
+			if err != nil {
+				return nil, err
+			}
+			key := k.(string) // the decoder accepts nothing else here
+			if _, seen := out[key]; seen {
+				return nil, fmt.Errorf("the key %q appears twice in an object", key)
+			}
+			if out[key], err = decode(d, depth+1); err != nil {
+				return nil, err
+			}
+		}
+		_, err = d.Token()
+		return out, err
+	}
+	return tok, nil
+}
+
+// Into fills a struct from a value Decode returned, by exact key names. encoding/json alone also
+// takes a key that differs in case ("Success", or one with U+017F for "s"), so a document could show it
+// one value and everyone who hashes or reads it by its real keys another.
+func Into(v, out any) error {
+	text, err := Canonical(known(v, reflect.TypeOf(out)))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(text, out)
+}
+
+var unmarshaler = reflect.TypeFor[json.Unmarshaler]()
+
+// known is v without the object keys that no field of t is named after.
+func known(v any, t reflect.Type) any {
+	if t.Implements(unmarshaler) || reflect.PointerTo(t).Implements(unmarshaler) {
+		return v
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return known(v, t.Elem())
+	case reflect.Slice:
+		if list, ok := v.([]any); ok {
+			out := make([]any, len(list))
+			for i, e := range list {
+				out[i] = known(e, t.Elem())
+			}
+			return out
+		}
+	case reflect.Struct:
+		if obj, ok := v.(map[string]any); ok {
+			out := map[string]any{}
+			for i := range t.NumField() {
+				name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+				if e, ok := obj[name]; ok && name != "" && name != "-" {
+					out[name] = known(e, t.Field(i).Type)
+				}
+			}
+			return out
+		}
+	}
+	return v
+}
+
+// MustDecode is Decode for JSON this program wrote.
+func MustDecode(data []byte) any {
+	v, err := Decode(data)
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 // Canonical returns the RFC 8785 serialization of v. v holds what Decode or

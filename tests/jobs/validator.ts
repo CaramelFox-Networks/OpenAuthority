@@ -1,7 +1,8 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
-import { insertCA, appendAt, DAY, HOUR } from "../helpers/log";
+import { insertCA, appendAt, eligibleHistory, signingKeys, DAY, HOUR } from "../helpers/log";
+import { forEachCA } from "../../src/jobs/each-ca";
 import { IMMEDIATE_RECHECK } from "../../src/jobs/reevaluate-constraints";
 import { runValidator, queueVerification, checkOverdueChecks, INLINE_BATCH, OVERDUE_GRACE_HOURS } from "../../src/jobs/validator";
 import worker from "../../src/index";
@@ -39,6 +40,44 @@ async function dueCA(opts: { status?: string; dns?: string[]; ip?: string[]; fai
 }
 const row = (id: number) => db.raw.prepare("SELECT * FROM certificate_authorities WHERE id = ?").get(id) as any;
 const log = () => db.raw.prepare("SELECT check_type, target, success, details FROM verification_log ORDER BY tree_position").all() as any[];
+
+describe("a CA whose check fails to run", () => {
+  it("doesn't keep the others from theirs, and is reported", async () => {
+    const [a, b, c] = [await dueCA({ dns: ["a.example"], serial: "0a" }), await dueCA({ dns: ["b.example"], serial: "0b" }),
+                       await dueCA({ dns: ["c.example"], serial: "0c" })];
+    vi.mocked(verifyDNSTXT).mockImplementation(async (d: string) => {
+      if (d === "b.example") throw new Error("too long for a log entry");
+      return dnsOK(d) as any;
+    });
+    // (an error that isn't caught as a failed check: the row's names can't be read)
+    db.raw.prepare("UPDATE certificate_authorities SET name_constraints_dns = 'x' WHERE id = ?").run(b.id);
+    await expect(runValidator(env)).rejects.toThrow(new RegExp(`^Verification failed for 1 CA\\(s\\): CA ${b.id}: `));
+    expect(row(a.id).successful_verification_count).toBe(1);
+    expect(row(c.id).successful_verification_count).toBe(1);
+  });
+
+  it("nor from their promotion", async () => {
+    const env2 = { ...env, ...(await signingKeys()) };
+    const cas = [];
+    for (const serial of ["0a", "0b"]) {
+      const ca = await insertCA(db, { status: "probationary", serial, dns: `x${serial}.example` });
+      await eligibleHistory(env2, ca, new Date(), { promote: false });
+      db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 28, created_at = ? WHERE id = ?")
+        .run(new Date(Date.now() - 10 * DAY).toISOString(), ca.id);
+      cas.push(ca);
+    }
+    // The first one's update fails every time
+    db.raw.exec(`CREATE TRIGGER refuse BEFORE UPDATE OF status ON certificate_authorities WHEN OLD.id = ${cas[0].id}
+                 BEGIN SELECT RAISE(ABORT, 'too long'); END`);
+    await expect(promoteEligibleCertificates(env2)).rejects.toThrow(new RegExp(`^Promotion failed for 1 CA\\(s\\): CA ${cas[0].id}: `));
+    expect([row(cas[0].id).status, row(cas[1].id).status]).toEqual(["probationary", "active"]);
+  });
+
+  it("names five failures at most", async () => {
+    await expect(forEachCA("Work", Array.from({ length: 7 }, (_, i) => ({ id: i + 1 })), async () => { throw new Error("no"); }))
+      .rejects.toThrow("Work failed for 7 CA(s): CA 1: no; CA 2: no; CA 3: no; CA 4: no; CA 5: no; ...");
+  });
+});
 
 describe("periodic validator", () => {
   it("does nothing when no CA is due", async () => {

@@ -5,10 +5,14 @@ import * as x509 from "@peculiar/x509";
 import { canonicalizeJSON, sha256 } from "../src/utils";
 import { computeLeafHash, buildMerkleTree, generateInclusionProof, generateConsistencyProof, verifyInclusionProof } from "../src/merkle";
 import { canonicalEntry, evaluateEligibility, replayStatus } from "../src/trust/log-eligibility";
+import { coverageProblem } from "../src/trust/coverage";
 import { buildPemBundle, trustPurposes } from "../src/trust/release";
 import { certificateProfile, constraintBroadenings, parseNameConstraints } from "../src/certificate";
 import { verifyCheckpointNote } from "../src/merkle/note";
 import { caKeyPolicyProblem } from "../src/certificates/key-policy";
+import { readCertificateForm } from "../src/certificates/form";
+import { recordMatches, TXT_RECORD_PREFIX } from "../src/verification/dns-txt";
+import { parseDNSTXTResponse } from "../src/verification/dns-wire";
 import { appendLeavesStatements } from "../src/merkle/store";
 import { runTlogMirror } from "../src/jobs/tlog-mirror";
 import { createTestD1 } from "./helpers/d1";
@@ -92,6 +96,13 @@ describe("conformance: certificates", () => {
     });
   }
 
+  for (const c of v.subjects) {
+    it(`subject: ${c.name}`, () => {
+      const form = readCertificateForm(Buffer.from(c.pem.split("\n").filter((l: string) => !l.startsWith("-----")).join(""), "base64"));
+      expect("problem" in form ? null : form.subject).toBe(c.subject);
+    });
+  }
+
   for (const c of v.key_policy) {
     it(`key policy: ${c.name}`, () => {
       expect(caKeyPolicyProblem(new x509.X509Certificate(c.pem).rawData)).toBe(c.problem);
@@ -105,6 +116,32 @@ describe("conformance: certificates", () => {
   it("the PEM bundle a release's contentHash covers", async () => {
     expect(await sha256(buildPemBundle(v.pem_bundle.certificates))).toBe(v.pem_bundle.content_hash);
   });
+});
+
+describe("conformance: the names a certificate may issue for", () => {
+  const v = load("coverage.json");
+  const pem: Record<string, string> = Object.fromEntries(v.certificates.map((c: any) => [c.name, c.pem]));
+  for (const c of v.cases) {
+    it(c.name, () => {
+      const problem = coverageProblem(pem[c.certificate], c.entries);
+      expect(problem === null, String(problem)).toBe(c.covered);
+    });
+  }
+});
+
+describe("conformance: TXT records", () => {
+  const v = load("txt-records.json");
+  const fingerprint = v.expected_record.slice(TXT_RECORD_PREFIX.length);
+  for (const c of v.cases) {
+    it(c.name, () => {
+      // The record as the only answer to a question for the root's TXT records
+      const rdata = Buffer.from(c.rdata, "hex");
+      const head = Buffer.from("000081800001000100000000000010000100001000010000003c", "hex");
+      const size = Buffer.from([rdata.length >> 8, rdata.length & 0xff]);
+      const { records } = parseDNSTXTResponse(new Uint8Array(Buffer.concat([head, size, rdata])));
+      expect(records.some(r => recordMatches(r, fingerprint))).toBe(c.matches);
+    });
+  }
 });
 
 describe("conformance: tlog-tiles mirror", () => {

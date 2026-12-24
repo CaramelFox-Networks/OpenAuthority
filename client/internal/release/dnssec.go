@@ -11,12 +11,14 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strings"
+	"time"
 
 	"github.com/caramelfox-networks/openauthority/client/internal/dnssec"
 )
 
 // EvidenceRef is how a check's details name its evidence document.
-var EvidenceRef = regexp.MustCompile(`\[evidence sha256:([0-9a-f]{64})\]`)
+var EvidenceRef = regexp.MustCompile(`\[evidence sha256:([0-9a-f]{64})\]$`)
 
 // FetchEvidence returns an evidence document by its SHA-256.
 type FetchEvidence func(sha256hex string) ([]byte, error)
@@ -44,10 +46,34 @@ func DNSSECProblems(certs []Certificate, fetch FetchEvidence, anchors []dnssec.A
 	return problems
 }
 
+// How far a check's evidence may be from its log entry. A round of checks is logged together, once its
+// last name is done, so evidence can be a while older than its entry; it is never newer, clocks aside.
+const evidenceMaxAge = time.Hour
+
+// evidenceBindingProblem says why a document is not the evidence of this DNS check (docs/PROTOCOL.md
+// §8), or "". Signatures in it only show that something was signed: not that it answers this check's
+// question, or answered it then. With an empty fingerprint, the certificate it was looked for is not
+// compared.
+func evidenceBindingProblem(doc *dnssec.Evidence, e Entry, fingerprintSHA512 string) string {
+	if doc.Type != "openauthority-dns-evidence" || doc.Domain != e.Target {
+		return "is for a different check"
+	}
+	if fingerprintSHA512 != "" && doc.ExpectedRecord != "openauthority-ca-sha512="+strings.ToLower(fingerprintSHA512) {
+		return "expects another certificate"
+	}
+	captured, err := ParseTime(doc.CapturedAt)
+	age := mustTime(e.CheckedAt).Sub(captured)
+	if err != nil || age < -clockSkew || age > evidenceMaxAge {
+		return "was not captured when the check was logged"
+	}
+	return ""
+}
+
 func dnssecClaimProblem(c Certificate, evidence map[string][]byte, anchors []dnssec.Anchor) string {
 	claim := c.DNSSEC
 	entries := append([]Entry(nil), c.Entries...)
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].TreePosition < entries[j].TreePosition })
+	identity := identityEntry(entries)
 	latest := map[string]Entry{}
 	for _, e := range entries {
 		if e.CheckType == "dns" && bool(e.Success) {
@@ -99,6 +125,14 @@ func dnssecClaimProblem(c Certificate, evidence map[string][]byte, anchors []dns
 		doc, err := dnssec.ParseEvidence(raw)
 		if err != nil {
 			return fmt.Sprintf("%s: claimed %s, but its evidence can't be read", d.Domain, d.Status)
+		}
+		// (a domain last checked before the certificate was reissued was checked for the certificate it replaced)
+		e, fingerprint := latest[d.Domain], ""
+		if identity != nil && e.TreePosition > identity.TreePosition && ca(e) == ca(*identity) {
+			fingerprint = c.FingerprintSHA512
+		}
+		if why := evidenceBindingProblem(doc, e, fingerprint); why != "" {
+			return fmt.Sprintf("%s: claimed %s, but its evidence %s", d.Domain, d.Status, why)
 		}
 		status, detail, links := dnssec.Assess(doc, anchors)
 		// Evidence from before weak links were recorded counted a weak zone as proven

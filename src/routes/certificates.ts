@@ -21,7 +21,7 @@ class AlreadyInTrustStore extends Error {}
 import { MerkleProof, getInclusionProofForEntry } from "../merkle";
 import { verifyCertificateEligibility, REENROLLED_FROM, lineage, probationStartEntry } from '../trust';
 import { handleReenroll, reenrollInto, adoptionRefusal } from './reenroll';
-import { readCertificate, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
+import { readCertificate, readForm, verifyCertificateConstraints, sameKeyCAs } from './certificate-intake';
 import { handlePrecheck } from './precheck';
 import { reverifyRefusal, reverifyRevoked } from './reverify';
 
@@ -45,7 +45,8 @@ export async function handleUpload(request: Request, env: Env, corsHeaders: Reco
     );
   }
 
-  const formData = await request.formData();
+  const formData = await readForm(request, responseHeaders);
+  if (formData instanceof Response) return formData;
   const read = await readCertificate(formData, responseHeaders);
   if (read instanceof Response) return read;
   const parsed = read;
@@ -311,9 +312,9 @@ export async function handleGetCertificateDetails(
   const historyIds = await lineage(session, Number(id));
   const auditResults = await session.prepare(`
     SELECT * FROM verification_log
-    WHERE ca_id IN (${historyIds.map(() => '?').join(', ')})
+    WHERE ca_id IN (SELECT value FROM json_each(?))
     ORDER BY tree_position DESC
-  `).bind(...historyIds).all<any>();
+  `).bind(JSON.stringify(historyIds)).all<any>();
 
   const successfulVerifications = auditResults.results.filter(
     (log: any) => ['dns', 'whois'].includes(log.check_type) && log.success === 1

@@ -34,8 +34,8 @@ export async function handleAuditLog(
 
   if (caId && /^\d+$/.test(caId)) {
     // A re-enrolled CA's history includes the CAs it was re-enrolled from
-    params.push(...await lineage(session, parseInt(caId)));
-    whereClause = `WHERE vl.ca_id IN (${params.map(() => '?').join(', ')})`;
+    params.push(JSON.stringify(await lineage(session, parseInt(caId))));
+    whereClause = "WHERE vl.ca_id IN (SELECT value FROM json_each(?))";
   }
 
   const countResult = await session.prepare(`SELECT COUNT(*) as total FROM verification_log vl ${whereClause}`)
@@ -86,9 +86,9 @@ async function handleCertificateAuditLog(
   const historyIds = await lineage(env.DB, Number(id));
   const results = await env.DB.prepare(`
     SELECT * FROM verification_log
-    WHERE ca_id IN (${historyIds.map(() => '?').join(', ')})
+    WHERE ca_id IN (SELECT value FROM json_each(?))
     ORDER BY tree_position DESC
-  `).bind(...historyIds).all<any>();
+  `).bind(JSON.stringify(historyIds)).all<any>();
 
   return new Response(
     JSON.stringify({

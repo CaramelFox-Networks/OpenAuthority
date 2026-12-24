@@ -6,12 +6,13 @@
  */
 
 import { Env, CertificateAuthority, ParsedCertificate } from "../types";
-import { RATE_LIMIT_WINDOW_SECONDS, PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS } from "../config";
-import { checkRateLimit } from "../utils";
+import { RATE_LIMIT_WINDOW_SECONDS, PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, MAX_REENROLLMENTS } from "../config";
+import { checkRateLimit, errorMessage } from "../utils";
 import { parseCertificate, constraintBroadenings, publicKeyHex } from "../certificate";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
 import { ensureSchema } from "../db/schema";
-import { readCertificate, verifyCertificateConstraints } from "./certificate-intake";
+import { lineage } from "../trust/release";
+import { readCertificate, readForm, verifyCertificateConstraints } from "./certificate-intake";
 
 // ============================================================
 // CERTIFICATE RE-ENROLLMENT
@@ -62,6 +63,11 @@ export async function adoptionRefusal(env: Env, ca: CertificateAuthority): Promi
   return null;
 }
 
+/** A stored certificate that the present policy refuses: what a new one may be narrower than is not known. */
+export const unreadableCertificate = (id: number, e: unknown) =>
+  `The certificate of CA ${id} no longer meets the trust store's policy, so it can't be replaced: ${errorMessage(e)} ` +
+  "The next policy re-evaluation revokes it. A new CA needs a new key.";
+
 const json = (body: unknown, status: number, headers: Record<string, string>) =>
   new Response(JSON.stringify(body), { status, headers });
 
@@ -74,7 +80,8 @@ export async function handleReenroll(request: Request, env: Env, corsHeaders: Re
       { ...headers, "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS), "X-RateLimit-Remaining": "0" });
   }
 
-  const formData = await request.formData();
+  const formData = await readForm(request, headers);
+  if (formData instanceof Response) return formData;
   const caIdText = String(formData.get("ca_id") ?? "");
   if (!/^\d+$/.test(caIdText)) {
     return json({ error: "ca_id (the id of the CA being re-enrolled) is required" }, 400, headers);
@@ -122,7 +129,15 @@ export async function reenrollInto(
   env: Env, old: CertificateAuthority, next: ParsedCertificate, existing: CertificateAuthority | null,
   headers: Record<string, string>, rateLimitRemaining: number
 ): Promise<Response> {
-  const prev = await parseCertificate(old.pem_data);
+  if ((await lineage(env.DB, old.id)).length > MAX_REENROLLMENTS) {
+    return json({ error: `CA ${old.id} has been re-enrolled ${MAX_REENROLLMENTS} times, the most a CA can be. A new CA needs a new key.` }, 409, headers);
+  }
+  let prev: ParsedCertificate;
+  try {
+    prev = await parseCertificate(old.pem_data);
+  } catch (e) {
+    return json({ error: unreadableCertificate(old.id, e) }, 409, headers);
+  }
   const broadenings = constraintBroadenings(prev.nameConstraints, next.nameConstraints);
   if (broadenings.length > 0) {
     return json({

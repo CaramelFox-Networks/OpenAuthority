@@ -1,8 +1,11 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
+import { makeCertWithForeignSignature, V4_ALL, V6_ALL } from "../helpers/certs";
 import { insertCA, eligibleHistory, signingKeys, TestCA } from "../helpers/log";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
+import { canonicalizeJSON } from "../../src/utils";
+import { createHash } from "node:crypto";
 import {
   buildRelease, buildPemBundle, publishLatestRelease, getLatestRelease, getOrPublishLatestRelease,
   verifyRelease, ReleaseUnavailableError
@@ -141,6 +144,7 @@ describe("offline verification", () => {
     const t = clone(release);
     t.manifest.certificates = Array.from({ length: 500 }, () => t.manifest.certificates[0]);
     t.manifest.certificateCount = 500;
+    t.manifestSha256 = createHash("sha256").update(canonicalizeJSON(t.manifest)).digest("hex");
     expect(await verifyRelease(t)).toEqual({ valid: false, errors: [mismatch] });
     // A document sent twice, one for a certificate that isn't listed, and none at all
     expect(await errorsAfter(r => { r.evidence.push(r.evidence[0]); }, undefined)).toBe(mismatch);
@@ -204,7 +208,44 @@ describe("offline verification", () => {
   });
 
   it("re-checks that the evidence supports inclusion", async () => {
-    expect(await errorsAfter(r => { r.manifest.certificates[0].not_after = "2000-01-01T00:00:00.000Z"; }, undefined))
+    expect(await errorsAfter(r => { r.evidence[0].entries.pop(); }, undefined))
       .toMatch(/evidence does not support inclusion/);
+  });
+
+  it("checks what the manifest says against the certificate, not against itself", async () => {
+    expect(await errorsAfter(r => { r.manifest.certificates[0].not_after = "2099-01-01T00:00:00.000Z"; })).toMatch(/not_after is not the certificate's/);
+    expect(await errorsAfter(r => { r.manifest.certificates[0].subject = "CN=Another"; })).toMatch(/subject is not the certificate's/);
+    // Fractions of a second in not_after are no difference
+    expect(await errorsAfter(r => { r.manifest.certificates[0].not_after = r.manifest.certificates[0].not_after.replace(".000Z", ".999Z"); }))
+      .not.toMatch(/not_after/);
+    expect(await errorsAfter(r => { r.manifest.certificates[0].not_after = "never"; })).toMatch(/not_after is not the certificate's/);
+  });
+
+  it("takes one plain PEM block for a certificate, and nothing beside it", async () => {
+    const pemError = /its certificate is not one plain PEM block/;
+    for (const change of [
+      (p: string) => `# comment\n${p}`, (p: string) => `${p}\n${p}`, (p: string) => p.replace(/\n/g, "\r\n"), (p: string) => `${p}\n\n`,
+      (p: string) => p.replace(/\n(?=[A-Za-z0-9+/=]+\n-----END)/, "")
+    ]) {
+      expect(await errorsAfter(r => { r.evidence[0].pem = change(r.evidence[0].pem); })).toMatch(change("") === "" ? pemError : /plain PEM block|can't be read/);
+    }
+    expect(await errorsAfter(r => { r.evidence[0].pem += "\n"; })).not.toMatch(/PEM block/);
+    expect(await errorsAfter(r => { r.evidence[0].pem = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----"; })).toMatch(/its certificate can't be read/);
+  });
+
+  it("accepts only a self-signed root of the form a CA certificate must have", async () => {
+    const key = await makeCertWithForeignSignature(release.evidence[0].pem, [{ dns: "good.example" }], [V4_ALL, V6_ALL]);
+    expect(await errorsAfter(r => { r.evidence[0].pem = key; })).toMatch(/certificate not accepted: .*sign/i);
+  });
+
+  it("checks the manifest's type, order and time", async () => {
+    expect(await errorsAfter(r => { r.manifest.type = "another"; })).toMatch(/Not a trust store release/);
+    expect(await errorsAfter(r => { r.manifest.checkpoint.timestamp = "2026-02-30T00:00:00Z"; })).toMatch(/The checkpoint's time can't be read/);
+    const second = await errorsAfter(r => {
+      const other = { ...r.manifest.certificates[0], fingerprint_sha256: "00".repeat(32) };
+      r.manifest.certificates.push(other);
+      r.evidence.push({ ...r.evidence[0], fingerprint_sha256: other.fingerprint_sha256 });
+    });
+    expect(second).toMatch(/Certificates are not sorted by fingerprint/);
   });
 });

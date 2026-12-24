@@ -42,11 +42,11 @@ describe("CA key policy", () => {
   it("accepts RSA-3072 and RSA-4096 with exponent 65537, with or without a version field", () => {
     expect(caKeyPolicyProblem(cert({}))).toBeNull();
     expect(caKeyPolicyProblem(cert({ key: rsaKey(4096), version: false }))).toBeNull();
-    expect(caKeyPolicyProblem(cert({ key: rsaKey(3072, (1n << 255n) + 1n) }).buffer)).toBeNull();
+    expect(caKeyPolicyProblem(cert({ key: rsaKey(3072, (1n << 31n) - 1n) }).buffer)).toBeNull();
   });
 
-  it("refuses RSA exponents outside 2^16+1..2^256-1, or even", () => {
-    for (const e of [3n, 65535n, 65538n, 1n << 256n]) {
+  it("refuses RSA exponents outside 2^16+1..2^31-1, or even", () => {
+    for (const e of [3n, 65535n, 65538n, (1n << 31n) + 1n]) {
       expect(caKeyPolicyProblem(cert({ key: rsaKey(3072, e) })), String(e)).toMatch(/public exponent/);
     }
   });

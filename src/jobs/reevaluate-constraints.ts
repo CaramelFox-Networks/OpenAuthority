@@ -14,6 +14,8 @@ import { Env } from "../types";
 import { parseCertificate } from "../certificate";
 import { appendAuditEntries } from "../services";
 import { errorMessage } from "../utils/errors";
+import { REEVALUATION_REVOCATION_PREFIX } from "../trust/log-eligibility";
+import { forEachCA } from "./each-ca";
 
 // ============================================================
 // NAME CONSTRAINT RE-EVALUATION
@@ -74,9 +76,6 @@ export interface ConstraintReevaluationResult {
   reinstated: Array<{ id: number; status: 'active' | 'probationary'; revocationEntryId: number }>;
 }
 
-/** Prefix of audit details for revocations made by this job; reinstatement keys off it. */
-export const REEVALUATION_REVOCATION_PREFIX = 'Certificate revoked on name constraint re-evaluation: ';
-
 /** Forces the validator to pick the CA up on its next run. */
 export const IMMEDIATE_RECHECK = '1970-01-01T00:00:00.000Z';
 
@@ -129,7 +128,8 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
     name_constraints_ip: string;
   }>();
 
-  for (const ca of cas.results) {
+  const failures: unknown[] = [];
+  await forEachCA("Constraint re-evaluation", cas.results, async ca => {
     result.checked++;
     const now = new Date().toISOString();
 
@@ -151,7 +151,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
 
       if (mode === 'report') {
         console.warn(`[Reevaluate] (report) would revoke CA ${ca.id}: ${reason}`);
-        continue;
+        return;
       }
 
       await appendAuditEntries(env, async () => {
@@ -170,7 +170,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
         };
       });
       console.warn(`[Reevaluate] revoked CA ${ca.id}: ${reason}`);
-      continue;
+      return;
     }
 
     // ---- 2. Compare stored constraints with the certificate's ----
@@ -184,7 +184,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
       sameSet(storedDNS, actualDNS) && sameSet(storedIP, actualIP)
     ) {
       result.unchanged++;
-      continue;
+      return;
     }
 
     const before = { dns: storedDNS ?? [], ip: storedIP ?? [] };
@@ -196,7 +196,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
         `[Reevaluate] (report) would correct constraints of CA ${ca.id} and return it to probation: ` +
         `${JSON.stringify(before)} -> ${JSON.stringify(after)}`
       );
-      continue;
+      return;
     }
 
     // The CA is permitted names that were never verified. Remove it from
@@ -229,9 +229,9 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
       };
     });
     console.warn(`[Reevaluate] CA ${ca.id} constraints corrected; returned to probation`);
-  }
+  }).catch(e => failures.push(e));
 
-  await reconsiderPolicyRevocations(env, mode, result);
+  await reconsiderPolicyRevocations(env, mode, result).catch(e => failures.push(e));
 
   if (result.revoked.length || result.reprobated.length || result.reinstated.length) {
     console.log(
@@ -240,6 +240,7 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
       `reinstated=${result.reinstated.length}`
     );
   }
+  if (failures.length > 0) throw new Error(failures.map(errorMessage).join("; "));
 
   return result;
 }
@@ -270,7 +271,7 @@ async function reconsiderPolicyRevocations(
     name_constraints_ip: string;
   }>();
 
-  for (const ca of revoked.results) {
+  await forEachCA("Reconsidering policy revocations", revoked.results, async ca => {
     // The most recent status-changing event must be a policy revocation by this job.
     const last = await env.DB.prepare(`
       SELECT id, check_type, details
@@ -286,21 +287,21 @@ async function reconsiderPolicyRevocations(
       last.check_type !== 'certificate_revoked' ||
       !(last.details ?? '').startsWith(REEVALUATION_REVOCATION_PREFIX)
     ) {
-      continue;
+      return;
     }
 
     if (!(new Date(ca.not_after).getTime() > Date.now())) {
-      continue;
+      return;
     }
 
     let parsed;
     try {
       parsed = await parseCertificate(ca.pem_data);
     } catch {
-      continue; // still fails the current policy
+      return; // still fails the current policy
     }
     if (parsed.fingerprint_sha512 !== ca.fingerprint_sha512) {
-      continue;
+      return;
     }
 
     const storedDNS = parseStoredList(ca.name_constraints_dns);
@@ -310,28 +311,15 @@ async function reconsiderPolicyRevocations(
       sameSet(storedDNS, parsed.nameConstraints.permittedDNS) &&
       sameSet(storedIP, parsed.nameConstraints.permittedIP);
 
-    // Status before the revocation: active iff the latest promotion-relevant
-    // event before it was a promotion (a constraints_reevaluated event
-    // returns a CA to probation).
-    const priorEvent = await env.DB.prepare(`
-      SELECT check_type
-      FROM verification_log
-      WHERE ca_id = ? AND id < ?
-        AND check_type IN ('certificate_promoted', 'constraints_reevaluated')
-      ORDER BY id DESC
-      LIMIT 1
-    `).bind(ca.id, last.id).first<{ check_type: string }>();
-
+    // The status it had is in the revocation's entry
     const status: 'active' | 'probationary' =
-      constraintsMatch && priorEvent?.check_type === 'certificate_promoted'
-        ? 'active'
-        : 'probationary';
+      constraintsMatch && (last.details ?? '').endsWith(' Previous status: active.') ? 'active' : 'probationary';
 
     result.reinstated.push({ id: ca.id, status, revocationEntryId: last.id });
 
     if (mode === 'report') {
       console.warn(`[Reevaluate] (report) would reinstate CA ${ca.id} as ${status}`);
-      continue;
+      return;
     }
 
     await appendAuditEntries(env, async () => {
@@ -370,5 +358,5 @@ async function reconsiderPolicyRevocations(
       };
     });
     console.warn(`[Reevaluate] reinstated CA ${ca.id} as ${status}`);
-  }
+  });
 }

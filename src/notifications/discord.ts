@@ -80,7 +80,7 @@ function fieldValue(text: string): string {
   return t.length > 1024 ? t.slice(0, 1021) + "..." : t;
 }
 
-const EVIDENCE = /\[evidence sha256:([0-9a-f]{64})\]/;
+const EVIDENCE = /\[evidence sha256:([0-9a-f]{64})\]$/;
 
 function embed(e: NotificationEvent, s: EventStyle, api: string) {
   const isCheck = e.checkType === "dns" || e.checkType === "whois";

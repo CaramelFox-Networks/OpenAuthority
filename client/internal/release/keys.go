@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/caramelfox-networks/openauthority/client/internal/jcs"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
@@ -97,7 +98,8 @@ func (k *Keys) hybridProblem(raw json.RawMessage, msg []byte) string {
 		Ed25519 *string `json:"ed25519"`
 		MLDSA65 *string `json:"ml-dsa-65"`
 	}
-	if json.Unmarshal(raw, &sigs) != nil || sigs.Ed25519 == nil || sigs.MLDSA65 == nil {
+	v, err := jcs.Decode(raw)
+	if err != nil || jcs.Into(v, &sigs) != nil || sigs.Ed25519 == nil || sigs.MLDSA65 == nil {
 		return "no Ed25519 and ML-DSA-65 signatures"
 	}
 	ed, err := base64.StdEncoding.DecodeString(*sigs.Ed25519)

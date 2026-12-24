@@ -185,6 +185,20 @@ being caught by a monitor:
 |---|---|
 | Rewrite, delete or backdate past entries | Yes: checkpoints are anchored in Rekor with independent times. |
 | Put a CA in the trust store that the log doesn't support | Yes: the monitor recomputes every release from the log. |
+| Put a CA in the trust store whose certificate permits a name nobody checked | Yes: the client and the monitor compare the names each certificate permits with the checks in the log. |
+| List a certificate that isn't in the log under a genuine CA's id, or keep a reissued certificate in with checks of the old one | Yes: each certificate in a release must be the one its own CA's log entry names, with checks logged for it since. |
+| Show a verifier other values than the ones that were hashed (keys twice, or in another case) | Yes: the client and the monitor refuse repeated keys, and read only exact ones. |
+| Leave a CA's revocation out of a release's evidence | By a monitor, which compares the evidence with the whole log. **Not by a client**, which sees only the release. |
+| Give one victim another release for a genuine checkpoint | Only if it surfaces: releases are signed, but not anchored. |
+| Give another subject or expiry date than the certificate's, for example a subject that adds a certificate to the PEM bundle | Yes: the client and the monitor read both from the certificate. |
+| Re-enroll a CA from a certificate it never had, to take over another history, or a second time, or repeat a re-enrollment, to shed a revocation | Yes: a re-enrollment must name the certificate the log has for the CA it replaces, the log must show that CA replaced once, by this one, and the new CA must have been re-enrolled once and have no earlier history of its own. |
+| Log a CA whose subject names the fingerprint of another certificate, and release that one | Yes: an entry names the one certificate at the end of its details, after the subject. |
+| Bring back a revoked CA without new checks, or a replaced one | Yes: only a revocation by the CA policy can be undone without them, to at most the earlier status, and a replaced CA stays replaced. |
+| Date a checkpoint ahead, so that its release stays fresh | Yes: the client and the monitor refuse one dated ahead of now. |
+| Log a check without its evidence | Yes: every check since December 2026 must name it. |
+| Loosen the rules a release says it was built with | Yes: the client and the monitor use the published values and refuse a release that states others. |
+| Date a check ahead, so that it stays fresh, or date one back | Yes: every entry must be dated between the checkpoints around it, whose times are anchored. |
+| Pass off a signed DNS answer about another name, or an old one, as a new check | Yes: the evidence must be for the entry's own name, certificate and time. A signed answer can still be presented again until its signatures expire, usually days to weeks. |
 | Sign a tree head that isn't a published checkpoint | Yes, if it surfaces: only checkpoints are signed, and all are in Rekor. |
 | Swap the signing key | Yes: the keys are pinned in `monitor/known-epochs.json`. |
 | Use a broken P-256 key to sign new history | Yes, after the key transition: anything after it needs both hybrid signatures (Ed25519 and ML-DSA-65), and a P-256-only checkpoint is refused whether or not it verifies (`docs/LOG_KEYS.md`). |

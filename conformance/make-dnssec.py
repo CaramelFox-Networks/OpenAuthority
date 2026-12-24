@@ -8,6 +8,9 @@ independent DNSSEC implementation), each with the outcome the monitor's
 validator gives. The Worker's validator (src/dnssec.ts) is tested against
 them, so the two implementations are checked against each other.
 
+And conformance/dnssec-evidence.json: whole evidence documents, each with the
+status that a verifier gives it and the one that the service gave the check.
+
     pip install -r monitor/requirements-dev.txt
     python3 conformance/make-dnssec.py
 """
@@ -52,7 +55,8 @@ for alg, root_alg, digest in [(8, 8, 2), (10, 8, 4), (13, 8, 1), (13, 8, 2), (14
     out.append(vector(f"algorithm {alg}, root {root_alg}, DS digest {digest}", z, z.evidence()))
 
 z = T.SignedZones()
-out.append(vector("unsigned answer", z, z.evidence(signed=False)))
+out.append(vector("unsigned answer", z, z.evidence(signed=False, chain=False)))
+out.append(vector("unsigned answer in a zone that the chain proves signed", z, z.evidence(signed=False)))
 out.append(vector("expired signature", z, z.evidence(expiration=T.NOW - timedelta(seconds=1))))
 out.append(vector("signature not yet valid", z, z.evidence(inception=T.NOW + timedelta(hours=1))))
 out.append(vector("another trust anchor", z, z.evidence(), T.SignedZones().anchors()))
@@ -113,3 +117,76 @@ with open(os.path.join(HERE, "dnssec.json"), "w", encoding="utf-8") as f:
 print(f"{len(out)} vectors:")
 for v in out:
     print(f"  {v['name']}: {v['monitor']['status']} {v['monitor']['detail']}")
+
+
+# ---------------------------------------------------------------- evidence documents
+
+HOSTS = {"Cloudflare": "cloudflare-dns.com", "Google": "dns.google", "CaramelFox": "root.dns.caramelfox.net"}
+LABEL, RECORD = "_openauthority.ca.test", "openauthority-ca-sha512=" + "ab" * 64
+
+
+def document(name, z, answers, service, verifier=None, chain=True, without=()):
+    """A check of ca.test: `answers` are (resolver, name, answer), in order. The chain that the resolvers serve lacks
+    the DS records of the zones in `without`; it is in the document unless `chain` is False, as for a check that the
+    service found unsigned. `service` is the status that the service gives, and `verifier` a verifier, if not the same."""
+    served = [e if not (e["type"] == "DS" and e["name"] in without) else dict(e, response=T.b64(z.wire(e["name"], "DS", [])))
+              for e in z.chain(LABEL)]
+    doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": "ca.test", "expected_record": RECORD,
+           "captured_at": T.NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "success": service != "invalid",
+           "responses": [{"resolver": r, "query": q, "url": f"https://{HOSTS[r]}/dns-query", "ok": True,
+                          "response": T.b64(z.wire(q, "TXT", a)), **({"witness": True} if r == "CaramelFox" else {})}
+                         for r, q, a in answers], **({"dnssec_chain": served} if chain else {})}
+    with T.mock.patch.object(T.D, "ROOT_TRUST_ANCHORS", z.anchors()):
+        status = M.assess_dns_evidence(doc)[0]
+    assert status == (verifier or service), (name, status)
+    return {"name": name, "at": int(T.NOW.timestamp()), "service": service, "verifier": status, "document": doc, "served_chain": served,
+            "anchors": [{"keyTag": t, "algorithm": a, "digestType": d, "digest": h} for t, a, d, h in z.anchors()]}
+
+
+z = T.SignedZones()
+signed, plain = (lambda q, **kw: z.txt_answer(q, RECORD, **kw)), (lambda q: z.txt_answer(q, RECORD, signed=False))
+none, late = [], {"expiration": T.NOW - timedelta(seconds=1)}
+docs = [
+    document("signed answers", z, [("Cloudflare", LABEL, signed(LABEL)), ("Google", LABEL, signed(LABEL))], "proven"),
+    document("one of two answers is signed", z, [("Cloudflare", LABEL, plain(LABEL)), ("Google", LABEL, signed(LABEL))], "proven"),
+    document("signed answers at the domain itself", z, [("Cloudflare", LABEL, none), ("Google", LABEL, none),
+                                                       ("Cloudflare", "ca.test", signed("ca.test")),
+                                                       ("Google", "ca.test", signed("ca.test"))], "proven"),
+    document("unsigned answers in a zone proven signed", z, [("Cloudflare", LABEL, plain(LABEL)), ("Google", LABEL, plain(LABEL))],
+             "invalid"),
+    document("unsigned answers below a TLD proven signed", z, [("Cloudflare", LABEL, plain(LABEL)), ("Google", LABEL, plain(LABEL))],
+             "unsigned", without=("ca.test",)),
+    # Only the independent resolvers' answers count, for the name that they agreed on
+    document("only the operator's resolver has a signed answer", z, [
+        ("Cloudflare", LABEL, plain(LABEL)), ("Google", LABEL, plain(LABEL)), ("CaramelFox", LABEL, signed(LABEL))],
+        "unsigned", chain=False, without=("ca.test",)),
+    document("one resolver has a signed answer at the first name, and two an unsigned one at the second", z, [
+        ("Cloudflare", LABEL, signed(LABEL)), ("Google", LABEL, none),
+        ("Cloudflare", "ca.test", plain("ca.test")), ("Google", "ca.test", plain("ca.test"))],
+        "unsigned", chain=False, without=("ca.test",)),
+    document("the operator's resolver has the only answer that validates", z, [
+        ("CaramelFox", LABEL, signed(LABEL)), ("Cloudflare", LABEL, signed(LABEL, **late)), ("Google", LABEL, signed(LABEL, **late))],
+        "invalid"),
+]
+# A child zone with a weak key, which only the operator's resolver was shown
+z = T.SignedZones()
+z.zones.append(LABEL)
+z.alg[LABEL] = 13
+z.keys[LABEL] = {k: (key, dns.dnssec.make_dnskey(key.public_key(), 13, flags=f))
+                 for k, f, key in (("ksk", 257, T.new_key(13)), ("zsk", 256, T.new_key(13)))}
+rdata = [dns.rdata.from_text("IN", "TXT", f'"{RECORD}"')]
+docs.append(document("the operator's resolver has an answer signed by a weak child zone", z, [
+    ("CaramelFox", LABEL, z.signed(LABEL, "TXT", rdata, LABEL)), ("Cloudflare", LABEL, signed(LABEL)), ("Google", LABEL, signed(LABEL))],
+    "proven"))
+# Ed448, which the service can't check: what it signs is no better than unsigned
+z = T.SignedZones(alg=16)
+docs += [
+    document("signed with Ed448", z, [("Cloudflare", LABEL, signed(LABEL)), ("Google", LABEL, signed(LABEL))], "unsupported", "proven"),
+    document("signed with Ed448, expired", z, [
+        ("Cloudflare", LABEL, signed(LABEL, **late)), ("Google", LABEL, signed(LABEL, **late))], "unsupported"),
+    document("unsigned answers in a zone signed with Ed448", z, [
+        ("Cloudflare", LABEL, plain(LABEL)), ("Google", LABEL, plain(LABEL))], "unsigned"),
+]
+with open(os.path.join(HERE, "dnssec-evidence.json"), "w", encoding="utf-8") as f:
+    json.dump(docs, f, indent=1)
+print(f"{len(docs)} documents")

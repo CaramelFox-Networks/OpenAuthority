@@ -90,6 +90,7 @@ type fixture struct {
 	EditCheckpoint func(cp map[string]any)
 	EditManifest   func(m map[string]any)
 	EditRelease    func(r map[string]any)
+	EditEvidence   func(map[string]any)
 }
 
 type fixtureCA struct {
@@ -121,12 +122,17 @@ var fixtureAsOf = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func iso(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 
-// newCA is a CA added 10 days before asOf, checked every 6 hours over the last day, and promoted.
+// newCA is a CA added 10 days before asOf, checked every 6 hours over the last day, and promoted. Its
+// checks are of the names the certificates permit: example.com, and 192.0.2.0/24 for dns-ip-permitted.
 func newCA(t *testing.T, id int64, certName string, asOf time.Time) *fixtureCA {
 	pem := certPEM(t, certName)
 	d, _ := PEMToDER(pem)
 	fp := sha256.Sum256(d)
-	subject := "CN=" + certName
+	cert, _ := x509.ParseCertificate(d)
+	subject, err := SubjectText(cert.RawSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := &fixtureCA{ID: id, PEM: pem, Subject: subject}
 	add := func(kind, target, details string, at time.Time, ok bool) {
 		c.Entries = append(c.Entries, map[string]any{
@@ -137,6 +143,9 @@ func newCA(t *testing.T, id int64, certName string, asOf time.Time) *fixtureCA {
 	for i := 4; i >= 1; i-- {
 		add("dns", "example.com", "Verified", asOf.Add(-time.Duration(i*6)*time.Hour), true)
 	}
+	if certName == "dns-ip-permitted" {
+		add("whois", "192.0.2.0/24", "Verified", asOf.Add(-2*time.Hour), true)
+	}
 	add("certificate_promoted", subject, "Promoted to active", asOf.Add(-time.Hour), true)
 	return c
 }
@@ -146,7 +155,7 @@ func newFixture(t *testing.T) *fixture {
 		AsOf: fixtureAsOf, Format: 5, CheckpointID: 500,
 		Transition: &Transition{CheckpointID: 100, CheckpointHash: "00"},
 		CAs:        []*fixtureCA{newCA(t, 1, "dns-ip-excluded", fixtureAsOf), newCA(t, 2, "dns-ip-permitted", fixtureAsOf)},
-		Rules:      map[string]any{"minSuccessfulVerifications": 4, "probationaryPeriodDays": 7, "verificationStalenessHours": 48},
+		Rules:      map[string]any{"minSuccessfulVerifications": 28, "probationaryPeriodDays": 7, "verificationStalenessHours": 48},
 	}
 }
 
@@ -246,6 +255,9 @@ func (f *fixture) JSON() []byte {
 		d, _ := PEMToDER(c.PEM)
 		cert, _ := x509.ParseCertificate(d)
 		doc := map[string]any{"fingerprint_sha256": fmt.Sprintf("%x", sha256.Sum256(d)), "pem": c.PEM, "entries": entries}
+		if f.EditEvidence != nil {
+			f.EditEvidence(doc)
+		}
 		scope, purposes := ScopeAndPurposes(d)
 		mc := map[string]any{
 			"ca_id": c.ID, "subject": c.Subject, "fingerprint_sha256": doc["fingerprint_sha256"],

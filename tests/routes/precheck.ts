@@ -56,6 +56,17 @@ describe("upload pre-check", () => {
     expect(logCount()).toBe(0);
   });
 
+  it("fails a reissue whose old certificate no longer meets the policy", async () => {
+    const old = await insertCA(db, { dns: "example.com" });
+    db.raw.prepare("UPDATE certificate_authorities SET pem_data = ? WHERE id = ?")
+      .run(await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { critical: false }), old.id);
+    const r = await precheck(await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "0b" }));
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(false);
+    expect(r.body.checks[2]).toMatchObject({ check: "trust-store", status: "fail",
+      message: expect.stringMatching(/no longer meets the trust store's policy, so it can't be replaced/) });
+  });
+
   it("is routed at POST /api/precheck", async () => {
     const form = new FormData();
     form.append("certificate", new File([await rsaCA([{ dns: "example.com" }])], "ca.pem"));

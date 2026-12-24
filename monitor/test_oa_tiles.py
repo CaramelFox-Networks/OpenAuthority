@@ -41,7 +41,7 @@ def sign(body: str, key=KEY, spki=SPKI, name=ORIGIN) -> str:
 def getter(fs):
     def get(path):
         if path not in fs:
-            raise NET.FetchError(f"{path}: HTTP 404")
+            raise NET.FetchError(f"{path}: HTTP 404", 404)
         return fs[path]
     return get
 

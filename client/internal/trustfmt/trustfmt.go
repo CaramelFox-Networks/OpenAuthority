@@ -127,7 +127,7 @@ func OpenSSL(certs []release.Certificate) string {
 			reject = append(reject, OID(EKU[p])...)
 		}
 		aux := DER(0x30, append(append(EKUSequence(c.TrustPurposes), DER(0xa0, reject)...), DER(0x0c, []byte(CN(c.Subject)))...))
-		out[i] = fmt.Sprintf("# %s\n# Trusted for: %s\n", c.Subject, strings.Join(c.TrustPurposes, ", ")) +
+		out[i] = fmt.Sprintf("# %s\n# Trusted for: %s\n", release.CommentLine(c.Subject), strings.Join(c.TrustPurposes, ", ")) +
 			pemBlock("TRUSTED CERTIFICATE", append(append([]byte(nil), c.DER...), aux...))
 	}
 	return strings.Join(out, "\n")

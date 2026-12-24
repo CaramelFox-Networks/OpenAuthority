@@ -8,7 +8,7 @@
 import "reflect-metadata";
 import * as asn1js from "asn1js";
 import * as x509 from "@peculiar/x509";
-import { extractCN, pemToDer } from "../certificates/parsing";
+import { commentLine, extractCN, pemToDer, toPem } from "../certificates/parsing";
 import { TrustPurpose } from "./release";
 
 // ============================================================
@@ -43,10 +43,7 @@ function rejected(purposes: TrustPurpose[]): string[] {
 
 const oid = (value: string) => new asn1js.ObjectIdentifier({ value });
 
-function pemBlock(label: string, der: Uint8Array | ArrayBuffer): string {
-  const b64 = btoa(String.fromCharCode(...new Uint8Array(der)));
-  return `-----BEGIN ${label}-----\n${b64.replace(/(.{64})(?=.)/g, "$1\n")}\n-----END ${label}-----\n`;
-}
+const pemBlock = (label: string, der: Uint8Array | ArrayBuffer) => `${toPem(label, der)}\n`;
 
 /**
  * OpenSSL X509_CERT_AUX (crypto/x509/x_x509a.c):
@@ -69,7 +66,7 @@ export function buildOpenSSLTrusted(certs: PurposeCert[]): string {
     const both = new Uint8Array(der.length + aux.length);
     both.set(der);
     both.set(aux, der.length);
-    return `# ${c.subject}\n# Trusted for: ${c.trust_purposes.join(", ")}\n${pemBlock("TRUSTED CERTIFICATE", both)}`;
+    return `# ${commentLine(c.subject)}\n# Trusted for: ${c.trust_purposes.join(", ")}\n${pemBlock("TRUSTED CERTIFICATE", both)}`;
   }).join("\n");
 }
 

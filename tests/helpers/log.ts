@@ -66,6 +66,7 @@ export interface TestCA {
   fingerprint_sha512: string;
   subject: string;
   not_after: string;
+  dns: string;   // the DNS name it permits
 }
 
 /** Insert a real CA certificate row. */
@@ -86,7 +87,8 @@ export async function insertCA(db: TestDB, opts: {
     fingerprint_sha256: await hex("SHA-256"),
     fingerprint_sha512: await hex("SHA-512"),
     subject: cert.subject,
-    not_after: (opts.notAfter ?? cert.notAfter).toISOString()
+    not_after: (opts.notAfter ?? cert.notAfter).toISOString(),
+    dns
   };
   const now = new Date().toISOString();
   const r = db.raw.prepare(`
@@ -103,10 +105,10 @@ export async function insertCA(db: TestDB, opts: {
 
 /**
  * A history that makes a CA eligible at `now`: added 10 days ago, 28 successful
- * checks every 6 hours ending 2 hours ago, promoted 3 days ago.
+ * checks of its DNS name (or `domain`) every 6 hours ending 2 hours ago, promoted 3 days ago.
  */
 export async function eligibleHistory(env: any, ca: TestCA, now = new Date(), opts: {
-  checks?: number; legacyFingerprint?: boolean; promote?: boolean; lastCheckHoursAgo?: number; addedDaysAgo?: number;
+  checks?: number; legacyFingerprint?: boolean; promote?: boolean; lastCheckHoursAgo?: number; addedDaysAgo?: number; domain?: string;
 } = {}): Promise<void> {
   const added = new Date(now.getTime() - (opts.addedDaysAgo ?? 10) * DAY);
   const fp = opts.legacyFingerprint ? `${ca.fingerprint_sha256.substring(0, 16)}...` : ca.fingerprint_sha256;
@@ -122,6 +124,6 @@ export async function eligibleHistory(env: any, ca: TestCA, now = new Date(), op
       await appendAt(env, { caId: ca.id, checkType: "certificate_promoted", target: ca.subject,
         checkedAt: new Date(at.getTime() - 1000), details: "promoted" });
     }
-    await appendAt(env, { caId: ca.id, checkType: "dns", target: "example.com", checkedAt: at, details: "Verified" });
+    await appendAt(env, { caId: ca.id, checkType: "dns", target: opts.domain ?? ca.dns, checkedAt: at, details: "Verified" });
   }
 }

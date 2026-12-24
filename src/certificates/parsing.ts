@@ -10,6 +10,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import { CONTROL_CHARACTERS } from "./form";
+
 export function pemToDer(pem: string): Uint8Array {
   const base64 = pem
     .replace(/-----BEGIN CERTIFICATE-----/g, '')
@@ -22,6 +24,22 @@ export function pemToDer(pem: string): Uint8Array {
     bytes[i] = binaryString.charCodeAt(i);
   }
   return bytes;
+}
+
+/** A PEM block, in lines of 64 characters, without a line break at its end. */
+export function toPem(label: string, der: Uint8Array | ArrayBuffer): string {
+  let binary = "";
+  for (const byte of new Uint8Array(der)) binary += String.fromCharCode(byte);
+  return `-----BEGIN ${label}-----\n${btoa(binary).replace(/(.{64})(?=.)/g, "$1\n")}\n-----END ${label}-----`;
+}
+
+/**
+ * Text for a comment line above a certificate. A certificate with a control
+ * character in its subject is refused (form.ts), so this changes nothing; if one
+ * got here anyway, a line break in it must not start another PEM block.
+ */
+export function commentLine(text: string): string {
+  return text.replace(new RegExp(CONTROL_CHARACTERS, "g"), " ");
 }
 
 export function extractCN(subject: string): string {

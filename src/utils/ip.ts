@@ -155,6 +155,9 @@ export function ipRangeFromConstraintBytes(bytes: Uint8Array): IPRange {
   else throw new Error(`Invalid iPAddress name constraint length: ${bytes.length} bytes (expected 8 or 32)`);
 
   const half = bytes.length / 2;
+  if (version === 6 && bytes.slice(0, 12).every((b, i) => b === (i < 10 ? 0 : 0xff))) {
+    throw new Error("IPv4-mapped IPv6 address in iPAddress name constraint (use an IPv4 range)");
+  }
   const address = bytesToBigInt(bytes.slice(0, half));
   const mask = bytesToBigInt(bytes.slice(half));
   const bits = BITS[version];

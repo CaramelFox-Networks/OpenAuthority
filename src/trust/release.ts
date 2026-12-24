@@ -19,14 +19,15 @@ import { createMerkleStore } from "../merkle/store";
 import { computeLeafHash, computeNodeHash } from "../merkle/tree";
 import { canonicalizeJSON } from "../utils/json";
 import { errorMessage } from "../utils/errors";
-import { pemToDer } from "../certificates/parsing";
+import { commentLine, pemToDer, toPem } from "../certificates/parsing";
 import {
-  DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility, REENROLLED_FROM
+  DEFAULT_RULES, EligibilityRules, LogEntryRow, canonicalEntry, evaluateEligibility, parseTime, REENROLLED_FROM, identityEntry
 } from "./log-eligibility";
+import { coverageProblem } from "./coverage";
 import { ensureSchema } from "../db/schema";
 import { getEvidence } from "../services/evidence";
-import { certificateProfile, CertificateProfile } from "../certificate";
-import { IpScope } from "../types";
+import { certificateProfile, CertificateProfile, parseCertificate } from "../certificate";
+import { IpScope, ParsedCertificate } from "../types";
 import { HybridPublicKeys, HybridSignatures, HYBRID_ALGORITHM, loadLogKeys, parseHybridSignatures, verifyHybrid } from "../crypto/log-keys";
 import { treeHeadMessage } from "../merkle/checkpoints";
 
@@ -54,6 +55,9 @@ import { treeHeadMessage } from "../merkle/checkpoints";
 // both Ed25519 and ML-DSA-65 (Release.signatures) instead of P-256.
 export const RELEASE_FORMAT = 5;
 export const LEGACY_RELEASE_FORMAT = 4;
+
+/** How far the service's clocks may disagree on whether an entry came before the checkpoint that covers it. */
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 export interface ReleaseCheckpoint {
   id: number;
@@ -111,7 +115,7 @@ export interface DnssecSummary {
   domains: Array<{ domain: string; status: string; weak_links?: WeakLink[] }>;
 }
 
-const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]/;
+const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]$/;
 
 async function dnssecSummary(env: Env, entries: LogEntryRow[]): Promise<DnssecSummary> {
   const latest = new Map<string, LogEntryRow>();
@@ -181,7 +185,7 @@ export function buildPemBundle(
 ): string {
   return [...certs]
     .sort((a, b) => a.fingerprint_sha256.localeCompare(b.fingerprint_sha256))
-    .map(c => `# Subject: ${c.subject}\n# Fingerprint: ${c.fingerprint_sha256}\n` +
+    .map(c => `# Subject: ${commentLine(c.subject)}\n# Fingerprint: ${c.fingerprint_sha256}\n` +
               (c.trust_purposes ? `# Trust: ${c.trust_purposes.join(", ")} (never code signing)\n` : "") + c.pem)
     .join("\n\n");
 }
@@ -302,14 +306,13 @@ export async function buildRelease(
   // Only CAs the database also considers active are candidates (fail closed
   // if the database and the log disagree).
   const candidates = await env.DB.prepare(`
-    SELECT id, fingerprint_sha256, fingerprint_sha512, subject, pem_data, not_after
+    SELECT id, fingerprint_sha256, fingerprint_sha512, pem_data
     FROM certificate_authorities
     WHERE status = 'active' AND superseded_by IS NULL
     ORDER BY fingerprint_sha256 ASC
     LIMIT ?
   `).bind(MAX_EXPORT_CERTIFICATES).all<{
-    id: number; fingerprint_sha256: string; fingerprint_sha512: string;
-    subject: string; pem_data: string; not_after: string;
+    id: number; fingerprint_sha256: string; fingerprint_sha512: string; pem_data: string;
   }>();
 
   const included: ReleaseManifest["certificates"] = [];
@@ -335,10 +338,28 @@ export async function buildRelease(
       continue;
     }
 
+    // What the release says of the certificate comes from the certificate, not
+    // from the columns beside it: verifiers compare the two
+    let cert: ParsedCertificate;
+    try {
+      cert = await parseCertificate(ca.pem_data);
+    } catch (e) {
+      exclude(`Certificate not accepted: ${errorMessage(e)}`);
+      continue;
+    }
+    const notAfter = cert.notAfter.toISOString();
+
     const entries = await checkpointedEntries(env, ca.id, cp.tree_size);
-    const decision = await evaluateEligibility(entries, ca, asOf, rules);
-    if (!decision.eligible) {
-      exclude(decision.reason ?? "Not eligible");
+    const decision = await evaluateEligibility(entries, { fingerprint_sha256: ca.fingerprint_sha256, not_after: notAfter }, asOf, rules);
+    if (!decision.eligible || identityEntry(entries)?.ca_id !== ca.id) {
+      exclude(decision.reason ?? "The log entry that names its certificate is for another CA");
+      continue;
+    }
+
+    // The names it may issue for must be the names that were checked
+    const uncovered = coverageProblem(cert.pemData, entries);
+    if (uncovered) {
+      exclude(`Not limited to names that passed their checks: ${uncovered}`);
       continue;
     }
 
@@ -363,15 +384,15 @@ export async function buildRelease(
       continue;
     }
 
-    const doc: EvidenceDocument = { fingerprint_sha256: ca.fingerprint_sha256, pem: ca.pem_data, entries: proved };
-    const profile = certificateProfile(ca.pem_data);
+    const doc: EvidenceDocument = { fingerprint_sha256: ca.fingerprint_sha256, pem: cert.pemData, entries: proved };
+    const profile = certificateProfile(cert.pemData);
     evidence.push(doc);
     included.push({
       ca_id: ca.id,
       fingerprint_sha256: ca.fingerprint_sha256,
       fingerprint_sha512: ca.fingerprint_sha512,
-      subject: ca.subject,
-      not_after: ca.not_after,
+      subject: cert.subject,
+      not_after: notAfter,
       evidence_sha256: await sha256Hex(canonicalizeJSON(doc)),
       dnssec: await dnssecSummary(env, proved),
       ip_scope: profile.ipScope,
@@ -608,13 +629,6 @@ async function verifyP1363(publicKeyB64: string, sigB64: string, message: string
 }
 
 /**
- * Check a release offline: signatures, evidence hashes, certificate
- * fingerprints, entry hashes and inclusion proofs against the checkpoint.
- *
- * This cannot re-check the verification COUNT (the evidence carries only the
- * latest successful check of each target); monitors with the full log recompute that.
- */
-/**
  * The keys to check a release's signatures with: the P-256 key (base64 SPKI)
  * for release formats up to 4, the hybrid log keys for format 5, and the key
  * transition's checkpoint id, if known: a release for that checkpoint or a
@@ -627,8 +641,18 @@ export interface ReleaseVerificationKeys {
   transitionCheckpointId?: number;
 }
 
+/**
+ * Check a release offline: signatures, evidence hashes, certificate
+ * fingerprints, entry hashes and inclusion proofs against the checkpoint, and
+ * each certificate and the rules as far as the evidence shows them.
+ *
+ * It can't see what the evidence leaves out: the number of checks (only the
+ * latest successful one of each target is there), or a status event such as a
+ * revocation that the operator didn't include. Monitors with the full log
+ * recompute both. Nor does it judge the release's age.
+ */
 export async function verifyRelease(
-  release: Pick<Release, "manifest" | "signature" | "evidence"> & { signatures?: HybridSignatures | null },
+  release: Pick<Release, "manifest" | "signature" | "evidence"> & { signatures?: HybridSignatures | null; manifestSha256: string },
   keys?: string | ReleaseVerificationKeys
 ): Promise<{ valid: boolean; errors: string[] }> {
   const errors: string[] = [];
@@ -640,7 +664,25 @@ export async function verifyRelease(
     timestamp: cp.timestamp, previousSTH: cp.previous_checkpoint_hash
   });
 
+  if (release.manifestSha256 !== await sha256Hex(canonicalizeJSON(m))) {
+    errors.push("manifestSha256 is not the SHA-256 of the manifest");
+  }
+  // (the first releases that were signed had format 2)
+  if (!Number.isInteger(m.release_format) || m.release_format < 2 || m.release_format > RELEASE_FORMAT) {
+    errors.push(`Release format ${m.release_format} is not known`);
+  }
   if (m.release_format >= RELEASE_FORMAT) {
+    // Its checkpoint's place relative to the key transition (docs/PROTOCOL.md §6.2)
+    const transition = k.transitionCheckpointId;
+    if (transition !== undefined && cp.id < transition) {
+      errors.push(`Signed with the hybrid keys, but checkpoint ${cp.id} is before the key transition (checkpoint ${transition})`);
+    }
+    if (transition !== undefined && cp.id > transition && cp.signature) {
+      errors.push("Checkpoint signed with the P-256 key after the key transition");
+    }
+    if (cp.id === transition && k.p256 && !(cp.signature && await verifyP1363(k.p256, cp.signature, cpMsg))) {
+      errors.push("The key transition's P-256 signature does not verify");
+    }
     if (k.logKeys) {
       const manifestProblem = await verifyHybrid(k.logKeys, release.signatures, canonicalizeJSON(m));
       if (manifestProblem) errors.push(`Manifest signature does not verify: ${manifestProblem}`);
@@ -667,6 +709,7 @@ export async function verifyRelease(
     timestamp: m.checkpoint.timestamp, previous_checkpoint_hash: m.checkpoint.previous_checkpoint_hash
   }));
   if (cpHash !== m.checkpoint.checkpoint_hash) errors.push("Checkpoint hash does not match its contents");
+  if (m.type !== "openauthority-trust-store-release") errors.push("Not a trust store release");
   if (m.generatedAt !== m.checkpoint.timestamp) errors.push("Release time is not the checkpoint time");
   if (m.certificateCount !== m.certificates.length) errors.push("certificateCount does not match");
 
@@ -674,12 +717,13 @@ export async function verifyRelease(
   // release is invalid whatever the documents say, and a document listed many
   // times over would be checked as many times.
   const docs = new Map(release.evidence.map(d => [d.fingerprint_sha256, d]));
-  // Only the known rules: `m.rules` is whatever the caller sent, and is used once per certificate
-  const rules: EligibilityRules = {
-    minSuccessfulVerifications: 0,   // the evidence holds each target's latest success, not every check
-    probationaryPeriodDays: m.rules.probationaryPeriodDays,
-    verificationStalenessHours: m.rules.verificationStalenessHours
-  };
+  // The published rules, not the ones the release states: weaker ones would let in a CA they keep out
+  if (!(Object.keys(DEFAULT_RULES) as Array<keyof EligibilityRules>).every(k => m.rules?.[k] === DEFAULT_RULES[k])) {
+    errors.push(`The release's rules are not the published ones (${DEFAULT_RULES.minSuccessfulVerifications} checks, ` +
+      `${DEFAULT_RULES.probationaryPeriodDays} days, ${DEFAULT_RULES.verificationStalenessHours} hours)`);
+  }
+  // The evidence holds each target's latest success, not every check
+  const rules: EligibilityRules = { ...DEFAULT_RULES, minSuccessfulVerifications: 0 };
   const listed = new Set(m.certificates.map(c => c.fingerprint_sha256));
   const missing = [...listed].filter(fp => !docs.has(fp));
   if (missing.length > 0 || listed.size !== m.certificates.length || release.evidence.length !== listed.size) {
@@ -688,16 +732,39 @@ export async function verifyRelease(
     return { valid: false, errors };
   }
 
-  const asOf = new Date(m.checkpoint.timestamp);
+  if (m.certificates.some((c, i) => i > 0 && !(m.certificates[i - 1].fingerprint_sha256 < c.fingerprint_sha256))) {
+    errors.push("Certificates are not sorted by fingerprint");
+  }
+  if (new Set(m.certificates.map(c => c.ca_id)).size !== m.certificates.length) errors.push("Two certificates have the same CA id");
+
+  const asOf = new Date(parseTime(m.checkpoint.timestamp));
+  if (Number.isNaN(asOf.getTime())) errors.push("The checkpoint's time can't be read");
   for (const c of m.certificates) {
     const doc = docs.get(c.fingerprint_sha256)!;
     const label = c.fingerprint_sha256.substring(0, 16);
     if (await sha256Hex(canonicalizeJSON(doc)) !== c.evidence_sha256) errors.push(`${label}: evidence hash mismatch`);
-    const der = pemToDer(doc.pem);
+    let der: Uint8Array;
+    try {
+      der = pemToDer(doc.pem);
+    } catch {
+      errors.push(`${label}: its certificate can't be read`);
+      continue;
+    }
+    // One certificate in one PEM block, and nothing beside it: PEM readers differ on what else they take
+    if (doc.pem.replace(/\n$/, "") !== toPem("CERTIFICATE", der)) errors.push(`${label}: its certificate is not one plain PEM block`);
     if (await sha256Hex(der) !== c.fingerprint_sha256) errors.push(`${label}: PEM does not match SHA-256 fingerprint`);
     if (await sha512Hex(der) !== c.fingerprint_sha512) errors.push(`${label}: PEM does not match SHA-512 fingerprint`);
     const keyProblem = caKeyPolicyProblem(der);
     if (keyProblem) errors.push(`${label}: key or signature algorithm not accepted: ${keyProblem}`);
+    let notAfter = c.not_after;
+    try {
+      const cert = await parseCertificate(doc.pem);
+      if (c.subject !== cert.subject) errors.push(`${label}: subject is not the certificate's`);
+      if (Math.floor(parseTime(c.not_after) / 1000) * 1000 !== cert.notAfter.getTime()) errors.push(`${label}: not_after is not the certificate's`);
+      notAfter = cert.notAfter.toISOString();
+    } catch (e) {
+      if (!keyProblem) errors.push(`${label}: certificate not accepted: ${errorMessage(e)}`);
+    }
     if (m.release_format >= 4) {
       // The IP scope and trust purposes must be what the certificate itself says
       const profile = certificateProfile(doc.pem);
@@ -717,11 +784,18 @@ export async function verifyRelease(
           !await verifyAuditPath(p.leaf_index, p.tree_size, e.leaf_hash!, p.path, m.checkpoint.root_hash)) {
         errors.push(`${label}: entry ${e.tree_position} is not proven in the checkpoint`);
       }
+      // It would count as a fresh check until the time it gives
+      if (!(parseTime(e.checked_at) <= asOf.getTime() + CLOCK_SKEW_MS)) {
+        errors.push(`${label}: entry ${e.tree_position} is dated after the checkpoint that covers it`);
+      }
     }
     // Re-check everything the evidence can show (status, fingerprint, freshness)
-    const decision = await evaluateEligibility(doc.entries, { fingerprint_sha256: c.fingerprint_sha256, not_after: c.not_after },
+    const decision = await evaluateEligibility(doc.entries, { fingerprint_sha256: c.fingerprint_sha256, not_after: notAfter },
       asOf, rules);
     if (!decision.eligible) errors.push(`${label}: evidence does not support inclusion (${decision.reason})`);
+    if (identityEntry(doc.entries)?.ca_id !== c.ca_id) errors.push(`${label}: the entry that names its certificate is for another CA`);
+    const uncovered = coverageProblem(doc.pem, doc.entries);
+    if (uncovered) errors.push(`${label}: not limited to names that passed their checks: ${uncovered}`);
   }
 
   const bundle = buildPemBundle(m.certificates.map(c => ({

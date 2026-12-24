@@ -13,9 +13,8 @@
 import { Env, CertificateAuthority, ParsedCertificate } from "../types";
 import { PROBATIONARY_PERIOD_DAYS } from "../config";
 import { appendAuditEntries, evidenceStatement, dnsEvidence, rdapEvidence, withEvidence } from "../services";
-import { REEVALUATION_REVOCATION_PREFIX } from "../jobs/reevaluate-constraints";
 import { verifyCertificateConstraints } from "./certificate-intake";
-import { REVERIFIED_PREFIX } from "../trust/log-eligibility";
+import { REEVALUATION_REVOCATION_PREFIX, REVERIFIED_PREFIX } from "../trust/log-eligibility";
 
 // ============================================================
 // RE-VERIFYING A CA REVOKED FOR FAILED CHECKS

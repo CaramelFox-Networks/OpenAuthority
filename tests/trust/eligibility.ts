@@ -5,7 +5,7 @@ import { appendAt, insertCA, eligibleHistory, signingKeys, DAY, HOUR, TestCA } f
 import { createCheckpoint } from "../../src/merkle/checkpoints";
 import { computeLeafHash } from "../../src/merkle/tree";
 import { verifyCertificateEligibility } from "../../src/trust/eligibility";
-import { replayStatus, canonicalEntry, evaluateEligibility, LogEntryRow } from "../../src/trust/log-eligibility";
+import { replayStatus, canonicalEntry, evaluateEligibility, parseTime, LogEntryRow, REEVALUATION_REVOCATION_PREFIX } from "../../src/trust/log-eligibility";
 
 let db: ReturnType<typeof createTestD1>;
 let env: any;
@@ -27,6 +27,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("the time of an entry", () => {
+  it("is read in the one form the log writes", () => {
+    expect(parseTime("2026-01-02T03:04:05.678Z")).toBe(Date.UTC(2026, 0, 2, 3, 4, 5, 678));
+    expect(parseTime("2026-01-02T03:04:05Z")).toBe(Date.UTC(2026, 0, 2, 3, 4, 5));
+    expect(parseTime("2024-02-29T23:59:59.123456789Z")).toBe(Date.UTC(2024, 1, 29, 23, 59, 59, 123));
+    for (const bad of ["2026-01-02", "2026-01-02T03:04:05", "2026-01-02T03:04:05+00:00", "2026-01-02 03:04:05Z", "2026-02-30T00:00:00Z",
+                       "2026-01-02T24:00:00Z", "2026-01-02T03:04:60Z", "2026-13-01T00:00:00Z", "2026-01-02T03:04:05.Z", "+002026-01-02T03:04:05Z",
+                       "", null, undefined, 5]) {
+      expect(parseTime(bad), String(bad)).toBeNaN();
+    }
+  });
+});
+
 describe("log-derived eligibility (fail closed)", () => {
   it("is eligible with a complete, checkpointed history", async () => {
     await eligibleHistory(env, ca);
@@ -35,9 +48,15 @@ describe("log-derived eligibility (fail closed)", () => {
   });
 
   it("accepts the 16-hex fingerprint prefix older certificate_added entries used", async () => {
-    await eligibleHistory(env, ca, new Date(), { legacyFingerprint: true });
-    await createCheckpoint(env);
-    expect((await eligibility()).eligible).toBe(true);
+    const then = new Date("2026-11-20T12:00:00Z");
+    await eligibleHistory(env, ca, then, { legacyFingerprint: true });
+    const rows = () => db.raw.prepare("SELECT * FROM verification_log ORDER BY tree_position").all() as unknown as LogEntryRow[];
+    expect((await evaluateEligibility(rows(), ca, then)).eligible).toBe(true);
+    // An entry made since names the whole fingerprint
+    const [first, ...rest] = rows();
+    const late = { ...first, checked_at: "2026-12-01T00:00:00Z" };
+    late.leaf_hash = await computeLeafHash(canonicalEntry(late));
+    expect((await evaluateEligibility([late, ...rest], ca, then)).reason).toMatch(/does not name this certificate/);
   });
 
   it("rejects a row whose hashes were nulled out (the old bypass)", async () => {
@@ -100,7 +119,8 @@ describe("log-derived eligibility (fail closed)", () => {
 
   it("restores eligibility on reinstatement", async () => {
     await eligibleHistory(env, ca);
-    await appendAt(env, { caId: ca.id, checkType: "certificate_revoked", target: ca.subject, checkedAt: new Date(Date.now() - HOUR), success: false, details: "revoked" });
+    await appendAt(env, { caId: ca.id, checkType: "certificate_revoked", target: ca.subject, checkedAt: new Date(Date.now() - HOUR), success: false,
+      details: `${REEVALUATION_REVOCATION_PREFIX}old rule Previous status: active.` });
     await appendAt(env, { caId: ca.id, checkType: "certificate_reinstated", target: ca.subject, checkedAt: new Date(Date.now() - HOUR / 2),
       details: "Certificate reinstated. Restored status: active. Scheduled for immediate re-verification." });
     await createCheckpoint(env);
@@ -154,7 +174,7 @@ describe("log-derived eligibility (fail closed)", () => {
     await eligibleHistory(env, ca);
     await appendAt(env, { caId: ca.id, checkType: "dns", target: "dropped.example", checkedAt: new Date(Date.now() - 5 * DAY), details: "Verified" });
     await appendAt(env, { caId: ca.id, checkType: "certificate_superseded", target: ca.subject, checkedAt: new Date(Date.now() - DAY),
-      details: `Superseded by CA ${next.id}` });
+      details: `Superseded by CA ${next.id} (Fingerprint: ${next.fingerprint_sha256})` });
     const reenrolled = { caId: next.id, checkType: "certificate_reenrolled", target: next.subject, checkedAt: new Date(Date.now() - DAY),
       details: `Re-enrolled from CA ${ca.id} (fingerprint sha256 ${ca.fingerprint_sha256}). Subject: ${next.subject}, Fingerprint: ${next.fingerprint_sha256}` };
     await appendAt(env, reenrolled);
@@ -190,8 +210,12 @@ describe("replayStatus", () => {
     expect(replayStatus([ev("certificate_added"), ev("certificate_expired")])).toBe("expired");
   });
 
-  it("only reinstates from revoked, to the recorded status", () => {
-    const revoked = [ev("certificate_added"), ev("certificate_promoted"), ev("certificate_revoked")];
+  it("only reinstates from a revocation by policy, to at most the recorded status", () => {
+    const enrolled = [ev("certificate_added"), ev("certificate_promoted")];
+    const revoked = [...enrolled, ev("certificate_revoked", `${REEVALUATION_REVOCATION_PREFIX}old rule`)];
+    expect(replayStatus([...enrolled, ev("certificate_revoked"), ev("certificate_reinstated", "Restored status: active.")])).toBe("revoked");
+    expect(replayStatus([...revoked, ev("certificate_revoked"), ev("certificate_reinstated", "Restored status: active.")])).toBe("revoked");
+    expect(replayStatus([enrolled[0], revoked[2], ev("certificate_reinstated", "Restored status: active.")])).toBe("probationary");
     expect(replayStatus([...revoked, ev("certificate_reinstated", "Restored status: active.")])).toBe("active");
     expect(replayStatus([...revoked, ev("certificate_reinstated", "Restored status: probationary (stored...)")])).toBe("probationary");
     expect(replayStatus([ev("certificate_added"), ev("certificate_expired"), ev("certificate_reinstated", "Restored status: active.")])).toBe("expired");

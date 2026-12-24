@@ -2,10 +2,84 @@
 
 ## Unreleased
 
+### Security
+Comparing the whitepaper's claims with the code turned up ways in which a dishonest operator could have got more past
+the client and the monitor than the documentation said. All are closed in the monitor, in the client except where only
+the whole log can show it, and in `verifyRelease()` where it applies. Nothing in the log or the release format changes, and the whole live log and its current release pass.
+**Client 3.2.0 and earlier don't make these checks.**
+
+- **The names a certificate permits must be the names that were checked** (new rule 8, `docs/PROTOCOL.md` §9.2). A CA
+  whose certificate also permitted a name with no passed check would have been accepted. The Worker now leaves such a
+  CA out of a release, with the reason.
+- **The rules can't be loosened in the release they judge.** 28 checks, 7 days and 48 hours are fixed; a release that
+  states other values is refused, where its own values used to be applied.
+- **A check's evidence must be for that check**: its own domain, certificate and time (`docs/PROTOCOL.md` §8.1). The
+  signatures on a DNSSEC answer were validated, but not that the answer was about the name being checked, or was
+  recorded when the log says. A correctly signed answer about another name, or an expired one, could have passed.
+- **An entry can't be dated away from the checkpoints around it** (5 minutes allowed). A check dated ahead would have
+  counted as fresh until then.
+- **The client reads only what was hashed.** Go's JSON decoder also accepts a key in another case (`Success`), so a
+  release could show the client a passed check where the log has a failed one. Keys now have to match exactly, and a
+  key that appears twice is refused, in the monitor too.
+- **The monitor judges each certificate in a release by itself.** It looked them up by CA id, partly in the unsigned CA
+  list, so a certificate that was never logged could be listed under a genuine CA's id. A release may now list an id
+  only once.
+- **After a re-enrollment, only checks of the new certificate count** for rules 5 and 8. Checks logged under the old
+  CA's id used to count as well. A CA id can be added only once.
+- **The subject and expiry date a release gives must be the certificate's.** The service copied both from its database,
+  and no verifier compared them. The subject also stands in a comment line above each certificate in the PEM and OpenSSL
+  exports, so a CA whose subject has a line break could have added another certificate to them. Certificates with a
+  control character in a name are now refused and left out of releases, exports replace such characters, and each
+  certificate must be one plain PEM block. No CA in the log has such a name.
+- **A log entry names one certificate, at its end.** The fingerprint was looked for anywhere in the entry, and the CA's
+  own subject stands before it. A CA with a subject like `CN=Fingerprint: <another certificate's>` would have had two
+  certificates by the log, of which only one was ever shown or checked. The short form of a fingerprint, which old
+  entries have, no longer counts in new ones.
+- **A re-enrollment must name the certificate that the CA it replaces had by the log, and be the only one.** It could
+  otherwise have handed that CA's history to a certificate the log never tied to it, or to a second successor that has
+  the history without the first one's revocation. Nor can a re-enrollment be repeated, which would have undone the
+  new CA's own revocation.
+- **A replaced CA stays replaced, and a reinstatement can't undo any revocation.** By the rules as they were, a promotion
+  brought back a superseded CA, and a reinstatement could make any revoked CA active at once. Without new checks, only a
+  revocation by the CA policy can now be undone, to at most the status it took away.
+- **Unsigned answers for a zone that the evidence itself proves signed are refused** by the client and the monitor too,
+  not only by the service.
+- **Only the independent resolvers' answers decide a check's DNSSEC status**, for the name at which they agreed. One
+  signed answer from the operator's resolver could have made a genuine check fail in the monitor for good.
+- **Copies of published signatures in Rekor can't stop the monitor.** Anyone can add them, and each run fetched all of
+  them. Now it remembers those it has seen, and looks at up to 1,000 new ones a run.
+- **A DNS lookup that a resolver couldn't answer no longer counts as an unsigned zone** in the monitor's live lookups.
+- **A certificate in a release must say that it is a CA** (Basic Constraints), as the service already required.
+- **The monitor compares a release's evidence with the log**, so a revocation left out of it is reported directly, and it
+  fails on a release older than the last one it saw and on a checkpoint dated ahead. The client refuses a release dated
+  ahead too; one would have stayed fresh until then.
+- **Times are read strictly, the same way in all three implementations.** Hour 24 or a leap second was read by some and
+  refused by others. White space in a TXT record now means ASCII white space everywhere, for the same reason.
+- **A re-enrollment is refused after the 32nd of a CA.** Each one lengthens the history that every verifier has to
+  replay.
+- **Every check since December 2026 must name its evidence**, evidence without `weak_links` is accepted only from
+  before they existed, and an RDAP response must be for a network that holds the range.
+- **A CA certificate must have a form that every X.509 parser reads** (`docs/CA_POLICY.md`). The Worker accepted
+  certificates that Go refuses, for example with a dot at the end of a constraint name, an extension twice, or lengths
+  that aren't DER. The client refuses the whole release then, so one CA could have blocked every client's updates. RSA
+  exponents over 2^31-1 are refused for the same reason. All four CAs in the log pass.
+- **An answer signed only with algorithms that the service lacks** (`unsupported`) is accepted by the client and the
+  monitor as the service accepts it, as no better than unsigned, and only if no zone of its name is proven signed
+  (`docs/PROTOCOL.md` §8.2). They called it invalid.
+- **A certificate or an API answer that the monitor can't handle fails its check**, and the other checks go on. What
+  can't be fetched from Rekor, the mirror or live DNS is reported as not checked (exit status 2), without losing the results of the other checks: that Rekor or the mirror was
+  down used to count as a failed check, and that no live DNS lookup worked as a passed one. An
+  exception used to end the run without a report, and a CA owner could cause one. The Discord alert now says that the
+  monitor failed instead of that it had an error.
+- `POST /transparency/verify-snapshot` refuses a `manifestSha256` that isn't the manifest's, a release format it doesn't
+  know, a key that appears twice, and a hybrid release whose place relative to the key transition is wrong.
+- Re-enrolling (or pre-checking a reissue of) a CA whose stored certificate no longer meets the policy answers with the
+  reason instead of HTTP 500.
+
 ### Changed
 - **The whitepaper is rewritten from scratch** (version 2.0) for the system as it runs now, and its LaTeX source is in
   `docs/whitepaper/`. It states the security properties with their assumptions, reports on seven months of the live
-  log, and lists what the client and the monitor don't check yet.
+  log, and says which gaps in the client and the monitor writing it turned up (closed; see Security).
 - **The client's README no longer sends Java users to the exported roots.** Java ignores name constraints in a root
   that is in its trust store, so such a CA could issue for any name there.
 - `docs/PROTOCOL.md` said that every status event has `success: true` (revocations and expiries have `false`) and that
@@ -35,6 +109,9 @@
   GO-2026-7049, GO-2026-7051, GO-2026-7052).
 
 ### Added
+- **Conformance vectors** for rule 8 (`conformance/coverage.json`), for which check an evidence document belongs to
+  (`conformance/evidence-binding.json`), for each way a status can and can't change, for the text of a subject (`subjects` in `conformance/certificates.json`) and for
+  which TXT records match (`conformance/txt-records.json`).
 - **An `overdue checks` cron step** fails, and so alerts, when a CA becomes more than 2 hours past its due check. A queued
   check that kept throwing was dropped after its retries with nothing but a console message, and the CA would have
   left the trust store after 48 hours without anyone being told.
@@ -42,6 +119,14 @@
   days. Request details, which include client addresses, are not stored.
 
 ### Fixed
+- **A failed lookup at `_openauthority.` no longer fails a check** when the record at the domain itself is found.
+- **White space and upper case in the name of a TXT record** (`OpenAuthority-CA-SHA512=`) are passed over in the check, as
+  the client and the monitor do.
+- **A CA revoked by the policy while it was back on probation returns to probation** when the policy allows it again. It
+  returned as active if it had ever been promoted.
+- The monitor reads the static mirror before the log, so a checkpoint made in between isn't reported as a mirror ahead
+  of the log. It waits for a first release (HTTP 503) as intended, no longer drops non-ASCII labels in a DNS answer, and
+  removes an earlier run's report before it starts.
 - **A CA's status never changes without its log entry.** Revoking, expiring, promoting and reinstating a CA, and
   correcting its constraints, updated the CA first and appended the log entry in a second write. Had that one failed,
   the change would never have been logged: releases would still have left the CA out, but the public log would not

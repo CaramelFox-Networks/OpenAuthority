@@ -9,6 +9,7 @@
 % the parameters are collected in the appendix "Parameters".
 \documentclass[11pt,a4paper]{article}
 
+\usepackage{needspace}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{mathpazo}
@@ -454,15 +455,16 @@ the roots it was reissued from. Root $a$ is \emph{eligible} at $C$ if and only i
 
 \begin{enumerate}[label=\textbf{R\arabic*},ref=R\arabic*,leftmargin=2.6em]
   \item\label{r:integrity} every entry reproduces its leaf hash;
-  \item\label{r:identity} the entry that enrolled or last reissued $a$ names the fingerprint of $a$'s certificate;
+  \item\label{r:identity} the entry that enrolled or last reissued $a$ names the fingerprint of $a$'s certificate, and each root in $\mathrm{hist}_C(a)$ before $a$ was replaced exactly once;
   \item\label{r:status} replaying the status events ends in \emph{active};
   \item\label{r:count} at least 28 checks succeeded, counted since probation last restarted, if it did;
   \item\label{r:fresh} at least one name has passed a check since $a$ was enrolled or last reissued, and for \emph{every} name that has, the latest success is at most 48 hours before $\T$;
   \item\label{r:probation} at least 7 days have passed between the start (or restart) of probation and $\T$;
-  \item\label{r:valid} the certificate expires after $\T$.
+  \item\label{r:valid} the certificate expires after $\T$;
+  \item\label{r:names} every DNS name and IP range the certificate permits has passed a check since $a$ was enrolled or last reissued, and its constraints limit DNS names and permit no type of name that cannot be checked.
 \end{enumerate}
 
-The rules look only at the log prefix, the certificate and $\T$. They do not consult the operator's database, a clock, or
+The numbers are fixed. A release states them, but a verifier uses its own and rejects a release that states others. The rules look only at the log prefix, the certificate and $\T$. They do not consult the operator's database, a clock, or
 the network. A release for $C$ contains only eligible roots. The operator's software may leave out an eligible one. It lists, with the reason, any root that its own database has as active but that fails a check. A root its database does not have as active is left out without a note, and a monitor reports it as missing.
 
 \subsection{What a release contains}
@@ -508,32 +510,37 @@ that a relying party who refreshes daily may trust a root for about three days a
 
 Verification comes in two strengths, because relying parties and auditors have different resources.
 
-\textbf{Offline, from the release.} A relying party with the pinned keys checks the manifest and checkpoint signatures; each certificate's fingerprint, self-signature and algorithms, and that its IP scope and trust purposes are labeled correctly; that each supplied log entry is in the checkpointed tree; and rules
-\ref{r:integrity}--\ref{r:status} and \ref{r:fresh}--\ref{r:valid}. Rule \ref{r:count} needs every check, not just the latest, so it is left to monitors. The
+\textbf{Offline, from the release.} A relying party with the pinned keys checks the manifest and checkpoint signatures; each certificate's fingerprint, self-signature and algorithms, and that its subject, expiry date, IP scope and trust purposes are given correctly; that each supplied log entry is in the checkpointed tree and is not dated after it; and rules
+\ref{r:integrity}--\ref{r:status} and \ref{r:fresh}--\ref{r:names}. Rule \ref{r:count} needs every check, not just the latest, so it is left to monitors. The
 client does all this before it touches the system's trust store, and changes nothing if any check fails. When it installs into the system's trust store, or is given a state file, it also remembers the last checkpoint it saw and demands proof that the log has only grown since.
 
 A release can omit an entry, though. An operator who left out a revocation from the evidence would produce a release that
 passes offline. That is what the second kind is for.
 
 \textbf{Completely, from the log.} A monitor downloads every entry, recomputes every root, checks the chain, the signatures and
-all anchors, re-evaluates all seven rules for every root and compares the result with the release. It re-decides passed DNS checks from their stored raw responses and validates the DNSSEC chains itself: all new checks and a sample of older ones on each run, or all of them on request. Given a state file, it remembers what it saw, so a log that is rewritten after a visit is caught at the next.
+all anchors, checks that every entry is dated between the two checkpoints around it, re-evaluates all eight rules for every root, and compares the result, and the evidence, with the release. It re-decides passed DNS checks from their stored raw responses, after checking that each response is for the name, certificate and time in its entry, and validates the DNSSEC chains itself: all new checks and a sample of older ones on each run, or all of them on request. Given a state file, it remembers what it saw, so a log that is rewritten after a visit is caught at the next.
 
-\begin{table}[!b]
+\begin{table}[!t]
 \small
 \caption{What a dishonest operator can attempt, and what exposes it.}
 \label{tab:operator}
-\begin{tabularx}{\linewidth}{@{}P{57mm}P{27mm}L@{}}
+\begin{tabularx}{\linewidth}{@{}P{50mm}P{43mm}L@{}}
 \toprule
 Attempt & Offline check & Monitor\\
 \midrule
 Add a root that was never enrolled or checked & caught & caught\\
+Give a root another subject, scope or expiry date & caught & caught\\
+Release a root that permits a name nobody checked & caught & caught\\
+State weaker rules in a release & caught & caught\\
 Hide a root's revocation from a release & not caught & caught, if the monitor sees that release\\
 Alter, delete or back-date old entries & caught if this client saw a later checkpoint & caught: the roots no longer match anchored checkpoints\\
 Sign a second, secret history & caught only if it contradicts a checkpoint this client saw & caught if its checkpoints reach Rekor; otherwise only if victims compare notes (\cref{sec:limits})\\
+Date a check ahead, to keep it fresh & caught & caught\\
+Pass off a signed answer about another name as a check & caught when DNSSEC proof is required & caught\\
 Forge a signed answer for a signed zone & caught when DNSSEC proof is required & caught: the chain does not validate\\
 Invent an unsigned answer for a signed zone & root left out when DNSSEC proof is required & a warning only\\
 Invent an answer for an unsigned zone & not caught & \textbf{not caught}; the name owner can notice it in the log\\
-Replay a signed answer after the record is removed & not caught & \textbf{not caught} until the signatures expire\\
+Replay a signed answer after the record is removed & not caught, or until the signatures expire when DNSSEC proof is required & \textbf{not caught} until the signatures expire\\
 Leave an eligible root out & not caught & reported as a warning\\
 Replace the signing keys & caught: pinned & caught: pinned\\
 \bottomrule
@@ -541,24 +548,35 @@ Replace the signing keys & caught: pinned & caught: pinned\\
 \end{table}
 
 \Cref{tab:operator} summarizes the difference. The rules exist in three implementations that share no code: the service
-(TypeScript), the monitor (Python) and the client (Go). A common set of test vectors, including 30 eligibility cases, keeps
+(TypeScript), the monitor (Python) and the client (Go). A common set of test vectors, including 81 eligibility cases and 85 certificates for rule \ref{r:names}, keeps
 them in agreement. A disagreement on any of those cases fails the build. A disagreement on a case the vectors do not cover would go unnoticed, and three implementations of one
 specification can share its mistakes.
 
-\subsection{What the verifiers do not check yet}\label{sec:gaps}
+\subsection{Gaps found while writing this paper}\label{sec:gaps}
 
-Writing this paper meant comparing its claims with the code, and that turned up three gaps. All three concern a dishonest operator, not an outsider, and all three can be closed in the
-verifiers without changing the log:
+Writing this paper meant comparing its claims with the code. That turned up places where a dishonest operator could have got more past the
+verifiers than we had claimed. We then attacked the corrected code, four times, and found more each time. All of them are closed in the monitor and the service, and in the client as far as a release alone can show them, without any change to the log or the release format, and the whole log and the current release pass the stricter checks. \textbf{Client 3.2.0 and earlier do not make them.}
 
 \begin{itemize}
-  \item \textbf{Names.} Neither the client nor the monitor compares the names a certificate permits with the names that were checked. A root that permits a name for which the log shows no
-  check, or only failed ones, is not reported.
-  \item \textbf{Parameters.} Both evaluate the rules with the parameters stated in the release (28 checks, 7 days, 48 hours) and do not insist that these are the published values.
-  \item \textbf{Subject of a signed answer.} Both validate the DNSSEC signatures on a stored answer, but not that the answer is for the name that was checked.
+  \item \textbf{Names.} No verifier compared the names a certificate permits with the names that were checked, so a root that also permitted a name with no passed check would not have been reported. This is now rule \ref{r:names}.
+  \item \textbf{Parameters.} Every verifier applied the numbers stated in the release it was judging. They now insist on 28 checks, 7 days and 48 hours.
+  \item \textbf{Subject of a signed answer.} The DNSSEC signatures on a stored answer were validated, but not that the answer was about the name being checked. The stored answer must now be for the name and the certificate of its log entry.
+  \item \textbf{Time.} Signatures were validated as of a time the stored answer states about itself, and nothing compared it with the log. An expired answer could so have been presented as new. The two times must now agree to within an hour. The entry's own time must in turn lie between the checkpoints around it, whose times are recorded elsewhere, give or take five minutes. A checkpoint dated ahead would have kept its release fresh, and is now refused.
+  \item \textbf{Identity.} The monitor looked up the certificates of a release by their number, so one that was never logged could be listed under the number of a genuine root. It now judges each certificate by its own fingerprint. An entry names a certificate by its fingerprint, which was looked for anywhere in the entry's text. That text also holds the certificate's subject, which its owner chooses, so a subject could name a second certificate that was never shown. Only the fingerprint at the end now counts.
+  \item \textbf{Reissue.} A reissue must name the certificate that the replaced root had by the log, or it could take over another root's history. A root can be replaced only once. A second successor would have had the history without the revocation of the first. Nor can a reissue be repeated, which would have undone a revocation of the new root itself. After a reissue, checks made for the replaced certificate no longer count for the new one.
+  \item \textbf{Return.} By the rules as we had written them, one log entry could bring back a replaced root, or make a revoked one active at once. A replaced root now stays replaced. A revoked one needs a new week of checks, unless only a policy revoked it.
+  \item \textbf{Reading.} The client's JSON library also accepts a key in another case. A release could so contain a failed check, hashed correctly, that the client read as a passed one. Keys must now match exactly and occur once.
+  \item \textbf{Labels.} No verifier compared the subject and expiry date in a release with the certificate. The subject matters most: it stands in a comment above each certificate in the exported bundle, and a line break in it could have added a certificate that nobody checked, without the operator's help. Such names are now refused at every stage, and both values must be the certificate's own. No enrolled root has such a name.
+  \item \textbf{Omission.} A monitor judged each root by the log, but did not say when a release's evidence left out an entry, such as a revocation. It now compares the two. The client still cannot see this.
+  \item \textbf{Silence.} A check logged without a stored answer was passed over, and a certificate or answer that the monitor could not handle ended its run without a report. Both are now failures that it reports.
+  \item \textbf{Blocking the monitor.} Anyone can copy a published signature into Rekor, and the monitor fetched every copy on every run. One signed answer from the operator's own resolver, which is not supposed to count, could make a genuine check fail for good. Such copies are now remembered and limited per run, and only the independent resolvers' answers decide.
 \end{itemize}
 
-Until they are closed, a relying party who does not want to depend on the operator for these points can check them by hand. The certificate, the parameters and the evidence are all public.
+What remains is a matter of evidence and not of checking. For an unsigned zone and for an IP range, the stored response is the operator's word. The client reads stored answers only when the user requires DNSSEC proof.
 
+One risk is of another kind. The client refuses a whole release if it cannot parse one certificate in it, so a root that the service can read and the client cannot would block everyone's updates until it is removed. We found many such certificates, because the service's parser is more lenient than the client's. The service now accepts only strictly encoded certificates, whose names, dates and extensions have a form that all three implementations read alike. We compared the parsers on hundreds of thousands of altered certificates, but that is a test and not a proof.
+
+\needspace{12\baselineskip}
 %=====================================================================
 \section{Security analysis}\label{sec:security}
 %=====================================================================
@@ -566,26 +584,26 @@ Until they are closed, a relying party who does not want to depend on the operat
 \subsection{Properties}
 
 \begin{property}[Containment]\label{p:contain}
-Under \ref{a:nc}, a certificate issued under a released root is accepted for a DNS name only if the name lies in a subtree the root's certificate permits. If the operator followed the admission rules, then under \ref{a:dns} and \ref{a:res} the controller of the top of each such subtree approved the root.
+Under \ref{a:nc}, a certificate issued under a released root is accepted for a DNS name only if the name lies in a subtree the root's certificate permits. If the root is eligible, the log records a passed check of the top of each such subtree. If those records are true, then under \ref{a:dns} and \ref{a:res} the controller of each approved the root.
 \end{property}
 
-The first part holds whatever happens to the authority's key, to OpenAuthority, or to its operator after installation. Compromise of a member root exposes its
+For a DNSSEC-signed zone the record can be verified; for an unsigned one it is the operator's testimony (\cref{sec:dnssec}). The first part holds whatever happens to the authority's key, to OpenAuthority, or to its operator after installation. Compromise of a member root exposes its
 own names and no others. The property is only as good as \ref{a:nc}, which is false for some current software (\cref{sec:limits}). It extends to IP addresses only for roots not labeled
 \code{unconstrained}, which is why those are left out by default.
 
 \begin{property}[Decay]\label{p:decay}
-Let $x$ be a name of root $a$ that has passed a check since $a$ was enrolled or last reissued. If the log contains no successful check of $x$ later than time $t$, then $a$ is not eligible at any checkpoint made after $t+48\,\mathrm{h}$.
+Let $x$ be a DNS name or IP range that the certificate of root $a$ permits. If the log contains no successful check of $x$ later than time $t$, then $a$ is not eligible at any checkpoint made after $t+48\,\mathrm{h}$.
 \end{property}
 
 \begin{proof}
-At a checkpoint with time $\T > t + 48\,\mathrm{h}$, the latest success for $x$ is no later than $t$, which is more than 48 hours before $\T$. This violates \ref{r:fresh}.
+At a checkpoint with time $\T > t + 48\,\mathrm{h}$, the latest success for $x$ since $a$ was enrolled or last reissued, if there is one, is no later than $t$, which is more than 48 hours before $\T$. This violates \ref{r:fresh}. If there is none, $a$ violates \ref{r:names}.
 \end{proof}
 
-If the checker fails or a notification is lost, the root leaves the next release, and nobody has to act. Three qualifications apply. The property says nothing about a permitted name that never passed (\cref{sec:gaps}). It concerns the times written in the log, which the operator supplies; for DNSSEC-signed zones, the
-validity periods of the signatures bound how far those can be false. And it concerns releases, not installations. If the operator stops publishing, or someone keeps a client from reaching the service, the client refuses releases older than 48 hours but leaves in place what it installed before. In that case trust persists until someone removes it.
+If the checker fails or a notification is lost, the root leaves the next release, and nobody has to act. Two qualifications apply. The property concerns what the log says. A monitor holds each entry's time to the anchored checkpoints around it, but the operator can still log a check that did not happen; for DNSSEC-signed zones, the
+validity periods of the signatures bound for how long that works. And it concerns releases, not installations. If the operator stops publishing, or someone keeps a client from reaching the service, the client refuses releases older than 48 hours but leaves in place what it installed before. In that case trust persists until someone removes it.
 
 \begin{property}[No unsupported inclusion]\label{p:support}
-Under \ref{a:crypto} and \ref{a:mon}, a release containing a root that is not eligible at its checkpoint, under the parameters the release states, is detected by any monitor that sees the release and the log.
+Under \ref{a:crypto} and \ref{a:mon}, a release containing a root that is not eligible at its checkpoint is detected by any monitor that sees the release and the log.
 \end{property}
 
 Eligibility is a function of public inputs, so a monitor computes the same set and compares. The converse is deliberately weaker: the operator \emph{can}
@@ -678,7 +696,7 @@ against a present limit of 10 million.
     \draw[off] (97,0) rectangle (103,.3); \node[lab,right] at (103,.15) {revoked or stale};
   \end{scope}
 \end{tikzpicture}
-\caption{Eligibility of each root, June to December 2026, from replaying rules \ref{r:integrity}--\ref{r:probation} at all 477
+\caption{Eligibility of each root, June to December 2026, from replaying rules \ref{r:integrity}--\ref{r:names} at all 477
 checkpoints with the monitor's code. Root 3 is the reissue of root 1. The rules are today's; earlier releases were made under earlier versions of them.
 Letters are explained in the text.}
 \label{fig:history}
@@ -748,7 +766,7 @@ outages do more harm than stale trust.
 Trust stores usually answer the question ``was this authority acceptable when it was added?''. OpenAuthority asks ``do the owners of
 these names stand behind this authority today, and who can check that?''. The first half of the answer comes from constraints that most relying parties already enforce, and from proofs that expire. The second comes from making the trust store a computed result with public inputs.
 
-None of the parts is new. What seven months of operation suggest is that they fit together: roots enter slowly, drop out when their proofs lapse, and leave a record in either case, including when the root is the operator's and when the mistake is too. The design still has one operator, no witnesses, known gaps in its verifiers and few users, and it should be judged as an experiment. Its source, its specification and its entire history are public, so that it can
+None of the parts is new. What seven months of operation suggest is that they fit together: roots enter slowly, drop out when their proofs lapse, and leave a record in either case, including when the root is the operator's and when the mistake is too. The design still has one operator, no witnesses and few users, and it should be judged as an experiment. Its source, its specification and its entire history are public, so that it can
 be.
 
 %=====================================================================
@@ -828,7 +846,7 @@ Check whether a root certificate would be accepted, and get the DNS records to p
 curl -F certificate=@ca.pem https://openauthority.dev/api/precheck
 \end{Verbatim}
 
-\clearpage
+\needspace{22\baselineskip}
 \section{Changes since version 1.0}
 %=====================================================================
 

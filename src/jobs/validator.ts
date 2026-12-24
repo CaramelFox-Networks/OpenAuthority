@@ -16,6 +16,7 @@ import { appendAuditEntries, AuditEntryFields, recordEvidence, dnsEvidence, rdap
 import { safeDNSLookup } from "../utils";
 import { verifyDNSTXT, extractBaseDomain, verifyWHOIS } from "../verification"
 import { ensureSchema } from "../db/schema";
+import { forEachCA } from "./each-ca";
 import { IMMEDIATE_RECHECK } from "./reevaluate-constraints";
 
 /** SQL: a CA is due for its next check (bind: probationary hours, margin, active hours, margin). */
@@ -65,7 +66,7 @@ export async function runValidator(env: Env): Promise<void> {
   }
 
   console.log(`Verifying ${certificates.results.length} certificate(s)...`);
-  for (const cert of certificates.results) await verifyCertificate(env, cert);
+  await forEachCA("Verification", certificates.results, cert => verifyCertificate(env, cert));
   console.log("Periodic verification complete");
 }
 

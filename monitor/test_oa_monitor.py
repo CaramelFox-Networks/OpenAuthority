@@ -230,8 +230,9 @@ class Deployment:
             c["signatures"] = self.hybrid_sign(msg)
 
     # ---- CAs and releases ----
-    def make_ca(self, now, ca_id, key=None, permitted=None, excluded=None, signer=None):
-        """A self-signed CA; permitted/excluded: strings like "a.test", "10.0.0.0/8", "email:a.test".
+    def make_ca(self, now, ca_id, key=None, permitted=("ca.test",), excluded=None, signer=None):
+        """A self-signed CA; permitted/excluded: strings like "a.test", "10.0.0.0/8", "email:a.test"
+        (both None: no Name Constraints).
         With `signer`, signed by that key instead of its own (a forgery)."""
         import ipaddress
         from cryptography import x509
@@ -258,7 +259,7 @@ class Deployment:
         self.cas.append(ca)
         return ca
 
-    def reenroll(self, now, old, ca_id, permitted=None, excluded=None, key=None, uploaded_at=None, signer=None):
+    def reenroll(self, now, old, ca_id, permitted=("ca.test",), excluded=None, key=None, uploaded_at=None, signer=None):
         """Re-enroll `old` as `ca_id` (the same key unless given), as src/routes/reenroll.ts logs it.
         With `uploaded_at`, the new certificate was first uploaded as a CA of its own, then adopted."""
         new = self.make_ca(now, ca_id, key or old["key"], permitted, excluded, signer)
@@ -272,15 +273,15 @@ class Deployment:
                         f"Re-enrolled from CA {old['id']} (fingerprint sha256 {old['fingerprint_sha256']}). "
                         f"Subject: {new['subject']}, Fingerprint: {new['fingerprint_sha256']}", True))
         pending.append((now + timedelta(seconds=2), ca_id, "dns",
-                        f"Verified [evidence sha256:{self.make_dns_evidence(new, 'ca.test')}]", True))
+                        f"Verified [evidence sha256:{self.make_dns_evidence(new, 'ca.test', now + timedelta(seconds=2))}]", True))
         return new
 
-    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=None, excluded=None, signer=None, key=None):
+    def add_eligible_ca(self, now, checks=28, promote=True, ca_id=10, permitted=("ca.test",), excluded=None, signer=None, key=None):
         ca = self.make_ca(now, ca_id, key, permitted, excluded, signer)
         pending = self.__dict__.setdefault("pending", [])
         def add(check_type, at, details, success=True):
             if check_type == "dns":
-                details = f"Verified [evidence sha256:{self.make_dns_evidence(ca, 'ca.test')}]"
+                details = f"Verified [evidence sha256:{self.make_dns_evidence(ca, 'ca.test', at)}]"
             pending.append((at, ca_id, check_type, details, success))
         add("certificate_added", now - timedelta(days=10),
             f"Certificate added to trust store. Subject: {ca['subject']}, Fingerprint: {ca['fingerprint_sha256']}")
@@ -302,7 +303,8 @@ class Deployment:
             out += b"\xc0\x0c\x00\x10\x00\x01\x00\x00\x00\x3c" + (len(b) + 1).to_bytes(2, "big") + bytes([len(b)]) + b
         return bytes(out)
 
-    def make_dns_evidence(self, ca, domain):
+    def make_dns_evidence(self, ca, domain, at):
+        """The evidence of a check logged at `at`, stored; returns its hash."""
         want = f"openauthority-ca-sha512={ca['fingerprint_sha512']}"
         record = self.evidence_record or want
         q = f"_openauthority.{domain}"
@@ -319,7 +321,7 @@ class Deployment:
                               **({"witness": True} if witness else {})})
         responses.append({"resolver": "CaramelFox", "query": q, "ok": False, "error": "HTTP 500"})
         doc = {"type": "openauthority-dns-evidence", "version": 1, "domain": domain, "expected_record": want,
-               "captured_at": "2026-01-01T00:00:00.000Z", "success": True, "responses": responses}
+               "captured_at": iso(at - timedelta(milliseconds=200)), "success": True, "responses": responses}
         raw = ML.jcs(doc).encode()
         h = hashlib.sha256(raw).hexdigest()
         self.evidence[h] = raw
@@ -459,7 +461,7 @@ class Deployment:
                 if "/api/evidence/" in url:
                     h = url.rsplit("/", 1)[1]
                     if h not in dep.evidence:
-                        raise NET.FetchError("404")
+                        raise NET.FetchError("404", 404)
                     return dep.evidence[h]
                 return json.dumps(dep.route(url)).encode() if not url.endswith("/publicKey") else \
                     serialization.load_der_public_key(spki(dep.rekor_key.public_key())).public_bytes(
@@ -498,7 +500,7 @@ class Deployment:
         if base == REKOR and path.startswith("/api/v1/log/entries/"):
             uuid = path.rsplit("/", 1)[1]
             if not any(e["uuid"] == uuid for e in self.rekor_entries):
-                raise NET.FetchError("404")
+                raise NET.FetchError("404", 404)
             return self.rekor_view(uuid)
         path = path[len("/api"):]
         t, n = self.tree(), len(self.entries)
@@ -520,16 +522,16 @@ class Deployment:
             return th
         if path == "/export":
             if self.release_ca_ids is None:
-                raise NET.FetchError(f"{url}: HTTP 503")
+                raise NET.FetchError(f"{url}: HTTP 503", 503)
             return self.release_json()
         if path == "/certificates":
             return {"certificates": [{"id": c["id"], "fingerprint_sha256": c["fingerprint_sha256"],
-                                      "not_after": c["not_after"]} for c in self.cas],
+                                      "fingerprint_sha512": c["fingerprint_sha512"], "not_after": c["not_after"]} for c in self.cas],
                     "pagination": {"totalPages": 1}}
         if path.startswith("/certificate/"):
             ca = next((c for c in self.cas if c["id"] == int(path.rsplit("/", 1)[1])), None)
             if ca is None:
-                raise NET.FetchError(f"{url}: HTTP 404")
+                raise NET.FetchError(f"{url}: HTTP 404", 404)
             return {"id": ca["id"], "pem_data": ca["pem"]}
         if path == "/transparency/public-key":
             out = {"publicKey": base64.b64encode(spki(self.oa_key.public_key())).decode()}
@@ -647,6 +649,42 @@ class EndToEnd(unittest.TestCase):
         dep.release_ca_ids = {10, 11}
         self.assertDetects(dep, "No certificate whose key or signature algorithm the CA policy does not accept")
 
+    def test_release_with_a_ca_that_permits_a_name_nobody_checked_fails(self):
+        dep = self.release_deployment(permitted=["ca.test", "victim.test"])   # CA 11's checks are of ca.test only
+        dep.release_ca_ids = {10, 11}
+        rep, _ = run(dep)
+        self.assertEqual(len(failed(rep)), 1, rep.text())
+        self.assertIn("CA 11: permitted DNS name victim.test has not passed a check", rep.text())
+
+    def test_release_with_an_unconstrained_ca_fails(self):
+        dep = self.release_deployment(permitted=None)
+        dep.release_ca_ids = {10, 11}
+        rep, _ = run(dep)
+        self.assertEqual(len(failed(rep)), 1, rep.text())
+        self.assertIn("CA 11: it has no Name Constraints", rep.text())
+
+    def test_release_that_states_weaker_rules_fails_and_is_judged_by_the_published_ones(self):
+        dep = self.release_deployment(checks=12)                 # too few under the published rules
+        dep.release_ca_ids = {10, 11}
+        dep.release_mutator = lambda r: r["manifest"]["rules"].update(minSuccessfulVerifications=1)
+        self.assertDetects(dep, "The release's rules are the published ones")
+        self.assertDetects(dep, "Every CA in the release is eligible according to the log")
+        for rules in (None, {}, {"minSuccessfulVerifications": 28, "probationaryPeriodDays": 7}):
+            dep = self.release_deployment()
+            dep.release_ca_ids = {10, 11}
+            dep.release_mutator = lambda r, rules=rules: r["manifest"].__setitem__("rules", rules)
+            self.assertDetects(dep, "The release's rules are the published ones")
+
+    def test_entries_dated_away_from_their_checkpoints_fail(self):
+        label = "Every entry is dated between the checkpoint before it and the one that covers it"
+        for minutes, ok in ((4, True), (6, False), (-4, True), (-6, False)):
+            dep = Deployment(n_entries=14)            # checkpoints cover entries 0-6 and 7-13
+            c = dep.checkpoints[-1 if minutes > 0 else 0]
+            e = dep.entries[13 if minutes > 0 else 7]
+            e["checked_at"] = iso(M.parse_iso(c["timestamp"]) + timedelta(minutes=minutes))
+            rep, _ = run(dep)
+            self.assertEqual(next(x for x in rep.checks if x.label == label).ok, ok, minutes)
+
     def test_release_omitting_an_eligible_ca_only_warns(self):
         dep = self.release_deployment()
         dep.release_ca_ids = {10}
@@ -712,13 +750,13 @@ class EndToEnd(unittest.TestCase):
         # The operator's resolver agreeing doesn't make two, flagged as a witness or not
         for extra in ([("CaramelFox", "root.dns.caramelfox.net", True)],
                       [("CaramelFox", "root.dns.caramelfox.net", False)],
-                      # nor does a "witness" flag on an independent host, or the same host under another name
-                      [("Google", "dns.google", True)],
+                      # nor does the same host under another name
                       [("Cloudflare-2", "cloudflare-dns.com", False)]):
             self.assertDetects(deployment(extra), "do not show 2 independent resolvers", full=True)
-        # A second independent resolver does
-        rep, _ = run(deployment([("Google", "dns.google", False)]), full=True)
-        self.assertFalse(any("independent resolvers" in x for x in failed(rep)), failed(rep))
+        # A second independent resolver does, by its host and not by what the evidence calls it
+        for witness in (False, True):
+            rep, _ = run(deployment([("Google", "dns.google", witness)]), full=True)
+            self.assertFalse(any("independent resolvers" in x for x in failed(rep)), failed(rep))
 
     def test_evidence_for_another_record_fails(self):
         dep = Deployment()
@@ -938,7 +976,7 @@ class RFC3161(unittest.TestCase):
         self.assertIn("RFC 3161 token does not verify", problems)
 
     def test_a_token_from_before_the_checkpoint_fails(self):
-        ts = (RU.parse_iso(self.fx["timestamp"]) + M.timedelta(hours=1)).isoformat()
+        ts = (RU.parse_iso(self.fx["timestamp"]) + M.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         ok, problems = self.check({"checkpoint_hash": self.fx["checkpoint_hash"], "timestamp": ts})
         self.assertFalse(ok)
         self.assertIn("RFC 3161 time is before the checkpoint time", problems)

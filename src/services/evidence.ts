@@ -157,7 +157,8 @@ export function withEvidence(details: string, hash: string | null): string {
   return hash ? `${details} [evidence sha256:${hash}]` : details;
 }
 
-export const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]/;
+/** At the end only: an error message before it can hold text from the server that was asked. */
+export const EVIDENCE_REF = /\[evidence sha256:([0-9a-f]{64})\]$/;
 
 export async function getEvidence(env: Env, hash: string): Promise<string | null> {
   await ensureSchema(env);

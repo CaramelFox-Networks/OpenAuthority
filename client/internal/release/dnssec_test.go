@@ -92,6 +92,51 @@ func TestDNSSECClaims(t *testing.T) {
 	}
 }
 
+// Correctly signed answers that are not the evidence of the check that refers to them. Each case edits a
+// live check's evidence document, or its log entry, and keeps the hash between them right.
+func TestEvidenceOfAnotherCheck(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(doc map[string]any, e *Entry, c *Certificate)
+		want string
+	}{
+		{"untouched", func(map[string]any, *Entry, *Certificate) {}, ""},
+		{"another domain's evidence", func(_ map[string]any, e *Entry, c *Certificate) {
+			e.Target, c.DNSSEC.Domains[0].Domain = "victim.example", "victim.example"
+		}, "victim.example: claimed proven, but its evidence is for a different check"},
+		{"another domain's answers, relabelled", func(doc map[string]any, e *Entry, c *Certificate) {
+			e.Target, c.DNSSEC.Domains[0].Domain, doc["domain"] = "victim.example", "victim.example", "victim.example"
+		}, "victim.example: claimed proven, but its evidence is unsigned"},
+		{"another certificate's record", func(_ map[string]any, _ *Entry, c *Certificate) {
+			c.FingerprintSHA512 = strings.Repeat("ab", 64)
+		}, "but its evidence expects another certificate"},
+		{"an old answer replayed", func(_ map[string]any, e *Entry, _ *Certificate) {
+			e.CheckedAt = iso(mustTime(e.CheckedAt).Add(30 * 24 * time.Hour))
+		}, "but its evidence was not captured when the check was logged"},
+	}
+	for _, tc := range cases {
+		c := liveVerified(t).Certificates[0]
+		c.Entries = append([]Entry(nil), c.Entries...)
+		c.DNSSEC.Domains = append([]DNSSECDomain(nil), c.DNSSEC.Domains...)
+		last := &c.Entries[len(c.Entries)-1]
+		raw, err := liveEvidence(EvidenceRef.FindStringSubmatch(last.Details)[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		tc.edit(doc, last, &c)
+		raw, _ = json.Marshal(doc)
+		last.Details = "Verified [evidence sha256:" + sha256hex(raw) + "]"
+		got := strings.Join(DNSSECProblems([]Certificate{c}, func(string) ([]byte, error) { return raw, nil }, dnssec.RootAnchors), "; ")
+		if (tc.want == "" && got != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // Evidence documents that don't validate, built from a live one.
 func TestAssessEvidence(t *testing.T) {
 	raw, err := liveEvidence("b90d7b69d716a4091daaf5e0e0fe42d81fc73cb3834c150ca5f429b3f9a38e3b")
@@ -113,7 +158,7 @@ func TestAssessEvidence(t *testing.T) {
 	if s, d := assess(func(map[string]any) {}); s != "weak" && s != "proven" {
 		t.Fatal(s, d)
 	}
-	if s, _ := assess(func(d map[string]any) { d["expected_record"] = "something else" }); s != "unsigned" {
+	if s, _ := assess(func(d map[string]any) { d["expected_record"] = "something else" }); s != "invalid" {
 		t.Error(s)
 	}
 	if s, _ := assess(func(d map[string]any) { d["dnssec_chain"] = nil }); s != "no-chain" {
@@ -129,8 +174,18 @@ func TestAssessEvidence(t *testing.T) {
 		for _, r := range d["responses"].([]any) {
 			r.(map[string]any)["response"] = "!!"
 		}
-	}); s != "unsigned" {
+	}); s != "invalid" {
 		t.Error(s)
+	}
+	// Without a signed answer, only a chain that can be read and validates proves the zone signed
+	for _, edit := range []func(d map[string]any){
+		func(d map[string]any) { d["dnssec_chain"] = nil },
+		func(d map[string]any) { d["captured_at"] = "later" },
+		func(d map[string]any) { d["dnssec_chain"].([]any)[0].(map[string]any)["response"] = "AAAA" },
+	} {
+		if s, _ := assess(func(d map[string]any) { d["expected_record"] = "something else"; edit(d) }); s != "unsigned" {
+			t.Error(s)
+		}
 	}
 	if s, _ := assess(func(d map[string]any) {
 		d["dnssec_chain"].([]any)[0].(map[string]any)["response"] = "AAAA"

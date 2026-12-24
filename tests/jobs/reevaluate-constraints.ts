@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { makeCA, V4_ALL, V6_ALL } from "../helpers/certs";
 import { parseCertificate } from "../../src/certificate";
-import { reevaluateStoredConstraints, REEVALUATION_REVOCATION_PREFIX } from "../../src/jobs/reevaluate-constraints";
+import { reevaluateStoredConstraints } from "../../src/jobs/reevaluate-constraints";
+import { REEVALUATION_REVOCATION_PREFIX } from "../../src/trust/log-eligibility";
 import { createAuditLogEntry } from "../../src/services";
 import { verifyCertificateEligibility } from "../../src/trust";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
@@ -246,7 +247,8 @@ async function policyRevoked(id: number, opts: { promoted?: boolean; reason?: st
     env, id, "certificate_revoked", "CN=Test", false,
     opts.reason ??
       `${REEVALUATION_REVOCATION_PREFIX}Certificate permits no IP addresses but does not exclude them, ` +
-      `so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees.`
+      `so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees. ` +
+      `Previous status: ${opts.promoted ?? true ? "active" : "probationary"}.`
   );
 }
 
@@ -275,7 +277,7 @@ describe("reinstating policy-revoked CAs", () => {
       { email: ".caramelfox.net" }, { email: "caramelfox.net" }
     ], []), { status: "revoked", storedDNS: [".caramelfox.net", "caramelfox.net"] });
     await policyRevoked(id, {
-      reason: `${REEVALUATION_REVOCATION_PREFIX}Permitted rfc822Name name constraints cannot be verified by OpenAuthority.`
+      reason: `${REEVALUATION_REVOCATION_PREFIX}Permitted rfc822Name name constraints cannot be verified by OpenAuthority. Previous status: active.`
     });
 
     await reevaluateStoredConstraints(env);
@@ -288,6 +290,16 @@ describe("reinstating policy-revoked CAs", () => {
 
     await reevaluateStoredConstraints(env);
     expect(getCA(db, id).status).toBe("probationary");
+  });
+
+  it("takes the earlier status from the revocation's entry", async () => {
+    // Promoted before, but back in probation when it was revoked; and an older entry, which doesn't say
+    for (const [serialNumber, end] of [["02", " Previous status: probationary."], ["03", ""]]) {
+      const id = await insertCA(db, await makeCA([{ dns: "example.com" }], [], { serialNumber }), { status: "revoked" });
+      await policyRevoked(id, { reason: `${REEVALUATION_REVOCATION_PREFIX}Old rule.${end}` });
+      await reevaluateStoredConstraints(env);
+      expect(getCA(db, id).status).toBe("probationary");
+    }
   });
 
   it("restores to probation, with corrected constraints, if stored constraints were wrong", async () => {
@@ -381,7 +393,7 @@ describe("reinstating policy-revoked CAs", () => {
     }
     await appendAt(env, { caId: id, checkType: "certificate_promoted", target: "CN=Test", checkedAt: new Date(now - HOUR), details: "promoted" });
     await appendAt(env, { caId: id, checkType: "certificate_revoked", target: "CN=Test", success: false,
-      checkedAt: new Date(now - HOUR / 2), details: `${REEVALUATION_REVOCATION_PREFIX}old rule` });
+      checkedAt: new Date(now - HOUR / 2), details: `${REEVALUATION_REVOCATION_PREFIX}old rule Previous status: active.` });
     await createCheckpoint(env);
 
     const ca = () => getCA(db, id);

@@ -15,9 +15,10 @@
 // CA in this store works everywhere and uses nothing that is being retired:
 //
 //   * RSA: at least 3072 bits (root programs: 2048), a multiple of 8, public
-//     exponent odd and between 2^16+1 and 2^256-1 (the CA/B Forum's SHOULD,
-//     made a MUST), encoded as rsaEncryption with NULL parameters. Signs with
-//     SHA-256, SHA-384 or SHA-512, as PKCS#1 v1.5 or RSASSA-PSS (MGF1 with
+//     exponent odd and between 2^16+1 and 2^31-1 (the CA/B Forum's SHOULD
+//     goes up to 2^256-1, but Go's crypto/x509, which the client uses, can't
+//     read a larger one), encoded as rsaEncryption with NULL parameters.
+//     Signs with SHA-256, SHA-384 or SHA-512, as PKCS#1 v1.5 or RSASSA-PSS (MGF1 with
 //     the same hash, salt as long as the hash).
 //   * ECDSA: P-384 only, signing with ecdsa-with-SHA384, uncompressed point.
 //     P-256 is not accepted (docs/CA_POLICY.md); P-521 is accepted by no
@@ -84,7 +85,7 @@ export const CA_KEY_POLICY =
 
 const MIN_RSA_BITS = 3072;
 const MIN_EXPONENT = 65537n;
-const MAX_EXPONENT = (1n << 256n) - 1n;
+const MAX_EXPONENT = (1n << 31n) - 1n;
 
 /** The bytes of a DER element as it was encoded. */
 const raw = (b: asn1js.AsnType) => new Uint8Array((b as asn1js.BaseBlock).valueBeforeDecodeView);
@@ -110,7 +111,7 @@ function rsaKeyProblem(subjectPublicKey: Uint8Array): string | null {
   if (bits % 8 !== 0) return `RSA key sizes must be a multiple of 8 bits (this one is ${bits})`;
   const exponent = toBigInt(e.valueBlock.valueHexView);
   if (exponent % 2n === 0n || exponent < MIN_EXPONENT || exponent > MAX_EXPONENT) {
-    return "the RSA public exponent must be odd and between 2^16+1 and 2^256-1";
+    return "the RSA public exponent must be odd and between 2^16+1 and 2^31-1";
   }
   return null;
 }

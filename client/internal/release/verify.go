@@ -53,15 +53,18 @@ func Parse(data []byte) (*Release, error) {
 	}
 	if inner, ok := top["release"].(map[string]any); ok {
 		top = inner
-		if data, err = json.Marshal(inner); err != nil {
-			return nil, err
-		}
 	}
-	var r Release
-	if err := json.Unmarshal(data, &r); err != nil {
+	// What is judged must be what is hashed: both come from the canonical form, which is what the hashes and
+	// signatures cover (a number JSON can write in more than one way, or more precisely than JCS, included)
+	text, err := jcs.Canonical(top)
+	if err != nil {
 		return nil, fmt.Errorf("not a trust store release: %w", err)
 	}
-	r.raw = top
+	var r Release
+	r.raw = jcs.MustDecode(text).(map[string]any)
+	if err := jcs.Into(r.raw, &r); err != nil {
+		return nil, fmt.Errorf("not a trust store release: %w", err)
+	}
 	return &r, nil
 }
 
@@ -146,6 +149,17 @@ func Verify(r *Release, epochs *Epochs, keys *Keys, now time.Time, maxAge time.D
 	if !sort.SliceIsSorted(fps, func(i, j int) bool { return fps[i] < fps[j] }) || len(slices.Compact(slices.Clone(fps))) != len(fps) {
 		problems = append(problems, "certificates are not sorted by fingerprint, or repeat")
 	}
+	ids := map[int64]bool{}
+	for _, c := range m.Certificates {
+		ids[c.CAID] = true
+	}
+	if len(ids) != len(m.Certificates) {
+		problems = append(problems, "two certificates have the same CA id")
+	}
+	if m.Rules != PublishedRules {
+		problems = append(problems, fmt.Sprintf("its rules are not the published ones (%d checks, %g days, %g hours)",
+			m.Rules.MinSuccessfulVerifications, m.Rules.ProbationaryPeriodDays, m.Rules.VerificationStalenessHours))
+	}
 	asOf := mustTime(cp.Timestamp)
 	if age := now.Sub(asOf); age > maxAge {
 		problems = append(problems, fmt.Sprintf("the release is stale: its checkpoint is %.1fh old (at most %gh)", age.Hours(), maxAge.Hours()))
@@ -170,7 +184,7 @@ func Verify(r *Release, epochs *Epochs, keys *Keys, now time.Time, maxAge time.D
 			continue
 		}
 		c.PEM, c.Entries = r.Evidence[i].PEM, r.Evidence[i].Entries
-		der, why := certificateProblems(&c, rawEvidence[i], cp, m.Rules)
+		der, why := certificateProblems(&c, rawEvidence[i], cp)
 		c.DER = der
 		for _, p := range why {
 			problems = append(problems, fmt.Sprintf("CA %d: %s", c.CAID, p))
@@ -264,7 +278,7 @@ func CanonicalEntry(raw any) []byte {
 }
 
 // certificateProblems says why one release certificate is not backed by its evidence.
-func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint, rules Rules) ([]byte, []string) {
+func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint) ([]byte, []string) {
 	var problems []string
 	if canonicalHash(rawDoc) != c.EvidenceSHA256 {
 		problems = append(problems, "its evidence does not match evidence_sha256")
@@ -290,6 +304,14 @@ func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint, rules Rules)
 	if c.IPScope != scope || !slices.Equal(c.TrustPurposes, purposes) {
 		problems = append(problems, "its IP scope or trust purposes are not what its certificate says")
 	}
+	if subject, err := SubjectText(cert.RawSubject); err != nil {
+		problems = append(problems, "its certificate: "+err.Error())
+	} else if c.Subject != subject {
+		problems = append(problems, "subject is not its certificate's")
+	}
+	if !isPlainPEM(c.PEM, der) {
+		problems = append(problems, "its certificate is not one plain PEM block")
+	}
 	if !mustTime(c.NotAfter).Truncate(time.Second).Equal(cert.NotAfter) { // X.509 times are whole seconds
 		problems = append(problems, "not_after is not its certificate's")
 	}
@@ -309,15 +331,26 @@ func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint, rules Rules)
 		case p == nil || p.LeafIndex == nil || p.TreeSize == nil || *p.LeafIndex != pos || *p.TreeSize != cp.TreeSize ||
 			!merkle.VerifyInclusion(pos, cp.TreeSize, leaf, hexList(p.Path), root):
 			problems = append(problems, fmt.Sprintf("entry %d is not proven in the checkpoint", pos))
+		case mustTime(e.CheckedAt).After(mustTime(cp.Timestamp).Add(clockSkew)):
+			// It would count as a fresh check until the time it gives
+			problems = append(problems, fmt.Sprintf("entry %d is dated after the checkpoint that covers it", pos))
 		}
 	}
 	if len(problems) > 0 {
 		return der, problems
 	}
 	// The rules the evidence is enough for: all but the total number of checks (rule 4), which needs the whole log
+	rules := PublishedRules
 	rules.MinSuccessfulVerifications = 0
 	if ok, why := Eligibility(c.Entries, c.FingerprintSHA256, c.NotAfter, mustTime(cp.Timestamp), rules); !ok {
 		return der, []string{"not eligible by its own evidence: " + why}
+	}
+	if id := namedCA(c.Entries); id != c.CAID {
+		return der, []string{fmt.Sprintf("the entry that names its certificate is for CA %d", id)}
+	}
+	// The names it may issue for are the names that were checked
+	if why := CoverageProblem(der, c.Entries); why != "" {
+		return der, []string{why}
 	}
 	return der, nil
 }
@@ -341,7 +374,7 @@ func PEMBundle(certs []Certificate) string {
 		if c.TrustPurposes != nil {
 			trust = "# Trust: " + strings.Join(c.TrustPurposes, ", ") + " (never code signing)\n"
 		}
-		parts[i] = fmt.Sprintf("# Subject: %s\n# Fingerprint: %s\n%s%s", c.Subject, c.FingerprintSHA256, trust, c.PEM)
+		parts[i] = fmt.Sprintf("# Subject: %s\n# Fingerprint: %s\n%s%s", CommentLine(c.Subject), c.FingerprintSHA256, trust, c.PEM)
 	}
 	return strings.Join(parts, "\n\n")
 }

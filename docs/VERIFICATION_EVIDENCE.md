@@ -69,9 +69,12 @@ trust anchor down, and records the outcome as `dnssec.status`:
 |---|---|---|
 | `proven` | An independent resolver's signed answer validated to the root, and no zone below the TLD uses a weak algorithm. | passes |
 | `weak` | It validated to the root, but a zone below the TLD uses a weak algorithm (ECDSA P-256, RSA/SHA-1, an RSA key under 2048 bits, a SHA-1-only DS; [CA_POLICY.md](CA_POLICY.md#dnssec-algorithms)). The record is genuine, but this doesn't count as proven. | passes |
-| `unsigned` | No answer was signed, and no zone holding the name is proven signed. Resolver agreement is all there is. | passes |
+| `unsigned` | The answer wasn't signed, and no zone below the TLD that holds the name is proven signed. Resolver agreement is all there is. | passes |
 | `unsupported` | Signed only with an algorithm WebCrypto lacks (Ed448), on a zone whose keys can't be checked either. | passes |
-| `invalid` | A signed answer didn't validate, or the zone is proven signed but the answers carried no (usable) signatures. | **fails** |
+| `invalid` | A signed answer didn't validate, or a zone below the TLD that holds the name is proven signed but the answers carried no (usable) signatures. | **fails** |
+
+Only the independent resolvers' answers count, for the name at which two of them agreed on the record. The operator's
+resolver, or an answer for the other name, can't change the status.
 
 So for a signed zone, a resolver or anyone on the network path can no longer get a forged or stripped answer
 accepted: it fails at once, rather than being caught by the monitor afterwards.
@@ -91,11 +94,23 @@ The registry asked is the one IANA's RDAP bootstrap registry (RFC 9224, `data.ia
 the most specific entry covering all of it. Only if the bootstrap can't be fetched or doesn't cover the range is each
 RIR (ARIN, RIPE, APNIC, LACNIC, AFRINIC) asked in turn.
 
+## Which check it belongs to
+
+A signature shows that a zone published something, not that it answers this check. So the monitor, and the client when
+it requires DNSSEC proof, first check that the document is for the entry's own domain or range and for the CA's own
+certificate, and that `captured_at` is at most an hour before the entry's `checked_at` and at most 5 minutes after it.
+They ignore any answer that isn't for `_openauthority.<domain>` or `<domain>`. Otherwise an operator could pass off a
+correctly signed answer about another name, or an old one, as a new check. For an IP range, the network in the RDAP
+response has to hold the whole range. The exact rules are in [`PROTOCOL.md`](PROTOCOL.md) §8.1 and §8.3.
+
+Every check since December 2026 names its evidence, and the monitor reports one that doesn't.
+
 ## What it proves
 
 **DNSSEC-signed zones: proof.** The [monitor](../monitor/README.md) validates the signed TXT answer through the
 recorded chain to the IANA root trust anchor (KSK-2017 and KSK-2024), as of `captured_at`. A passing check proves the
-zone's owner published the record at that time; neither the operator nor any resolver could have produced it. Evidence
+zone's owner published the record within the signatures' validity period, which includes that time; neither the operator
+nor any resolver could have produced it. (Either could present it again until the signatures expire.) Evidence
 whose signatures don't validate fails the monitor. (Evidence recorded before the chain was added has RRSIGs but no
 chain, and is reported as such.)
 

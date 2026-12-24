@@ -12,7 +12,7 @@
 
 import { Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION } from '../types';
 import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION, VERIFY_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS } from '../config'
-import { canonicalizeJSON, checkRateLimit, generateZip, normalizeHeaders } from '../utils';
+import { canonicalizeJSON, checkRateLimit, generateZip, hasRepeatedKey, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
 import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
 import { loadLogKeys } from '../crypto/log-keys';
@@ -501,6 +501,10 @@ export async function handleVerifySnapshot(
     body = JSON.parse(text);
   } catch {
     return new Response(JSON.stringify({ error: "Request body must be JSON" }),
+      { status: 400, headers: { ...corsHeaders, ...JSON_HEADERS } });
+  }
+  if (hasRepeatedKey(text)) {
+    return new Response(JSON.stringify({ error: "An object in the request body has the same key twice" }),
       { status: 400, headers: { ...corsHeaders, ...JSON_HEADERS } });
   }
   if (!body?.snapshot) {

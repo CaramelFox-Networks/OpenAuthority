@@ -62,7 +62,7 @@ describe("verification evidence", () => {
     const ref = EVIDENCE_REF.exec(rows[0].details)![1];
     const stored = db.raw.prepare("SELECT content FROM verification_evidence WHERE sha256 = ?").get(ref) as any;
     expect(await sha256(stored.content)).toBe(ref);
-    expect(JSON.parse(stored.content).responses).toHaveLength(4);
+    expect(JSON.parse(stored.content).responses).toHaveLength(8);   // both names, by each resolver
     expect(rows[1].details).toMatch(/Invalid domain/);
     const ca2 = db.raw.prepare("SELECT consecutive_failures FROM certificate_authorities WHERE id = ?").get(ca.id) as any;
     expect(ca2.consecutive_failures).toBe(1);

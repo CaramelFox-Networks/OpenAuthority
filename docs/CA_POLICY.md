@@ -11,7 +11,7 @@ count as proven.
 | | Accepted | Root programs today |
 |---|---|---|
 | RSA key | **at least 3072 bits**, a multiple of 8 | at least 2048 bits |
-| RSA public exponent | odd, **between 2^16+1 and 2^256-1** | odd, at least 3 (the range is a SHOULD) |
+| RSA public exponent | odd, **between 2^16+1 and 2^31-1** | odd, at least 3 (the range is a SHOULD) |
 | RSA encoding | `rsaEncryption` with NULL parameters | the same |
 | RSA signature | SHA-256, SHA-384 or SHA-512, as PKCS#1 v1.5 or RSASSA-PSS (MGF1 with the same hash, salt as long as the hash) | the same |
 | ECDSA | **P-384 only**, signing with `ecdsa-with-SHA384`, uncompressed point | P-256 or P-384 |
@@ -27,18 +27,41 @@ Where this goes further than the root programs, and why:
   elliptic-curve signatures after 2030 and disallows them after 2035.
 - **No P-256.** P-256 is no longer something this project relies on (see [LOG_KEYS.md](LOG_KEYS.md), which moves
   the log's own keys off it). P-384 has wider margins and is accepted everywhere P-256 is.
-- **The exponent range** is the CA/Browser Forum's recommendation, made a requirement.
+- **The exponent range** starts where the CA/Browser Forum recommends. It ends at 2^31-1, not 2^256-1, because Go's
+  `crypto/x509`, which the client uses, can't read a larger one. In practice every root uses 65537.
 
 The rules are in [`src/certificates/key-policy.ts`](../src/certificates/key-policy.ts). The monitor implements them
 independently (`ca_key_policy_problem` in [`monitor/oa_rules.py`](../monitor/oa_rules.py)). Both are tested against the
 same vectors (`key_policy` in [`conformance/certificates.json`](../conformance/certificates.json)).
 
-### Where it is enforced
+## The form of the certificate
+
+A release is one signed file, and the client refuses all of it if it can't read one certificate in it. So a CA
+certificate must have a form that every X.509 parser reads, and reads the same way. What certificate software normally
+produces does, and so do all the roots in the Mozilla store we tried. The certificate must be:
+
+- strict DER, X.509 version 3, without unique identifiers, and with a serial number that isn't negative and is at most
+  20 octets;
+- well formed in its names, validity dates, object identifiers, key and signature. Names are Printable, UTF-8, IA5, T61,
+  BMP or Numeric strings that hold what their type allows: a Printable string can't have `*`, `&`, `@` or `_`, although some
+  tools write them. A name takes at most 1,024 octets, and has **no control characters** (nor U+2028 or U+2029): a line
+  break in a subject could start another certificate in the PEM bundle;
+- a CA certificate: its Basic Constraints say `cA` is TRUE, and its Key Usage, if it has one, allows `keyCertSign`;
+- without an extension twice. Subject and Authority Key Identifier and Authority Information Access are not critical,
+  and each standard extension has the contents RFC 5280 gives it. A URI in an alternative name is absolute, in ASCII,
+  with a plain host name if it has one.
+
+The names in its Name Constraints have to be written as [`PROTOCOL.md`](PROTOCOL.md) §9.2 says (rule 8).
+
+This is checked in [`src/certificates/form.ts`](../src/certificates/form.ts), everywhere the service enforces the policy (below).
+
+## Where it is enforced
 
 - **Upload, pre-check and re-enrollment** refuse a certificate that breaks it, and say why:
 
   ```
   Certificate's key or signature algorithm is not accepted: ECDSA P-256 keys are not accepted (use P-384).
+  Certificate's encoding is not accepted: it is not an X.509 version 3 certificate.
   ```
 
 - **CAs already in the store** are held to it too. The constraint re-evaluation runs every hour, before
@@ -47,7 +70,9 @@ same vectors (`key_policy` in [`conformance/certificates.json`](../conformance/c
   again, the same job reinstates it. Uploading its certificate again doesn't: that only re-verifies a CA revoked for
   failed checks.
 - **Releases** leave out any CA that breaks it (`excluded`, with the reason), as a backstop for the time between a
-  policy change and the next re-evaluation. `verifyRelease()` and the monitor fail a release that includes one.
+  policy change and the next re-evaluation. `verifyRelease()` fails a release that includes one. The monitor
+  does so for the key and signature algorithm, but doesn't check the whole form
+  ([its limits](../monitor/README.md#limits)).
 
 ## DNSSEC algorithms
 

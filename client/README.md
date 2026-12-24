@@ -57,18 +57,23 @@ From the release alone, with the keys built into the client:
 - the checkpoint's signatures and hash, as its place relative to the pinned key transition (checkpoint 427)
   requires;
 - for each CA: its certificate matches its fingerprints, is a root that signed itself, and meets the CA key policy;
+  the subject and expiry date the release gives are the certificate's;
   its IP scope and trust purposes are what its name constraints say; every log entry in its evidence recomputes to its
-  leaf hash and is proven in the checkpoint by its inclusion proof; and the eligibility rules hold over that evidence
-  (all but the total number of checks, which needs the whole log: the monitor checks that one);
+  leaf hash, is proven in the checkpoint by its inclusion proof and isn't dated after it; the eligibility rules hold
+  over that evidence; and every DNS name and IP range its certificate permits has passed a check;
+- that the rules the release states are the published ones (28 checks, 7 days, 48 hours);
 - `contentHash`, the certificate count and order, and that the release is fresh (`--max-age-hours`, 48 by default).
+
+Two things can't be seen from a release alone: how many checks a CA has passed, and whether the operator left an entry
+out of its evidence, such as a revocation. The [monitor](../monitor/README.md) checks both against the whole log.
 
 Then, from the API:
 
 - that the log only grew since the last run: the checkpoint is not older than the one in the state file, and a
   consistency proof shows the new tree extends the old one;
 - with `--dnssec proven`, each CA's DNSSEC claim: the client fetches the evidence of its DNS checks, checks it
-  against its hash in the log entry, and validates the DNSSEC chain it recorded, from the IANA root trust anchor down,
-  as of the time of the check.
+  against its hash in the log entry, that it is for that entry's domain, certificate and time, and validates the DNSSEC
+  chain it recorded, from the IANA root trust anchor down, as of the time of the check.
 
 ### Options
 
@@ -204,7 +209,7 @@ with the built binary.
 | Package | |
 |---|---|
 | `cmd/openauthority` | the command line |
-| `internal/release` | release verification: signatures, the key transition, certificates, CA key policy, evidence, eligibility rules and status replay, the log's history, DNSSEC claims |
+| `internal/release` | release verification: signatures, the key transition, certificates, CA key policy, evidence, eligibility rules and status replay, the names a certificate permits, the log's history, DNSSEC claims |
 | `internal/jcs` | RFC 8785 JSON canonicalization |
 | `internal/merkle` | RFC 6962 / RFC 9162 tree hashes, inclusion and consistency proofs |
 | `internal/dnssec` | DNS messages and DNSSEC chain validation (RFC 4033–4035, RFC 6840, RFC 8624) |

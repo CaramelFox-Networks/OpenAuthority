@@ -5,8 +5,7 @@ import { insertCA, appendAt, TestCA } from "../helpers/log";
 import { handleUpload, handleGetCertificateDetails } from "../../src/routes/certificates";
 import { handlePrecheck } from "../../src/routes/precheck";
 import { promoteEligibleCertificates } from "../../src/jobs/ca-promotion";
-import { replayStatus } from "../../src/trust/log-eligibility";
-import { REEVALUATION_REVOCATION_PREFIX } from "../../src/jobs/reevaluate-constraints";
+import { replayStatus, REEVALUATION_REVOCATION_PREFIX } from "../../src/trust/log-eligibility";
 import { verifyDNSTXT, verifyWHOIS } from "../../src/verification";
 
 vi.mock("../../src/verification", async (importOriginal) => {

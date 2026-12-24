@@ -55,11 +55,19 @@ class Planning(unittest.TestCase):
 
     def test_fetch_errors_are_posted_once(self):
         embeds, keep = self.plan(None, 2, {"status": "pass", "warnings": ["Epochs: x"]})
-        self.assertEqual(titles(embeds), ["🛑 Monitor could not fetch the log"])
+        self.assertEqual(titles(embeds), ["🛑 Monitor could not fetch what it checks"])
         self.assertEqual(keep, {"status": "error", "warnings": ["Epochs: x"]})   # warnings kept for later
         self.assertEqual(self.plan(None, 2, keep)[0], [])
         # A missing report counts as a fetch problem whatever the exit code
         self.assertEqual(N.status_of(None, 0), "error")
+        self.assertEqual(N.status_of(None, 1), "fail")     # it stopped before it could write a report
+
+    def test_what_could_not_be_fetched_is_named(self):
+        embeds, keep = self.plan({**report(), "unfetched": ["the anchors: HTTP 503"]}, 2, {"status": "pass"})
+        self.assertIn("the anchors\\: HTTP 503", embeds[0]["description"])
+        self.assertEqual(keep["status"], "error")
+        # A failed check beside it is what counts
+        self.assertEqual(N.status_of({**report(failed=[("x", "")]), "unfetched": ["y"]}, 1), "fail")
 
     def test_recovery_is_posted(self):
         for previous in ("fail", "error"):
@@ -122,14 +130,25 @@ class Delivery(unittest.TestCase):
     def http_error(self, code, body=b""):
         return urllib.error.HTTPError("https://hook", code, "err", {}, io.BytesIO(body))
 
-    def test_batches_ten_embeds_per_message_with_no_mentions(self):
+    def test_one_embed_per_message_with_no_mentions(self):
+        # (Discord refuses a message whose embeds have more than 6,000 characters together)
         open_, calls = self.opener(None)
-        N.post("https://hook", [{"title": str(i), "url": "https://run"} for i in range(13)], open_)
-        self.assertEqual([len(c["embeds"]) for c in calls], [10, 3])
+        N.post("https://hook", [{"title": str(i), "url": "https://run"} for i in range(3)], open_)
+        self.assertEqual([[e["title"] for e in c["embeds"]] for c in calls], [["0"], ["1"], ["2"]])
         self.assertEqual(calls[0]["allowed_mentions"], {"parse": []})
-        # One shared url would make Discord merge the embeds into one card
-        self.assertEqual([["url" in e for e in c["embeds"]] for c in calls],
-                         [[True] + [False] * 9, [True, False, False]])
+
+    def test_the_longest_message_is_within_discords_limit(self):
+        rep = report(failed=[("x" * 500, "d" * 500)] * 40, facts={k: "*" * 2000 for k, _ in N.FACTS})
+        for e in N.plan(rep, 1, {}, TODAY, True, "Test monitor")[0]:
+            total = sum(len(e.get(k, "")) for k in ("title", "description")) + len(e["footer"]["text"]) + sum(
+                len(f["name"]) + len(f["value"]) for f in e.get("fields", []))
+            self.assertLessEqual(total, 6000)
+
+    def test_a_refused_message_is_replaced_by_a_short_one(self):
+        open_, calls = self.opener(self.http_error(400), None)
+        N.post("https://hook", [{"title": "3 check(s) FAILED", "color": 1, "description": "x", "fields": [{}]}], open_)
+        self.assertEqual(calls[1]["embeds"], [{"title": "3 check(s) FAILED", "color": 1,
+                                               "description": "The details could not be posted; see the run."}])
 
     def test_rate_limit_waits_and_retries_once(self):
         sleeps = []
@@ -144,9 +163,10 @@ class Delivery(unittest.TestCase):
             N.post("https://hook", [{"title": "x"}], open_, lambda s: None)
 
     def test_other_errors_are_raised(self):
-        open_, _ = self.opener(self.http_error(400))
-        with self.assertRaises(urllib.error.HTTPError):
-            N.post("https://hook", [{"title": "x"}], open_)
+        for code in (400, 404):
+            open_, _ = self.opener(self.http_error(code))
+            with self.assertRaises(urllib.error.HTTPError):
+                N.post("https://hook", [{"title": "x"}], open_)
 
 
 class CommandLine(unittest.TestCase):
@@ -184,7 +204,7 @@ class CommandLine(unittest.TestCase):
         sent = []
         rc, out = self.main(1, {"DISCORD_WEBHOOK_URL": "https://hook"},
                             lambda req, timeout: sent.append(req) or mock.MagicMock())
-        self.assertEqual((rc, len(sent)), (0, 1))
+        self.assertEqual((rc, len(sent)), (0, 2))
         self.assertEqual(sent[0].get_header("User-agent"), N.USER_AGENT)
         self.assertIn("posted 2 alert(s)", out)          # the failure and the daily summary
         self.assertEqual(self.memory_now()["status"], "fail")

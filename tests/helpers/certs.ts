@@ -66,10 +66,15 @@ function getKeys(): Promise<CryptoKeyPair> {
   return keysPromise;
 }
 
+/** makeCA, with this text as the subject's common name (a UTF8String, whatever is in it). */
+export async function makeCAWithName(permitted: Name[], excluded: Name[], commonName: string): Promise<string> {
+  return makeCA(permitted, excluded, { name: [{ CN: [{ utf8String: commonName }] }] });
+}
+
 export async function makeCA(
   permitted: Name[],
   excluded: Name[],
-  opts: { critical?: boolean; serialNumber?: string; rsaBits?: number; p256?: boolean } = {}
+  opts: { name?: x509.JsonName; critical?: boolean; serialNumber?: string; rsaBits?: number; p256?: boolean } = {}
 ): Promise<string> {
   // ECDSA P-384 / SHA-384 by default; with rsaBits, an RSA key signing with SHA-512; with p256, ECDSA
   // P-256 / SHA-256 (which the key policy refuses)
@@ -79,7 +84,7 @@ export async function makeCA(
   const keys = rsa ? await crypto.subtle.generateKey(rsa, true, ["sign", "verify"]) as CryptoKeyPair : await getKeys();
   const cert = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: opts.serialNumber ?? "01",
-    name: "CN=Test Constrained CA",
+    name: opts.name ?? "CN=Test Constrained CA",
     notBefore: new Date(Date.now() - 60_000),
     notAfter: new Date(Date.now() + 365 * 24 * 3600 * 1000),
     signingAlgorithm: rsa ?? alg,

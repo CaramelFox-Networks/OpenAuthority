@@ -157,13 +157,59 @@ func Records(data []byte) ([]RR, error) {
 	return out, nil
 }
 
+// noSpace takes out ASCII white space, and no other: the service compares records this way.
+func noSpace(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c == ' ' || (c >= '\t' && c <= '\r') {
+			return -1
+		}
+		return c
+	}, s)
+}
+
+// lowerASCII puts the letters A to Z in lower case, and no others: strings.ToLower makes an i of U+0130.
+func lowerASCII(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c + 'a' - 'A'
+		}
+		return c
+	}, s)
+}
+
 // TXTText is a TXT record's strings joined, without white space, in lower case.
 func TXTText(rdata []byte) string {
 	var b []byte
 	for i := 0; i < len(rdata); i += 1 + int(rdata[i]) {
 		b = append(b, rdata[i+1:min(i+1+int(rdata[i]), len(rdata))]...)
 	}
-	return strings.ToLower(strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "�")), ""))
+	return lowerASCII(noSpace(strings.ToValidUTF8(string(b), "�")))
+}
+
+// answersWith is whether a DNS message is a response to a question about name with this TXT record, whatever
+// name that is at (as when name is an alias).
+func answersWith(data []byte, name, record string) bool {
+	if len(data) < 12 || data[2]&0x80 == 0 || be16(data[4:]) != 1 {
+		return false
+	}
+	q, off, err := readName(data, 12, 0)
+	if err != nil || strings.ToLower(q) != name {
+		return false
+	}
+	off += 4
+	found := false
+	for range be16(data[6:]) {
+		if _, off, err = readName(data, off, 0); err != nil || off+10 > len(data) {
+			return false
+		}
+		rtype, end := be16(data[off:]), off+10+be16(data[off+8:])
+		if end > len(data) {
+			return false
+		}
+		found = found || (rtype == TypeTXT && TXTText(data[off+10:end]) == record)
+		off = end
+	}
+	return found
 }
 
 // NameWire is a name's canonical (RFC 4034 §6.2) wire form: lower case, uncompressed.
@@ -382,6 +428,7 @@ type setKey struct {
 type Validator struct {
 	at      uint32
 	anchors []Anchor
+	service bool // use only the algorithms that the service can check
 	pool    map[setKey]*rrset
 	keys    map[string][][]byte
 	dsTypes map[string]map[int]bool
@@ -471,7 +518,7 @@ func (v *Validator) verify(name string, rtype int, keys [][]byte, signerZone *st
 			}
 		}
 		for _, k := range candidates {
-			if int(k[3]) == sig.algorithm && KeyTag(k) == sig.keyTag && VerifySignature(sig.algorithm, k[4:], sig.signature, data) {
+			if int(k[3]) == sig.algorithm && (!v.service || supported[sig.algorithm]) && KeyTag(k) == sig.keyTag && VerifySignature(sig.algorithm, k[4:], sig.signature, data) {
 				return sig.signer, nil
 			}
 		}
@@ -590,6 +637,31 @@ func (v *Validator) verifyDS(zone string, depth int) (string, error) {
 		return "", err
 	}
 	return v.verify(zone, TypeDS, keys, &signers[0], depth)
+}
+
+// supported are the algorithms the service can check: all of RFC 8624's but Ed448.
+var supported = map[int]bool{5: true, 7: true, 8: true, 10: true, 13: true, 14: true, 15: true}
+
+// hasSupportedSignature is whether any signature over the RRset uses one of them.
+func (v *Validator) hasSupportedSignature(name string, rtype int) bool {
+	for _, s := range v.rrset(name, rtype).sigs {
+		if supported[s.algorithm] {
+			return true
+		}
+	}
+	return false
+}
+
+// signedZoneOf is the deepest zone below the TLD that holds name and is proven signed, or "".
+func (v *Validator) signedZoneOf(name string) string {
+	l := labels(name)
+	for i := 0; i < len(l)-1; i++ {
+		zone := strings.Join(l[i:], ".")
+		if _, err := v.zoneKeys(zone, 0); err == nil {
+			return zone
+		}
+	}
+	return ""
 }
 
 // WeakLinks are the weak links of the chain that validated signer, from it up to the root.

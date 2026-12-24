@@ -53,6 +53,8 @@ export const MAX_SNAPSHOT_SIZE = 100_000_000;
 export const MAX_RECURSION_DEPTH = 100;
 // Each permitted name is verified on upload and on every cron check.
 export const MAX_NAME_CONSTRAINTS = 32;
+/** How often one CA can re-enroll: each adds a CA to the history that every check of it reads. */
+export const MAX_REENROLLMENTS = 32;
 
 // ============================================================
 // DNS VALIDATION CONSTANTS (RFC 1035)

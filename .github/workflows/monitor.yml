@@ -50,13 +50,13 @@ jobs:
           key: monitor-state-${{ github.run_id }}
           restore-keys: monitor-state-
 
-      # The exit code (0 pass, 1 a check failed, 2 could not fetch) is kept for
+      # The exit code (0 pass, 1 a check failed, 2 could not fetch, 124 out of time) is kept for
       # the Discord step; the last step fails the job with it.
       - name: Run monitor
         id: run
         run: |
           set +e
-          python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
+          timeout 45m python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
             --mirror https://tlog.openauthority.dev \
             ${{ inputs.full && '--full' || '' }} | tee monitor-output.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"

@@ -51,7 +51,7 @@ def mirror_files(dep, size=None, key=None):
 def getter(fs):
     def get(path):
         if path not in fs:
-            raise NET.FetchError(f"{path}: HTTP 404")
+            raise NET.FetchError(f"{path}: HTTP 404", 404)
         return fs[path]
     return get
 
@@ -105,6 +105,27 @@ class Mirror(unittest.TestCase):
             rep, _ = run(dep, mirror=getter(fs), mirror_origin=ORIGIN)
             self.assertEqual(failed(rep), ["Static mirror: Mirror checkpoint is signed by the log key, and its tiles and "
                                            "entries reproduce its root"])
+
+    def test_a_mirror_out_of_reach_leaves_the_run_incomplete(self):
+        def down(path):
+            raise NET.FetchError(f"{path}: HTTP 503", 503)
+        rep, state = run(Deployment(n_entries=14), mirror=down, mirror_origin=ORIGIN)
+        self.assertEqual((failed(rep), "last_tree_head" in state), ([], False))
+        self.assertEqual(rep.unfetched, ["the mirror: checkpoint: HTTP 503"])
+
+    def test_a_checkpoint_made_during_the_run(self):
+        # The mirror is read first, so it is never ahead of what is read of the API after it
+        dep = Deployment(n_entries=14)
+        def grow(path):
+            files = mirror_files(dep)
+            if path == "checkpoint" and len(dep.entries) == 14:
+                dep.add_entries(7)
+                dep.checkpoint()
+                files = mirror_files(dep)
+            return getter(files)(path)
+        rep, _ = run(dep, mirror=grow, mirror_origin=ORIGIN)
+        self.assertEqual(failed(rep), [], rep.text())
+        self.assertTrue(all(ok for ok, _ in mirror_checks(rep).values()))
 
     def test_empty_mirror(self):
         dep = Deployment(n_entries=7)

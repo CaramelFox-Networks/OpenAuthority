@@ -128,6 +128,12 @@ describe("POST /api/verify-snapshot", () => {
     expect((await post("null")).status).toBe(400);
   });
 
+  it("refuses an object with the same key twice, of which another reader could take the other value", async () => {
+    const res = await post('{"snapshot":{"manifest":{"certificates":[],"certificates":[1]},"evidence":[]}}');
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as any).error).toMatch(/the same key twice/);
+  });
+
   it("stops reading a body over the limit that doesn't declare its length", async () => {
     let sent = 0;
     const chunk = new Uint8Array(1024 * 1024).fill(0x20);

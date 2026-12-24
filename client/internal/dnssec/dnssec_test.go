@@ -2,11 +2,13 @@ package dnssec
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type vector struct {
@@ -82,11 +84,141 @@ func TestConformance(t *testing.T) {
 				}
 			default:
 				_, err := v.Validate(c.QName, TypeTXT)
+				if strings.HasPrefix(c.Name, "unsigned answer in a zone") {
+					if zone := v.signedZoneOf(c.QName); zone != "ca.test" || err == nil {
+						t.Fatalf("signed zone %q, %v", zone, err)
+					}
+					return
+				}
 				if err == nil || err.Error() != c.Monitor.Detail {
 					t.Fatalf("got %v, want %s", err, c.Monitor.Detail)
 				}
 			}
 		})
+	}
+}
+
+func TestTXTRecords(t *testing.T) {
+	raw, err := os.ReadFile("../../../conformance/txt-records.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		ExpectedRecord string `json:"expected_record"`
+		Cases          []struct {
+			Name, RData string
+			Matches     bool
+		}
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range v.Cases {
+		rdata, err := hex.DecodeString(c.RData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := TXTText(rdata) == v.ExpectedRecord; got != c.Matches {
+			t.Errorf("%s: got %v", c.Name, got)
+		}
+	}
+	if len(v.Cases) < 15 {
+		t.Fatalf("only %d cases", len(v.Cases))
+	}
+}
+
+// evidenceOf is an evidence document with a vector's answer and chain, or without the DS of ca.test in it.
+func evidenceOf(t *testing.T, c vector, withoutDS bool) *Evidence {
+	msgs := decode(t, c.Messages)
+	rrs, err := Records(msgs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := ""
+	for _, rr := range rrs {
+		if rr.Type == TypeTXT {
+			record = TXTText(rr.RData)
+		}
+	}
+	doc := map[string]any{"domain": "ca.test", "expected_record": record, "captured_at": time.Unix(c.At, 0).UTC().Format(time.RFC3339),
+		"responses": []any{map[string]any{"url": "https://dns.google/dns-query", "query": c.QName, "ok": true, "response": c.Messages[0]}}}
+	chain := []any{}
+	for i, m := range c.Messages[1:] {
+		if rrs, _ := Records(msgs[i+1]); withoutDS && len(rrs) > 0 && rrs[0].Type == TypeDS && rrs[0].Name == "ca.test" {
+			continue
+		}
+		chain = append(chain, map[string]any{"response": m})
+	}
+	doc["dnssec_chain"] = chain
+	raw, _ := json.Marshal(doc)
+	var e Evidence
+	if err := json.Unmarshal(raw, &e); err != nil {
+		t.Fatal(err)
+	}
+	return &e
+}
+
+// Every vector as a whole evidence document. One signed only with an algorithm that the service can't check,
+// below no zone that is proven signed, is no better than unsigned.
+func TestAssess(t *testing.T) {
+	for _, c := range vectors(t) {
+		status, detail, _ := Assess(evidenceOf(t, c, false), c.Anchors)
+		if status != c.Monitor.Status || detail != c.Monitor.Detail {
+			t.Errorf("%s: got %s %s, want %s %s", c.Name, status, detail, c.Monitor.Status, c.Monitor.Detail)
+		}
+		want := "invalid" // a chain that leaves the DS out proves nothing
+		if strings.HasPrefix(c.Name, "algorithm 16") {
+			want = "unsupported"
+		} else if strings.HasPrefix(c.Name, "unsigned") {
+			want = "unsigned"
+		}
+		if status, detail, _ := Assess(evidenceOf(t, c, true), c.Anchors); status != want {
+			t.Errorf("%s without a DS: got %s %s, want %s", c.Name, status, detail, want)
+		}
+	}
+}
+
+// Whole evidence documents: which answers count, and what the service can't check.
+func TestEvidenceDocuments(t *testing.T) {
+	raw, err := os.ReadFile("../../../conformance/dnssec-evidence.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vs []struct {
+		Name, Verifier string
+		Anchors        []Anchor
+		Document       json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &vs); err != nil || len(vs) < 12 {
+		t.Fatal(err, len(vs))
+	}
+	for _, v := range vs {
+		e, err := ParseEvidence(v.Document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, detail, _ := Assess(e, v.Anchors); status != v.Verifier {
+			t.Errorf("%s: got %s %s, want %s", v.Name, status, detail, v.Verifier)
+		}
+	}
+}
+
+func TestAnswersWith(t *testing.T) {
+	m := decode(t, vectors(t)[0].Messages)[0]
+	q, record := "_openauthority.ca.test", "openauthority-ca-sha512="+strings.Repeat("ab", 64)
+	if !answersWith(m, q, record) || answersWith(m, "ca.test", record) || answersWith(m, q, "x") {
+		t.Fatal("the vector's own answer")
+	}
+	query := append([]byte(nil), m...)
+	query[2] &= 0x7f
+	if answersWith(query, q, record) {
+		t.Error("a query is no answer")
+	}
+	for i := range len(m) - 1 {
+		_ = answersWith(m[:i], q, record) // (without a panic)
+	}
+	if answersWith(m[:60], q, record) {
+		t.Error("cut short")
 	}
 }
 

@@ -88,7 +88,10 @@ To be accepted, a CA must:
 - publish `openauthority-ca-sha512=<SHA-512 fingerprint>` as a TXT record at `_openauthority.<domain>` (or at
   `<domain>`) for each permitted domain;
 - for each permitted IP range, carry the same fingerprint in the remarks of an RDAP registration covering the range;
-- keep any rfc822Name (email) constraints within its permitted DNS names.
+- keep any rfc822Name (email) constraints within its permitted DNS names;
+- write constraint names as `example.com` or `.example.com`, without a dot at the end, spaces or empty labels, and
+  otherwise be well-formed DER (some X.509 parsers refuse the whole certificate if not;
+  [`docs/CA_POLICY.md`](docs/CA_POLICY.md)).
 
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
 active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
@@ -222,6 +225,8 @@ exports) can reissue its root excluding them. The new certificate must:
   old exclusion kept (adding exclusions or narrowing names is fine; anything new needs a fresh enrollment);
 - pass the same checks as an enrollment, so publish the TXT record for the **new** fingerprint first (keep the old
   one until the re-enrollment is done).
+
+A CA can be re-enrolled 32 times; after that it needs a new key and a fresh enrollment.
 
 Upload it the same way as a new CA (the website's upload form, or `/api/upload`). A certificate with the key of a CA
 already in the store is recognized as a reissue and re-enrolls that CA (the response has `reenrolled: true` and

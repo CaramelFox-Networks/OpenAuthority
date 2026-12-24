@@ -78,7 +78,7 @@ describe("Name Constraints structure", () => {
 
   it("rejects trailing bytes after the SEQUENCE", async () => {
     const der = new Uint8Array(seq(ctx(0, seq(dns("example.com")))).toBER());
-    await expect(parse(new Uint8Array([...der, 0]).buffer)).rejects.toThrow(/^Malformed Name Constraints extension$/);
+    await expect(parse(new Uint8Array([...der, 0]).buffer)).rejects.toThrow(/encoding is not accepted: the Name Constraints extension is malformed/);
   });
 
   it("rejects an empty subtree list", async () => {
@@ -101,14 +101,14 @@ describe("Name Constraints structure", () => {
   });
 
   it("ignores excluded subtrees of types it doesn't verify", async () => {
-    const p = await parse(seq(ctx(0, seq(dns("example.com"))), ctx(1, seq(prim(6, new TextEncoder().encode("http://x"))))).toBER());
+    const p = await parse(seq(ctx(0, seq(dns("example.com"))), ctx(1, seq(prim(6, new TextEncoder().encode("x.example"))))).toBER());
     expect(p.nameConstraints.permittedDNS).toEqual(["example.com"]);
   });
 });
 
 describe("the raw walk fails closed even when the schema library accepts", () => {
   const cases: Array<[string, () => ArrayBuffer, number, RegExp]> = [
-    ["a root that isn't a SEQUENCE", () => new asn1js.Set({ value: [ctx(0, seq(dns("a.example")))] }).toBER(), 1, /must be a SEQUENCE$/],
+    ["a root that isn't a SEQUENCE", () => new asn1js.Set({ value: [ctx(0, seq(dns("a.example")))] }).toBER(), 1, /the Name Constraints extension is malformed/],
     ["an element other than [0] or [1]", () => seq(ctx(2, seq(dns("a.example")))).toBER(), 1, /Unexpected element/],
     ["a universal-class element", () => seq(seq(seq(dns("a.example")))).toBER(), 1, /Unexpected element/],
     ["a subtree that isn't a SEQUENCE", () => seq(ctx(0, dns("a.example"))).toBER(), 0, /GeneralSubtree must be a SEQUENCE/],

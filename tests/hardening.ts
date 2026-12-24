@@ -87,7 +87,7 @@ describe("promotion", () => {
     db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 30, created_at = ? WHERE id = ?")
       .run(new Date(Date.now() - 8 * 86400_000).toISOString(), next.id);
     await appendAt(env, { caId: old.id, checkType: "certificate_superseded", target: old.subject,
-      details: `Superseded by CA ${next.id}`, checkedAt: new Date(Date.now() - 86400_000) });
+      details: `Superseded by CA ${next.id} (Fingerprint: ${next.fingerprint_sha256})`, checkedAt: new Date(Date.now() - 86400_000) });
     await appendAt(env, { caId: next.id, checkType: "certificate_reenrolled", target: next.subject,
       details: `Re-enrolled from CA ${old.id} (fingerprint sha256 ${old.fingerprint_sha256}). Fingerprint: ${next.fingerprint_sha256}`,
       checkedAt: new Date(Date.now() - 86400_000) });

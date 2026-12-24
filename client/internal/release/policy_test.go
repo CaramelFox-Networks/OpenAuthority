@@ -56,6 +56,14 @@ func TestSelfSignedProblem(t *testing.T) {
 	if why := SelfSignedProblem(noSign); why != "its Key Usage does not allow keyCertSign" {
 		t.Error(why)
 	}
+	for _, stated := range []bool{false, true} { // no Basic Constraints, and cA false
+		notCA := makeCert(t, func(tmpl, parent *x509.Certificate) {
+			tmpl.KeyUsage, tmpl.IsCA, tmpl.BasicConstraintsValid = 0, false, stated
+		})
+		if why := SelfSignedProblem(notCA); why != "its Basic Constraints don't say that it is a CA" {
+			t.Error(why)
+		}
+	}
 }
 
 func TestScopeAndPurposesGenerated(t *testing.T) {

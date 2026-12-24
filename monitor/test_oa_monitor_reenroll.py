@@ -65,12 +65,12 @@ class Reenrollment(unittest.TestCase):
         dep = self.deployment()
         sup = next(e for e in dep.entries if e["check_type"] == "certificate_superseded")
         sup["check_type"] = "dns"          # (the leaf no longer matches either; this check reports its own part)
-        self.assertIn("CA 10 has no certificate_superseded entry", self.result(run(dep)[0]).detail)
+        self.assertIn("CA 11: the log doesn't show CA 10 replaced once, by CA 11", self.result(run(dep)[0]).detail)
 
         dep = self.deployment()
         re_ = next(e for e in dep.entries if e["check_type"] == "certificate_reenrolled")
         re_["details"] = "Re-enrolled from somewhere"
-        self.assertIn("CA 11: the entry doesn't name both certificates", self.result(run(dep)[0]).detail)
+        self.assertIn("CA 11: a re-enrollment that doesn't name the CA it replaced", self.result(run(dep)[0]).detail)
 
     def test_the_certificates_must_be_the_ones_named_and_retrievable(self):
         dep = self.deployment()
@@ -96,7 +96,7 @@ class Reenrollment(unittest.TestCase):
     def test_a_chain_of_reenrollments_from_an_unconstrained_certificate(self):
         dep = Deployment()
         now = datetime.now(timezone.utc) - timedelta(minutes=5)
-        first = dep.add_eligible_ca(now, ca_id=10)                       # no Name Constraints at all
+        first = dep.add_eligible_ca(now, ca_id=10, permitted=None)                       # no Name Constraints at all
         mid = dep.reenroll(now - timedelta(hours=1, minutes=30), first, 11, permitted=["ca.test"])
         dep.reenroll(now - timedelta(hours=1), mid, 12, permitted=["ca.test"], excluded=["0.0.0.0/0", "::/0"])
         dep.flush_ca_history()
@@ -115,6 +115,74 @@ class Reenrollment(unittest.TestCase):
     def test_a_log_without_reenrollments_has_nothing_to_check(self):
         rep, _ = run(Deployment())
         self.assertFalse(any(c.label == LABEL for c in rep.checks))
+
+
+class Coverage(unittest.TestCase):
+    """What conformance/coverage.json can't produce with a real certificate."""
+    ENTRIES = [{"check_type": "dns", "target": "example.com", "success": True, "tree_position": 1}]
+
+    @staticmethod
+    def der(tag, *parts):
+        body = b"".join(parts)
+        return bytes([tag, len(body)]) + body
+
+    def cert(self, *extensions):
+        """The shell of a certificate: only what coverage_problem reads."""
+        d = self.der
+        return d(0x30, d(0x30, d(0xA0, d(0x02, b"\x02")), d(0x02, b"\x01"), d(0xA3, d(0x30, *extensions))), d(0x30), d(0x03, b"\0"))
+
+    def extension(self, name=b"example.com"):
+        d = self.der
+        value = d(0x30, d(0xA0, d(0x30, d(0x82, name))))
+        return d(0x30, d(0x06, bytes.fromhex("551d1e")), d(0x01, b"\xff"), d(0x04, value))
+
+    def test_a_repeated_extension_is_refused(self):
+        self.assertIsNone(RU.coverage_problem(self.cert(self.extension()), self.ENTRIES))
+        self.assertEqual(RU.coverage_problem(self.cert(self.extension(), self.extension(b"example.org")), self.ENTRIES),
+                         "its Name Constraints can't be read")
+
+    def test_malformed_certificates_are_refused(self):
+        good = self.cert(self.extension())
+        for bad in (b"", b"\x30", good[:-1], good + b"\0", good[:3] + bytes([200]) + good[4:]):
+            self.assertEqual(RU.coverage_problem(bad, self.ENTRIES), "its Name Constraints can't be read", bad.hex())
+        overrun = bytearray(good)
+        overrun[1] -= 1            # the certificate's own length is one short of what it holds
+        self.assertEqual(RU.coverage_problem(bytes(overrun), self.ENTRIES), "its Name Constraints can't be read")
+
+    def test_a_logged_target_that_is_not_one_is_ignored(self):
+        for target in ("192.0.2.0/99", None, 5, ["192.0.2.0/24"]):
+            for kind in ("dns", "whois"):
+                self.assertIsNone(RU.coverage_problem(self.cert(self.extension()), [
+                    *self.ENTRIES, {"check_type": kind, "target": target, "success": True, "tree_position": 2}]))
+
+    def test_a_malformed_extension_is_refused(self):
+        d = self.der
+        oid, value = d(0x06, bytes.fromhex("551d13")), d(0x04, d(0x30))
+        self.assertEqual(RU._extensions(self.cert(d(0x30, oid, d(0x01, b"\0"), value))), {"2.5.29.19": (False, d(0x30))})
+        for bad in (d(0x30, oid, d(0x01, b"\x01"), value), d(0x30, oid, d(0x05)), d(0x30, oid, value, value)):
+            with self.assertRaises(ValueError, msg=bad.hex()):
+                RU._extensions(self.cert(bad))
+
+    def test_an_empty_extension_is_refused(self):
+        d = self.der
+        self.assertEqual(RU.coverage_problem(self.cert(d(0x30, d(0x06, bytes.fromhex("551d1e")), d(0x04))), self.ENTRIES),
+                         "its Name Constraints can't be read")
+
+    def test_nesting_is_not_a_crash(self):
+        deep = b""
+        for _ in range(3000):
+            deep = RU_tlv(0x30, deep)
+        with self.assertRaises(ValueError):
+            RU._extensions(deep)
+
+    def test_no_public_key(self):
+        with self.assertRaises(ValueError):
+            RU.subject_public_key_info(self.cert())
+
+
+def RU_tlv(tag, body):
+    n = len(body)
+    return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x82]) + n.to_bytes(2, "big") if n > 255 else bytes([0x81, n])) + body
 
 
 class Rules(unittest.TestCase):

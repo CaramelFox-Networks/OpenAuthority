@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   canonicalizeJSON,
   canonicalizeString,
+  hasRepeatedKey,
   stringToUTF16CodeUnits
 } from "../../src/utils/json";
 
@@ -128,5 +129,26 @@ describe("canonicalizeJSON limits and errors", () => {
     expect(() => canonicalizeString("\uDFFF")).toThrow("lone low surrogate");
     expect(canonicalizeString("􏿿")).toBe('"􏿿"');
     expect(canonicalizeString("")).toBe('""');
+  });
+});
+
+describe("hasRepeatedKey", () => {
+  it.each([
+    ['{"a":1,"a":2}', true], ['{"a":1,"\\u0061":2}', true], ['[{"x":{"b":[1],"c":2,"b" : 3}}]', true],
+    ['{"__proto__":1,"__proto__":2}', true],
+    ['{"a":1,"b":{"a":1},"c":[{"a":1},{"a":1}]}', false], ['{"a":"a","b":"a\\":","c":["a","a"]}', false],
+    ['{"a":"{\\"a\\":1}","A":1}', false], ['"a"', false], ["[]", false]
+  ])("%s: %s", (text, repeated) => { JSON.parse(text); expect(hasRepeatedKey(text)).toBe(repeated); });
+
+  it("reads every string to its end", () => {
+    for (const s of ["", "\\", "\\\\", '"', '\\"', '\\\\"', '"\\', '":', '{"a":1,"a":2}', "\\\\\\"]) {
+      expect(hasRepeatedKey(JSON.stringify({ [s]: s, b: [s, { [s]: s }] })), s).toBe(false);
+      expect(hasRepeatedKey(`{${JSON.stringify(s)}\n:1,"x":${JSON.stringify(s)},${JSON.stringify(s)}:2}`), s).toBe(true);
+    }
+  });
+
+  it("reads long strings in linear time", () => {
+    expect(hasRepeatedKey(JSON.stringify({ a: "\n".repeat(4_000_000), b: "\\".repeat(2_000_000) }))).toBe(false);
+    expect(hasRepeatedKey(JSON.stringify({ a: "x\\\"".repeat(1_000_000), b: "y".repeat(4_000_000) }))).toBe(false);
   });
 });
