@@ -18,7 +18,8 @@ OpenAuthority explores an alternative trust distribution model where certificate
 This project is intentionally experimental and research-oriented.
 
 A live instance runs at [openauthority.dev](https://openauthority.dev). The design is described in the
-[whitepaper](<OpenAuthority Whitepaper.pdf>).
+[whitepaper](<OpenAuthority Whitepaper.pdf>) ([LaTeX source](docs/whitepaper/openauthority.tex)), and
+every format and rule in the [protocol specification](docs/PROTOCOL.md).
 
 ---
 

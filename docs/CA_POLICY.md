@@ -22,8 +22,9 @@ signature algorithm inside the certificate must be the one outside it.
 
 Where this goes further than the root programs, and why:
 
-- **RSA 3072.** A root lasts 20 years or more. NIST's transition guidance (IR 8547) deprecates 112-bit security (RSA-2048) for new
-  signatures after 2030, and 3072 bits is the 128-bit equivalent.
+- **RSA 3072.** A root lasts 20 years or more. RSA-2048 offers only 112-bit security, and 3072 bits is the 128-bit equivalent. This is
+  a floor, not a long-term answer: NIST's final transition report (IR 8547, October 2026) deprecates RSA and
+  elliptic-curve signatures after 2030 and disallows them after 2035.
 - **No P-256.** P-256 is no longer something this project relies on (see [LOG_KEYS.md](LOG_KEYS.md), which moves
   the log's own keys off it). P-384 has wider margins and is accepted everywhere P-256 is.
 - **The exponent range** is the CA/Browser Forum's recommendation, made a requirement.

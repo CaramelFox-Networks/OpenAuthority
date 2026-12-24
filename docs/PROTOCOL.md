@@ -70,7 +70,7 @@ A log entry is a JSON object with exactly these members:
 | `ca_id` | integer | The CA the entry is about. Unique per certificate; a re-enrolled certificate gets a new id (§9.3). |
 | `check_type` | string | One of the types in §3.2. |
 | `target` | string | What was checked or changed: a DNS name, an IP range (CIDR), or the certificate's subject (§3.2). |
-| `success` | boolean | Whether the check passed. Status events are always `true`. |
+| `success` | boolean | Whether the check passed. For status events: `false` for `certificate_revoked` and `certificate_expired`, `true` for the others. |
 | `details` | string | Human-readable text. Some rules parse it (§3.3). |
 | `checked_at` | string | When the entry was made (§1). |
 | `nonce` | string | 32 lowercase hex digits (16 random bytes), unique per entry. |
@@ -407,8 +407,9 @@ these, checked in this order. The first one that fails gives the reason:
 
 In addition, the producer includes a CA only if its own database also lists it as active and not superseded, its
 stored PEM hashes to its fingerprints, and its key and signature algorithm meet [`CA_POLICY.md`](CA_POLICY.md). A CA
-that fails any of these is listed in the release's `excluded` with the reason. So a release can omit a CA that the
-log alone would make eligible, but cannot include one that the log would not.
+that the database lists as active but that fails another of these, or the rules above, is listed in the release's
+`excluded` with the reason. One that the database doesn't list as active is left out without being listed. So a release
+can omit a CA that the log alone would make eligible, but must not include one that the log would not.
 
 ### 9.3 Re-enrollment
 

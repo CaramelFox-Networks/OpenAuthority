@@ -102,9 +102,13 @@ It is never trusted for code signing. How much of that the system enforces depen
 
 The name constraints themselves are in each certificate, and OpenSSL, NSS, Go, macOS and Windows apply them.
 
+**Java does not.** It ignores name constraints in a root that is in its trust store, so a CA limited to `example.com`
+could issue for any name (tested with OpenJDK 21). Don't add these CAs to a Java trust store. Before pointing any other
+program at them, check that it applies name constraints in the root certificate itself: RFC 5280 doesn't require it.
+
 Programs that bring their own trust store don't read the system's: Firefox (unless set to use the system's
-certificates), Java, and Node.js without `--use-system-ca`, for example. Point those at a file written with
-`--output`.
+certificates) and Node.js without `--use-system-ca`, for example. Point those at a file written with
+`--output`. Java brings its own as well, but see the warning above.
 
 `uninstall`, and an `install` that selects fewer CAs, take out only the certificates the state file says this client
 installed. On macOS each one's admin trust setting is first changed to "unspecified" (neither trusted nor distrusted) and

@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Changed
+- **The whitepaper is rewritten from scratch** (version 2.0) for the system as it runs now, and its LaTeX source is in
+  `docs/whitepaper/`. It states the security properties with their assumptions, reports on seven months of the live
+  log, and lists what the client and the monitor don't check yet.
+- **The client's README no longer sends Java users to the exported roots.** Java ignores name constraints in a root
+  that is in its trust store, so such a CA could issue for any name there.
+- `docs/PROTOCOL.md` said that every status event has `success: true` (revocations and expiries have `false`) and that
+  every CA left out of a release is listed as `excluded` (only those the database has as active are).
 - **The cron job runs on three schedules** instead of every step every 30 minutes, set apart so they never fire
   together (`wrangler.toml`, `SCHEDULES` in `src/jobs/cron.ts`):
   - every 30 minutes, at :00 and :30, the log: the CAs that are due are checked, then new entries are
