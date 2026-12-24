@@ -79,7 +79,7 @@ func serviceSignedZoneOf(name string, chain [][]byte, at time.Time, anchors []An
 // resolvers' answers for the name that the check passed at: the first of _openauthority.<domain> and <domain>
 // for which two of them returned the record.
 func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakLink) {
-	domain := strings.ToLower(e.Domain)
+	domain := lowerName(e.Domain)
 	want := lowerASCII(noSpace(e.ExpectedRecord))
 	type answer struct {
 		query string
@@ -89,18 +89,18 @@ func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakL
 	agree := map[string]map[string]bool{"_openauthority." + domain: {}, domain: {}}
 	for _, r := range e.Responses {
 		u, err := url.Parse(r.URL)
-		if !r.OK || err != nil || !independentHosts[strings.ToLower(u.Hostname())] {
+		if !r.OK || err != nil || !independentHosts[lowerName(u.Hostname())] {
 			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(r.Response)
 		// The record is looked for at these two names. Signed or not, an answer about another is no evidence
-		q := strings.TrimSuffix(strings.ToLower(r.Query), ".")
+		q := strings.TrimSuffix(lowerName(r.Query), ".")
 		if err != nil || agree[q] == nil {
 			continue
 		}
 		answers = append(answers, answer{q, raw})
 		if answersWith(raw, q, want) {
-			agree[q][strings.ToLower(u.Hostname())] = true
+			agree[q][lowerName(u.Hostname())] = true
 		}
 	}
 	name := "_openauthority." + domain
@@ -113,9 +113,8 @@ func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakL
 		if err != nil || (agreed && a.query != name) {
 			continue
 		}
-		hasRecord, hasSig := false, false
+		hasRecord, hasSig := answersWith(a.raw, a.query, want), false
 		for _, rr := range rrs {
-			hasRecord = hasRecord || (rr.Type == TypeTXT && rr.Name == a.query && TXTText(rr.RData) == want)
 			hasSig = hasSig || (rr.Type == TypeRRSIG && rr.Name == a.query)
 		}
 		if hasRecord && hasSig {

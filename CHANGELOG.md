@@ -61,8 +61,30 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
   before they existed, and an RDAP response must be for a network that holds the range.
 - **A CA certificate must have a form that every X.509 parser reads** (`docs/CA_POLICY.md`). The Worker accepted
   certificates that Go refuses, for example with a dot at the end of a constraint name, an extension twice, or lengths
-  that aren't DER. The client refuses the whole release then, so one CA could have blocked every client's updates. RSA
-  exponents over 2^31-1 are refused for the same reason. All four CAs in the log pass.
+  that aren't DER. The client refused the whole release then, so one CA could have blocked every client's updates. All four CAs in the log pass.
+- **A certificate that the client can't read no longer blocks the others.** The client leaves it out, with a warning, and
+  goes on if everything else about the release holds, including that certificate's hashes and log entries. A certificate
+  that it can read and that breaks a rule still makes it refuse the release.
+- **A Key Usage extension longer than the nine bits it has is refused.** The Worker read it as a floating-point number, so
+  a long one could seem to allow signing certificates when it didn't. The client would have refused every release with
+  such a CA in it. No CA in the log has one.
+- **A CA that the client couldn't take out of the macOS or Windows trust store is tried again.** After one failure, such
+  as a declined dialog, the client forgot about it, and it stayed trusted, even if it was revoked. The client now records
+  what may be in the store before it changes anything, so an installation stopped halfway can be undone too, and one CA
+  that the system can't take doesn't hold up the others.
+- **The Worker checks RSA signatures of DNSSEC itself.** Cloudflare's runtime only takes RSA keys with the exponents 3, 17,
+  37 and 65537. A zone signed with another one looked unsigned to the Worker, so an answer without its signatures
+  passed, and the monitor would have failed on it for good. The shared vectors now also run in that runtime. CA
+  certificates must have the exponent 65537 for the same reason; every CA in the log does.
+- **Which answers count as signed is the same in all three** (`docs/PROTOCOL.md` §8.2): a record outside the answer
+  section of one resolver's reply could have made a passed check fail in the monitor. The Worker now also refuses a reply
+  that doesn't repeat the question, as the monitor always did.
+- **The three DNSSEC validators agree on more odd input**: small RSA keys, exponents with zeros in front, a DS record
+  without a digest (which the client took as matching any key with the same tag), a signature cut short, and names with letters that only Unicode lowers. A proven answer
+  could have been invalid to the client or the monitor.
+- **The client prints no control characters from a release or a server**, which could have hidden a failure in a terminal.
+- **The client changes nothing for a system that this isn't** (`--system fedora` on Debian). It used to write the
+  file, fail, and then fail on every later run.
 - **An answer signed only with algorithms that the service lacks** (`unsupported`) is accepted by the client and the
   monitor as the service accepts it, as no better than unsigned, and only if no zone of its name is proven signed
   (`docs/PROTOCOL.md` §8.2). They called it invalid.
@@ -75,6 +97,13 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
   know, a key that appears twice, and a hybrid release whose place relative to the key transition is wrong.
 - Re-enrolling (or pre-checking a reissue of) a CA whose stored certificate no longer meets the policy answers with the
   reason instead of HTTP 500.
+
+### Fixed
+- **Unsigned domains directly below a signed suffix such as `co.uk` or `com.au` can be verified.** Their DNS checks always
+  failed: the suffix is a signed zone, so the missing signatures looked stripped. The Worker, the monitor and the client
+  now read the suffix's own signed proof (NSEC or NSEC3) that it delegates the domain without DNSSEC
+  (`docs/PROTOCOL.md` §8.2). The evidence of such a check includes that proof. The monitor and client versions before
+  this one would call it invalid, so deploy the monitor no later than the Worker.
 
 ### Changed
 - **The whitepaper is rewritten from scratch** (version 2.0) for the system as it runs now, and its LaTeX source is in

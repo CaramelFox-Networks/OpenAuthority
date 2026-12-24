@@ -514,6 +514,7 @@ def key_policy_vectors():
         "rsa-2048-sha256": policy_ca(_rsa_key(2048), hashes.SHA256()),
         "rsa-3076-sha256": policy_ca(_rsa_key(3076), hashes.SHA256()),
         "rsa-3072-exponent-3": policy_ca(_rsa_key(3072, e=3), hashes.SHA256()),
+        "rsa-3072-exponent-65539": policy_ca(_rsa_key(3072, e=65539), hashes.SHA256()),
         "rsa-3072-sha224": policy_ca(r3072, hashes.SHA224()),
         "rsa-4096-pss-sha384-salt-32": policy_ca(r4096, pss=("sha384", 32)),
     }

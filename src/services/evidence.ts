@@ -53,7 +53,7 @@ export interface DNSEvidence {
     attempts?: number;
     error?: string;
   }>;
-  /** DNSKEY / DS answers up to the root, when the zone is DNSSEC-signed */
+  /** DNSKEY / DS answers up to the root, when the answer is signed, or a zone below the TLD at or above the name is */
   dnssec_chain?: DnssecChainEntry[];
   /** The service's own DNSSEC validation at check time; the monitor validates again independently */
   dnssec?: DnssecStatus;

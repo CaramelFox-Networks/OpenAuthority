@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -155,7 +156,7 @@ class Conformance(unittest.TestCase):
         for v in load("dnssec-evidence.json"):
             with self.subTest(v["name"]):
                 anchors = tuple((a["keyTag"], a["algorithm"], a["digestType"], a["digest"]) for a in v["anchors"])
-                with unittest.mock.patch.object(D, "ROOT_TRUST_ANCHORS", anchors):
+                with mock.patch.object(D, "ROOT_TRUST_ANCHORS", anchors):
                     self.assertEqual(M.assess_dns_evidence(v["document"])[0], v["verifier"])
                 self.assertIsNotNone(M.agreed_name(v["document"]))
 

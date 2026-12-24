@@ -72,7 +72,7 @@ function requireBytes(
 // DNS QUERY BUILDING
 // ============================================================================
 
-export function buildDNSQuery(domain: string, recordType: number): { query: Uint8Array; id: number } {
+export function buildDNSQuery(domain: string, recordType: number): { query: Uint8Array; id: number; question: Uint8Array } {
   const parts: number[] = [];
 
   const bytes = new Uint16Array(1);
@@ -98,6 +98,7 @@ export function buildDNSQuery(domain: string, recordType: number): { query: Uint
 
   parts.push((recordType >> 8) & 0xff, recordType & 0xff);
   parts.push(0x00, 0x01);
+  const question = new Uint8Array(parts.slice(DNS_LIMITS.DNS_HEADER_SIZE));
 
   // EDNS0 OPT (RFC 6891) with the DO bit (RFC 3225), so signed zones return
   // RRSIGs that are kept in the evidence.
@@ -107,7 +108,7 @@ export function buildDNSQuery(domain: string, recordType: number): { query: Uint
   parts.push(0x00, 0x00, 0x80, 0x00); // ext RCODE 0, version 0, DO=1
   parts.push(0x00, 0x00);       // RDLENGTH 0
 
-  return { query: new Uint8Array(parts), id };
+  return { query: new Uint8Array(parts), id, question };
 }
 
 // ============================================================================
@@ -157,7 +158,13 @@ function skipDNSName(data: Uint8Array, offset: number): number {
 
 export interface ParsedTXTResponse { records: string[]; authenticated: boolean; signatures: number }
 
-export function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): ParsedTXTResponse {
+const lowerOctet = (c: number) => c >= 0x41 && c <= 0x5a ? c + 0x20 : c;
+
+/**
+ * Parse a response, to the query with this ID and question if they're given. The client and the monitor only count an
+ * answer to the question that was asked, so one that doesn't repeat it (in any case) is refused here too.
+ */
+export function parseDNSTXTResponse(data: Uint8Array, expectedId?: number, question?: Uint8Array): ParsedTXTResponse {
   const results: string[] = [];
   let signatures = 0;
 
@@ -227,6 +234,9 @@ export function parseDNSTXTResponse(data: Uint8Array, expectedId?: number): Pars
     offset = skipDNSName(data, offset);
     requireBytes(offset, 4, data.length, 'question QTYPE/QCLASS');
     offset += 4;
+  }
+  if (question && (qdcount !== 1 || !question.every((c, i) => lowerOctet(c) === lowerOctet(data[DNS_LIMITS.DNS_HEADER_SIZE + i])))) {
+    throw new DNSParseError('DNS response is not to the question that was asked');
   }
 
   for (let i = 0; i < ancount; i++) {

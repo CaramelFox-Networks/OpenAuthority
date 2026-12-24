@@ -110,7 +110,7 @@ async function queryOnce(
   recordType: number
 ): Promise<Omit<DoHAnswer, "attempts">> {
   // A fresh ID each attempt, so a late answer to an earlier one can't be taken for this one
-  const { query, id } = buildDNSQuery(domain, recordType);
+  const { query, id, question } = buildDNSQuery(domain, recordType);
 
   const queryBase64 = btoa(String.fromCharCode(...query))
     .replace(/\+/g, '-')
@@ -138,7 +138,7 @@ async function queryOnce(
     const buffer = await response.arrayBuffer();
     const data = new Uint8Array(buffer);
 
-    const parsed = parseDNSTXTResponse(data, id);
+    const parsed = parseDNSTXTResponse(data, id, question);
 
     return {
       records: parsed.records,

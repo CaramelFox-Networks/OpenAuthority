@@ -332,7 +332,7 @@ What a resolver says over HTTPS is not signed in a way that can be shown to othe
 responses are therefore the operator's \emph{testimony}, detailed and checkable for consistency, but testimony. DNSSEC~\cite{rfc4033}
 changes this. When the zone is signed, the check also collects the chain of keys from the zone up to the DNS root, and the
 answer must validate, or the check fails. Because the chain is stored, anyone can validate it later against
-the root's published keys. Such an answer shows that the zone published the record at some time within the signatures' validity period. Neither the operator nor any resolver could have invented it, though either could replay it until the signatures expire.
+the root's published keys. An unsigned answer below a signed zone fails too, unless that zone proves, with its own signed records, that it delegates the name without DNSSEC, as \code{co.uk} does for most names below it. Directly below a top-level domain, the proof is neither required nor recorded. A signed answer that validates shows that the zone published the record at some time within the signatures' validity period. Neither the operator nor any resolver could have invented it, though either could replay it until the signatures expire.
 
 Not every valid chain is a strong one. A zone below the top-level domain that is signed with a weak algorithm (SHA-1, RSA under 2048
 bits, or, by project policy, ECDSA P-256) still passes but is not reported as \emph{proven}. Weak links at the root or at a
@@ -574,7 +574,7 @@ verifiers than we had claimed. We then attacked the corrected code, four times, 
 
 What remains is a matter of evidence and not of checking. For an unsigned zone and for an IP range, the stored response is the operator's word. The client reads stored answers only when the user requires DNSSEC proof.
 
-One risk is of another kind. The client refuses a whole release if it cannot parse one certificate in it, so a root that the service can read and the client cannot would block everyone's updates until it is removed. We found many such certificates, because the service's parser is more lenient than the client's. The service now accepts only strictly encoded certificates, whose names, dates and extensions have a form that all three implementations read alike. We compared the parsers on hundreds of thousands of altered certificates, but that is a test and not a proof.
+One risk is of another kind. The client used to refuse a whole release if it could not parse one certificate in it, so a root that the service could read and the client could not would have blocked everyone's updates. We found many such certificates, because the service's parser is more lenient than the client's. The client now leaves out only that certificate, with a warning. The service accepts only strictly encoded certificates, whose names, dates and extensions have a form that all three implementations read alike. We compared the parsers on hundreds of thousands of altered certificates, but that is a test and not a proof.
 
 \needspace{12\baselineskip}
 %=====================================================================

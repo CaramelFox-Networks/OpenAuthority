@@ -105,7 +105,7 @@ class SignedZones:
         q = dns.message.make_query(self.n(qname), rdtype, want_dnssec=True)
         r = dns.message.make_response(q)
         r.answer = answer
-        return r.to_wire()
+        return r.to_wire(max_size=65535)
 
     def dnskey_answer(self, zone: str):
         keys = [self.keys[zone]["ksk"][1], self.keys[zone]["zsk"][1]] + self.extra_dnskeys.get(zone, [])
@@ -124,6 +124,26 @@ class SignedZones:
                 ds = self.signed(name, "DS", self.ds_rdatas(name), parent) if name in self.zones else []
                 out.append({"name": name, "type": "DS", "resolver": "Test", "response": b64(self.wire(name, "DS", ds))})
         return out
+
+    def nsec(self, owner: str, types: str, zone: str, next_name="zz", **kw):
+        """A signed NSEC record of `zone`."""
+        return self.signed(owner, "NSEC", [dns.rdata.from_text("IN", "NSEC", f"{next_name}.{zone}. {types}".strip())], zone, **kw)
+
+    def nsec3(self, name: str, types: str, zone: str, opt_out=True, span=None, salt="-", iterations=0, **kw):
+        """A signed NSEC3 record of `zone`: the one that matches `name`, or with `span` one that covers it, from
+        that much before its hash to that much after."""
+        digits = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+        h = int(dns.dnssec.nsec3_hash(name, None if salt == "-" else salt, iterations, 1), 32)
+        first, last = ((h - span[0]) % 2**160, (h + span[1]) % 2**160) if span else (h, (h + 1) % 2**160)
+        first, last = ("".join(digits[x >> 5 * i & 31] for i in range(31, -1, -1)) for x in (first, last))
+        rdata = dns.rdata.from_text("IN", "NSEC3", f"1 {int(opt_out)} {iterations} {salt} {last} {types}".strip())
+        return self.signed(f"{first}.{zone}", "NSEC3", [rdata], zone, **kw)
+
+    def deny_ds(self, chain, name: str, *records, answer=()):
+        """The chain with this answer to the question for the DS records of `name`."""
+        q = dns.message.make_response(dns.message.make_query(self.n(name), "DS", want_dnssec=True))
+        q.answer, q.authority = list(answer), [rrset for r in records for rrset in r]
+        return [dict(e, response=b64(q.to_wire(max_size=65535))) if (e["name"], e["type"]) == (name, "DS") else e for e in chain]
 
     def txt_answer(self, qname: str, text: str, signed=True, **kw):
         rd = [dns.rdata.from_text("IN", "TXT", f'"{text}"')]
@@ -572,6 +592,20 @@ class InTheMonitor(unittest.TestCase):
         with mock.patch.object(M, "zone_signed_now", return_value=None):
             rep = self.run_monitor(dep, z, live_dns=True)
         self.assertTrue(all(c.ok for c in rep.checks if c.label.startswith("Evidence without")))
+
+        # The zone looked up is that of the name the record is at, which the domain can delegate without DNSSEC
+        for delegated in (True, False):
+            def query(_, name, rtype, delegated=delegated):
+                chain = z.chain(f"_openauthority.{z.zone}")
+                if delegated:
+                    q = f"_openauthority.{z.zone}"
+                    chain = z.deny_ds(chain, q, z.nsec(q, "NS RRSIG NSEC", z.zone))
+                raw = {(e["name"], e["type"]): e["response"] for e in chain}
+                return base64.b64decode(raw[name or ".", {D.T_DS: "DS", D.T_DNSKEY: "DNSKEY"}[rtype]])
+            with mock.patch.object(M.LiveDns, "query", query), mock.patch("time.time", return_value=NOW.timestamp()), \
+                    mock.patch.object(D, "ROOT_TRUST_ANCHORS", z.anchors()):
+                rep = self.run_monitor(dep, z, live_dns=True)
+            self.assertEqual([c.ok for c in rep.checks if c.label.startswith("Evidence without")], [delegated])
 
         # One zone that can't be looked up only warns; no lookups at all leave the run incomplete
         with mock.patch.object(M, "zone_signed_now", side_effect=NET.FetchError("offline")):

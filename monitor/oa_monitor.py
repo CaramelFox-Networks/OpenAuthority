@@ -949,6 +949,12 @@ def independent_answers(doc: dict) -> list[tuple[str, str, bytes]]:
     return out
 
 
+def answers_with(raw: bytes, name: str, want: str) -> bool:
+    """Whether a DNS message is a response to a question about `name`, with this TXT record in its answer section."""
+    msg = parse_dns_txt(raw)
+    return msg["is_response"] and msg["questions"] == [name] and any(no_space(t).lower() == want for t in msg["txt"])
+
+
 def agreed_name(doc: dict) -> Optional[str]:
     """The name that the check passed at: the first of _openauthority.<domain> and <domain> for which two
     independent resolvers returned the record."""
@@ -956,11 +962,10 @@ def agreed_name(doc: dict) -> Optional[str]:
     agree: dict[str, set] = {}
     for q, host, raw in independent_answers(doc):
         try:
-            msg = parse_dns_txt(raw)
+            if answers_with(raw, q, want):
+                agree.setdefault(q, set()).add(host)
         except (ValueError, IndexError):   # a truncated packet
             continue
-        if msg["is_response"] and msg["questions"] == [q] and any(no_space(t).lower() == want for t in msg["txt"]):
-            agree.setdefault(q, set()).add(host)
     return next((q for q in evidence_names(doc.get("domain", "")) if len(agree.get(q, ())) >= 2), None)
 
 
@@ -979,9 +984,9 @@ def assess_dns_evidence(doc: dict) -> tuple[str, str, list[dict]]:
             continue
         try:
             rrs = dns_rrs(raw)
+            has_record = answers_with(raw, q, want)
         except (ValueError, IndexError):
             continue
-        has_record = any(rr.rtype == T_TXT and rr.name == q and _txt_text(rr.rdata) == want for rr in rrs)
         if has_record and any(rr.rtype == T_RRSIG and rr.name == q for rr in rrs):
             signed.append((q, raw))
     if signed and not doc.get("dnssec_chain"):
@@ -1090,7 +1095,7 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
                 if status == "no-chain" and parse_iso(doc["captured_at"]) >= WEAK_LINKS_SINCE:
                     fail("evidence of a signed answer leaves out its DNSSEC chain")
                 if status in ("unsigned", "unsupported", "no-chain"):
-                    unsigned_domains.setdefault(doc["domain"], []).append(l["id"])
+                    unsigned_domains.setdefault((doc["domain"], agreed_name(doc) or doc["domain"]), []).append(l["id"])
                 if status == "invalid":
                     fail("evidence's DNSSEC signatures do not validate to the root")
                     dnssec_errors.append(f"{l['id']}: {detail}")
@@ -1135,9 +1140,9 @@ def check_evidence(snap: Snapshot, by_pos: list[dict], R: Report, dns: Optional[
         # can't be re-checked.
         now = int(time.time())
         stripped, unknown = [], []
-        for domain, ids in sorted(unsigned_domains.items()):
+        for (domain, name), ids in sorted(unsigned_domains.items()):
             try:
-                zone = zone_signed_now(dns, domain, now)
+                zone = zone_signed_now(dns, name, now)
             except (FetchError, ValueError, IndexError):
                 unknown.append(domain)
                 continue

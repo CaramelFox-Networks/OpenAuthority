@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -146,6 +147,16 @@ func isPlainPEM(text string, der []byte) bool {
 	}
 	b.WriteString("-----END CERTIFICATE-----")
 	return strings.TrimSuffix(text, "\n") == b.String()
+}
+
+// Printable is text from elsewhere for a terminal: it can't move the cursor, start a line or turn the text around.
+func Printable(text string) string {
+	return strings.Map(func(c rune) rune {
+		if !strconv.IsPrint(c) {
+			return ' '
+		}
+		return c
+	}, text)
 }
 
 // CommentLine is text for a comment line above a certificate. A subject with a control character is refused,

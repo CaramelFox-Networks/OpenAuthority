@@ -6,6 +6,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -48,6 +49,25 @@ func (l *linux) update() error {
 		return nil
 	}
 	return run(l.o.Run, l.system.update[0], l.system.update[1:]...)
+}
+
+// Ready says what this system lacks for a store, before anything is changed. Without the command that rebuilds a Linux
+// trust store, nothing put there would take effect, and nothing taken out would be gone; without macOS's, nothing works.
+func Ready(s Store) error {
+	if m, ok := s.(*macOS); ok {
+		if _, err := m.lookPath("security"); err != nil {
+			return fmt.Errorf("this is not a macos system, or security is not on the PATH: %w", err)
+		}
+		return nil
+	}
+	l, ok := s.(*linux)
+	if !ok || l.o.NoUpdate {
+		return nil
+	}
+	if _, err := l.o.LookPath(l.system.update[0]); err != nil {
+		return fmt.Errorf("this is not a %s system, or %s is not on the PATH: %w (--no-update does without it)", l.name, l.system.update[0], err)
+	}
+	return nil
 }
 
 func (l *linux) Install(certs []release.Certificate, _ []Cert) ([]string, error) {

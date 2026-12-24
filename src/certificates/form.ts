@@ -12,8 +12,8 @@
 // The Worker reads certificates with asn1js, which also takes BER and much
 // that RFC 5280 rules out. Those who verify the store read them with stricter
 // parsers (the client with Go's crypto/x509, the monitor with Python's
-// cryptography), and one certificate they can't read would cost them a whole
-// release. So a certificate must have a form that all of them read, and read
+// cryptography). The client leaves out one that it can't read, and the monitor
+// fails on the release. So a certificate must have a form that all of them read, and read
 // the same way: strict DER, version 3, and well-formed names, times and
 // standard extensions.
 //
@@ -241,7 +241,8 @@ const EXTENSIONS: Record<string, { name: string; neverCritical?: boolean; check:
     name: "Key Usage", check: r => {
       const v = r.bytes(BIT_STRING);
       const [unused, last] = [v[0], v[v.length - 1]];
-      if (v.length < 2 || unused > 7 || (last & ((1 << unused) - 1)) !== 0) refuse("the Key Usage extension is malformed");
+      // Nine bits have a meaning. (The Worker reads them as one number, which a long string would round)
+      if (v.length < 2 || v.length > 3 || unused > 7 || (last & ((1 << unused) - 1)) !== 0) refuse("the Key Usage extension is malformed");
     }
   },
   "551d11": {

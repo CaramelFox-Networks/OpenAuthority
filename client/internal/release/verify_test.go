@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -252,7 +253,7 @@ func TestEvidenceProblems(t *testing.T) {
 		want string
 	}{
 		{evidence(func(d []any) { d[0].(map[string]any)["fingerprint_sha256"] = "00" }), "no evidence document"},
-		{evidence(func(d []any) { d[0].(map[string]any)["pem"] = "-----BEGIN CERTIFICATE-----\n!!\n" }), "its certificate can't be read"},
+		{evidence(func(d []any) { d[0].(map[string]any)["pem"] = "-----BEGIN CERTIFICATE-----\n!!\n" }), "its certificate is not one plain PEM block"},
 		{evidence(func(d []any) { entry(d, 1)["target"] = "other.example" }), "entry 1 does not match its leaf hash"},
 		{evidence(func(d []any) { entry(d, 1)["ca_id"] = 7 }), "entry 1 belongs to another CA"},
 		{evidence(func(d []any) { entry(d, 1)["inclusion_proof"].(map[string]any)["leaf_index"] = 2 }), "entry 1 is not proven"},
@@ -265,6 +266,104 @@ func TestEvidenceProblems(t *testing.T) {
 		f := newFixture(t)
 		f.EditRelease = c.edit
 		t.Run(c.want, func(t *testing.T) { expectProblem(t, f, c.want) })
+	}
+}
+
+// A certificate that this client can't read is left out, and holds up nothing else. That is no way around the
+// checks that don't need it read.
+func TestUnreadableCertificates(t *testing.T) {
+	trailing := func(c *fixtureCA) {
+		der, _ := PEMToDER(c.PEM)
+		c.setDER(append(der, 0))
+	}
+	type left struct {
+		want string
+		edit func(c *fixtureCA)
+	}
+	cases := []left{{"x509: trailing data", trailing}, {"its subject can't be written as text", func(c *fixtureCA) {
+		// Go reads a subject with a string of an unknown type
+		der, _ := PEMToDER(c.PEM)
+		c.setDER(bytes.ReplaceAll(der, []byte("\x06\x03\x55\x04\x03\x0c"), []byte("\x06\x03\x55\x04\x03\x1c")))
+	}}}
+	// Every constraint that some parser could read in another way, whether Go reads it or not
+	var v struct {
+		Certificates []struct{ Name, PEM string }
+		Cases        []struct{ Certificate, Problem string }
+	}
+	readJSON(t, "../../../conformance/coverage.json", &v)
+	own := 0
+	for _, c := range v.Cases {
+		for _, cert := range v.Certificates {
+			if cert.Name == c.Certificate && c.Problem == constraintsUnreadable {
+				want := "" // (Go's own reason)
+				if _, err := x509.ParseCertificate(der(t, cert.PEM)); err == nil {
+					want = constraintsUnreadable
+					own++
+				}
+				cases = append(cases, left{want, func(c *fixtureCA) { c.setDER(der(t, cert.PEM)) }})
+			}
+		}
+	}
+	if own < 5 || len(cases) < 30 {
+		t.Fatal(own, len(cases))
+	}
+	for _, c := range cases {
+		f := newFixture(t)
+		c.edit(f.CAs[0])
+		v, err := f.verify(t)
+		if err != nil {
+			t.Errorf("%s: %v", c.want, err)
+			continue
+		}
+		if len(v.Certificates) != 1 || v.Certificates[0].CAID != 2 || len(v.Warnings) != 1 ||
+			!strings.HasPrefix(v.Warnings[0], "CA 1 is left out: this client can't read its certificate (sha256 ") || !strings.Contains(v.Warnings[0], c.want) {
+			t.Errorf("%s: %d CAs, %q", c.want, len(v.Certificates), v.Warnings)
+		}
+	}
+
+	for _, c := range []struct {
+		want string
+		edit func(f *fixture)
+	}{
+		{"does not match its fingerprints", func(f *fixture) { f.CAs[0].Cert = map[string]any{"fingerprint_sha512": "00"} }},
+		{"its evidence does not match evidence_sha256", func(f *fixture) { f.CAs[0].Cert = map[string]any{"evidence_sha256": "00"} }},
+		{"its certificate is not one plain PEM block", func(f *fixture) { f.CAs[0].PEM += "\n\n" }},
+		{"not eligible by its own evidence: in probation", func(f *fixture) { f.CAs[0].Entries[0]["checked_at"] = iso(f.AsOf.Add(-48 * time.Hour)) }},
+		{"not eligible by its own evidence: certificate_added names another certificate", func(f *fixture) { f.CAs[0].Entries[0]["details"] = "Fingerprint: " + strings.Repeat("00", 32) }},
+		{"contentHash is not", func(f *fixture) { f.EditManifest = func(m map[string]any) { m["contentHash"] = "00" } }},
+		{"entry 1 belongs to another CA", func(f *fixture) { f.CAs[0].Entries[1]["ca_id"] = 7 }},
+	} {
+		f := newFixture(t)
+		trailing(f.CAs[0])
+		c.edit(f)
+		expectProblem(t, f, c.want)
+	}
+
+	// All of them: a release that verifies, with nothing to install
+	f := newFixture(t)
+	trailing(f.CAs[0])
+	trailing(f.CAs[1])
+	if v, err := f.verify(t); err != nil || len(v.Certificates) != 0 || len(v.Warnings) != 2 {
+		t.Error(v, err)
+	}
+}
+
+// Text from a release can't move a terminal's cursor or start a line of its own.
+func TestControlCharactersInMessages(t *testing.T) {
+	const text = "x\x1b[2K\rVerified release\n"
+	f := newFixture(t)
+	f.CAs[0].Cert = map[string]any{"dnssec": map[string]any{"status": "proven", "domains": []any{map[string]any{
+		"domain": "example.com", "status": "proven", "weak_links": []any{map[string]any{"zone": text, "problem": "p"}}}}}}
+	v, err := f.verify(t)
+	if err != nil || len(v.Warnings) != 1 || !strings.Contains(v.Warnings[0], "Verified release") || strings.ContainsAny(v.Warnings[0], "\x1b\r\n") {
+		t.Errorf("%v %+v", err, v)
+	}
+	f = newFixture(t)
+	for _, e := range f.CAs[0].Entries[1:5] {
+		e["target"], e["checked_at"] = text, iso(f.AsOf.Add(-100*time.Hour))
+	}
+	if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "Verified release") || strings.ContainsAny(err.Error(), "\x1b\r\n") {
+		t.Errorf("%+q", err)
 	}
 }
 

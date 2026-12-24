@@ -31,9 +31,11 @@ const ClockSkew = 5 * time.Minute
 // Error is a release that does not verify; Problems lists every reason found.
 type Error struct{ Problems []string }
 
-func (e *Error) Error() string { return strings.Join(e.Problems, "; ") }
+func (e *Error) Error() string { return Printable(strings.Join(e.Problems, "; ")) }
 
-// Verified is a release that verified.
+// Verified is a release that verified. A certificate that this client can't read, so that it can't tell what the
+// certificate permits, is left out of Certificates with a warning, and doesn't hold up the others. All that can be
+// checked without reading it has been: the signatures and hashes that cover it, and its log entries.
 type Verified struct {
 	Release      *Release
 	Checkpoint   Checkpoint
@@ -176,7 +178,8 @@ func Verify(r *Release, epochs *Epochs, keys *Keys, now time.Time, maxAge time.D
 	if len(docs) != len(m.Certificates) {
 		problems = append(problems, "there is not exactly one evidence document per certificate")
 	}
-	var out []Certificate
+	var out, all []Certificate
+	var warnings []string
 	for _, c := range m.Certificates {
 		i, ok := docs[c.FingerprintSHA256]
 		if !ok {
@@ -184,20 +187,28 @@ func Verify(r *Release, epochs *Epochs, keys *Keys, now time.Time, maxAge time.D
 			continue
 		}
 		c.PEM, c.Entries = r.Evidence[i].PEM, r.Evidence[i].Entries
-		der, why := certificateProblems(&c, rawEvidence[i], cp)
-		c.DER = der
+		cant, why := certificateProblems(&c, rawEvidence[i], cp)
 		for _, p := range why {
 			problems = append(problems, fmt.Sprintf("CA %d: %s", c.CAID, p))
 		}
-		out = append(out, c)
+		all = append(all, c)
+		if cant != "" {
+			warnings = append(warnings, fmt.Sprintf("CA %d is left out: this client can't read its certificate (sha256 %s): %q", c.CAID, c.FingerprintSHA256, cant))
+		} else {
+			out = append(out, c)
+		}
 	}
-	if len(problems) == 0 && sha256hex([]byte(PEMBundle(out))) != m.ContentHash {
+	if len(problems) == 0 && sha256hex([]byte(PEMBundle(all))) != m.ContentHash {
 		problems = append(problems, "contentHash is not the SHA-256 of the PEM bundle")
 	}
 	if len(problems) > 0 {
 		return nil, &Error{problems}
 	}
-	return &Verified{Release: r, Checkpoint: cp, Certificates: out, Warnings: dnssecWarnings(m.Certificates)}, nil
+	warnings = append(warnings, dnssecWarnings(out)...)
+	for i, w := range warnings {
+		warnings[i] = Printable(w)
+	}
+	return &Verified{Release: r, Checkpoint: cp, Certificates: out, Warnings: warnings}, nil
 }
 
 // checkpointProblems says why a release's checkpoint is not signed as docs/PROTOCOL.md §6.2 requires.
@@ -277,43 +288,27 @@ func CanonicalEntry(raw any) []byte {
 	return jcs.MustCanonical(obj)
 }
 
-// certificateProblems says why one release certificate is not backed by its evidence.
-func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint) ([]byte, []string) {
-	var problems []string
+// certificateProblems says why one release certificate is not backed by its evidence, and sets its DER. If the
+// certificate is one that this client can't read, it says why (unreadable), and what could be checked regardless.
+func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint) (unreadable string, problems []string) {
 	if canonicalHash(rawDoc) != c.EvidenceSHA256 {
 		problems = append(problems, "its evidence does not match evidence_sha256")
 	}
 	der, err := PEMToDER(c.PEM)
-	var cert *x509.Certificate
-	if err == nil {
-		cert, err = x509.ParseCertificate(der)
-	}
 	if err != nil {
-		return nil, append(problems, "its certificate can't be read")
+		return "", append(problems, "its certificate is not one plain PEM block")
 	}
+	c.DER = der
 	s512 := sha512.Sum512(der)
 	if sha256hex(der) != c.FingerprintSHA256 || hex.EncodeToString(s512[:]) != c.FingerprintSHA512 {
 		problems = append(problems, "its certificate does not match its fingerprints")
 	}
-	for _, why := range []string{SelfSignedProblem(der), KeyPolicyProblem(der)} {
-		if why != "" {
-			problems = append(problems, "its certificate: "+why)
-		}
-	}
-	scope, purposes := ScopeAndPurposes(der)
-	if c.IPScope != scope || !slices.Equal(c.TrustPurposes, purposes) {
-		problems = append(problems, "its IP scope or trust purposes are not what its certificate says")
-	}
-	if subject, err := SubjectText(cert.RawSubject); err != nil {
-		problems = append(problems, "its certificate: "+err.Error())
-	} else if c.Subject != subject {
-		problems = append(problems, "subject is not its certificate's")
-	}
 	if !isPlainPEM(c.PEM, der) {
 		problems = append(problems, "its certificate is not one plain PEM block")
 	}
-	if !mustTime(c.NotAfter).Truncate(time.Second).Equal(cert.NotAfter) { // X.509 times are whole seconds
-		problems = append(problems, "not_after is not its certificate's")
+	cert, unreadable := readCertificate(der)
+	if unreadable == "" {
+		problems = append(problems, statementProblems(c, cert)...)
 	}
 
 	root, _ := hex.DecodeString(cp.RootHash)
@@ -337,22 +332,70 @@ func certificateProblems(c *Certificate, rawDoc any, cp Checkpoint) ([]byte, []s
 		}
 	}
 	if len(problems) > 0 {
-		return der, problems
+		return unreadable, problems
 	}
 	// The rules the evidence is enough for: all but the total number of checks (rule 4), which needs the whole log
 	rules := PublishedRules
 	rules.MinSuccessfulVerifications = 0
 	if ok, why := Eligibility(c.Entries, c.FingerprintSHA256, c.NotAfter, mustTime(cp.Timestamp), rules); !ok {
-		return der, []string{"not eligible by its own evidence: " + why}
+		return unreadable, []string{"not eligible by its own evidence: " + why}
 	}
 	if id := namedCA(c.Entries); id != c.CAID {
-		return der, []string{fmt.Sprintf("the entry that names its certificate is for CA %d", id)}
+		return unreadable, []string{fmt.Sprintf("the entry that names its certificate is for CA %d", id)}
 	}
 	// The names it may issue for are the names that were checked
-	if why := CoverageProblem(der, c.Entries); why != "" {
-		return der, []string{why}
+	if unreadable == "" {
+		if why := CoverageProblem(der, c.Entries); why != "" {
+			return "", []string{why}
+		}
 	}
-	return der, nil
+	return unreadable, nil
+}
+
+// readCertificate reads a certificate, or says why this client can't: Go's parser refuses it, or it has a
+// subject or Name Constraints in a form that this client doesn't know. Parsers differ on what they take, and
+// change, so a certificate that the service read can be one of these. A certificate that can be read and breaks
+// a rule is another matter: then the release is wrong.
+func readCertificate(der []byte) (cert *x509.Certificate, unreadable string) {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if _, err := SubjectText(cert.RawSubject); errors.Is(err, errSubject) {
+		return nil, err.Error()
+	}
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidNameConstraints) {
+			if _, _, err := parseNameConstraints(ext.Value); err != nil {
+				return nil, constraintsUnreadable
+			}
+		}
+	}
+	return cert, ""
+}
+
+// statementProblems says what a release states of a certificate that the certificate doesn't bear out, and what
+// the CA policy doesn't accept in it.
+func statementProblems(c *Certificate, cert *x509.Certificate) []string {
+	var problems []string
+	for _, why := range []string{SelfSignedProblem(c.DER), KeyPolicyProblem(c.DER)} {
+		if why != "" {
+			problems = append(problems, "its certificate: "+why)
+		}
+	}
+	scope, purposes := ScopeAndPurposes(c.DER)
+	if c.IPScope != scope || !slices.Equal(c.TrustPurposes, purposes) {
+		problems = append(problems, "its IP scope or trust purposes are not what its certificate says")
+	}
+	if subject, err := SubjectText(cert.RawSubject); err != nil {
+		problems = append(problems, "its certificate: "+err.Error())
+	} else if c.Subject != subject {
+		problems = append(problems, "subject is not its certificate's")
+	}
+	if !mustTime(c.NotAfter).Truncate(time.Second).Equal(cert.NotAfter) { // X.509 times are whole seconds
+		problems = append(problems, "not_after is not its certificate's")
+	}
+	return problems
 }
 
 func hexList(hs []string) [][]byte {

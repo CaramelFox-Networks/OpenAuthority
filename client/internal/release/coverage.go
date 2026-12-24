@@ -167,14 +167,15 @@ func namedCA(entries []Entry) int64 {
 	return -1
 }
 
+const constraintsUnreadable = "its Name Constraints can't be read"
+
 // CoverageProblem is rule 8 (docs/PROTOCOL.md §9.2): why the certificate may issue for a DNS name or
 // IP range that has not passed a check since the entry that named the certificate, or "". That each
 // check is recent enough is rule 5's business.
 func CoverageProblem(der []byte, entries []Entry) string {
-	const unreadable = "its Name Constraints can't be read"
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return unreadable
+		return constraintsUnreadable
 	}
 	var permitted, excluded []generalName
 	found, critical := false, false
@@ -182,7 +183,7 @@ func CoverageProblem(der []byte, entries []Entry) string {
 		if ext.Id.Equal(oidNameConstraints) {
 			found, critical = true, ext.Critical
 			if permitted, excluded, err = parseNameConstraints(ext.Value); err != nil {
-				return unreadable
+				return constraintsUnreadable
 			}
 		}
 	}

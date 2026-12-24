@@ -128,8 +128,10 @@ the two files agree.
 Implemented from RFC 4034/4035, RFC 6840 and RFC 8624 with only `cryptography`: RSA/SHA-1, RSA/SHA-256, RSA/SHA-512,
 ECDSA P-256/P-384, Ed25519 and Ed448; DS digests SHA-1, SHA-256 and SHA-384. Signatures are checked at the time the
 evidence was captured. Keys with the REVOKE flag or without the ZONE flag never sign data; a DS must be signed by an
-ancestor zone. Wildcard answers are validated by their RRSIG label count, without an NSEC proof that no closer name
-exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCHORS`.
+ancestor zone. An unsigned answer below a signed zone that isn't a top-level domain needs that zone's proof that it
+delegates the name without DNSSEC: a signed NSEC record, or a signed NSEC3 record, also with opt-out (RFC 5155;
+`docs/PROTOCOL.md` §8.2). Wildcard answers are
+validated by their RRSIG label count, without an NSEC proof that no closer name exists. When the root KSK rolls, add the new KSK's DS record to `ROOT_TRUST_ANCHORS`.
 
 ## Layout
 

@@ -124,10 +124,12 @@ describe("DNSSEC at check time", () => {
   it.each(documents.map((d: any) => [d.name, d]))("decides: %s", async (_, d: any) => {
     anchors = d.anchors;
     serve(d.served_chain.map((e: any) => b(e.response)), d.at, new Map(d.document.responses.map((r: any) =>
-      [`${new URL(r.url).hostname}/${question(b(r.response))}`, b(r.response)])));
-    const r = await verifyDNSTXT("ca.test", HASH);
+      [`${new URL(r.url).hostname}/${r.query}/16`, b(r.response)])));
+    const r = await verifyDNSTXT(d.document.domain, HASH);
     expect([r.dnssec!.status, r.success]).toEqual([d.service, d.document.success]);
-    expect(r.dnssecChain !== undefined).toBe(d.service !== "unsigned");
+    // An unsigned answer has its chain in the evidence if a zone above it is signed, to show why that is right
+    expect(r.dnssecChain !== undefined).toBe(d.chain_recorded);
+    if (d.service === "unsigned" && d.chain_recorded) expect(r.dnssec!.detail).toMatch(/^c[ao]\.test is signed, and delegates _openauthority\..* without DNSSEC$/);
   });
 
   it("treats an unreadable chain as proving nothing", async () => {

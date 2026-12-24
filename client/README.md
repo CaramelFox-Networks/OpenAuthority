@@ -64,6 +64,9 @@ From the release alone, with the keys built into the client:
 - that the rules the release states are the published ones (28 checks, 7 days, 48 hours);
 - `contentHash`, the certificate count and order, and that the release is fresh (`--max-age-hours`, 48 by default).
 
+A certificate that the client can't read, although the service could, is left out with a warning; the others are
+installed. Any other problem with a certificate makes the client refuse the release.
+
 Two things can't be seen from a release alone: how many checks a CA has passed, and whether the operator left an entry
 out of its evidence, such as a revocation. The [monitor](../monitor/README.md) checks both against the whole log.
 

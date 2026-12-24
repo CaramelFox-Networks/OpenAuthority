@@ -11,7 +11,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,6 +152,15 @@ func newCA(t *testing.T, id int64, certName string, asOf time.Time) *fixtureCA {
 	return c
 }
 
+// setDER gives the CA another certificate, which its log entries then name.
+func (c *fixtureCA) setDER(der []byte) {
+	old, _ := PEMToDER(c.PEM)
+	c.PEM = strings.TrimSuffix(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), "\n")
+	for _, e := range c.Entries {
+		e["details"] = strings.ReplaceAll(e["details"].(string), sha256hex(old), sha256hex(der))
+	}
+}
+
 func newFixture(t *testing.T) *fixture {
 	return &fixture{
 		AsOf: fixtureAsOf, Format: 5, CheckpointID: 500,
@@ -253,7 +264,10 @@ func (f *fixture) JSON() []byte {
 			entries = append(entries, withProof)
 		}
 		d, _ := PEMToDER(c.PEM)
-		cert, _ := x509.ParseCertificate(d)
+		cert, err := x509.ParseCertificate(d)
+		if err != nil { // (one that the client is to leave out)
+			cert = &x509.Certificate{NotAfter: f.AsOf.AddDate(1, 0, 0)}
+		}
 		doc := map[string]any{"fingerprint_sha256": fmt.Sprintf("%x", sha256.Sum256(d)), "pem": c.PEM, "entries": entries}
 		if f.EditEvidence != nil {
 			f.EditEvidence(doc)

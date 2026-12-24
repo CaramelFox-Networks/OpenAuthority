@@ -273,7 +273,7 @@ def self_signed_problem(der: bytes) -> Optional[str]:
 
 
 # CA key and signature algorithm policy (as src/certificates/key-policy.ts; docs/CA_POLICY.md):
-# RSA of at least 3072 bits (a multiple of 8, exponent odd in [2^16+1, 2^31-1]) signing with
+# RSA of at least 3072 bits (a multiple of 8, exponent 65537) signing with
 # SHA-256/384/512 as PKCS#1 v1.5 or PSS, or ECDSA P-384 signing with SHA-384. Algorithm identifiers
 # must be exactly these encodings.
 _SPKI_RSA = "300d06092a864886f70d0101010500"
@@ -361,8 +361,8 @@ def _rsa_key_problem(key: bytes) -> Optional[str]:
         return f"RSA keys must be at least {MIN_RSA_BITS} bits (this one is {bits})"
     if bits % 8:
         return f"RSA key sizes must be a multiple of 8 bits (this one is {bits})"
-    if exponent % 2 == 0 or not 65537 <= exponent < 2 ** 31:
-        return "the RSA public exponent must be odd and between 2^16+1 and 2^31-1"
+    if exponent != 65537:
+        return "the RSA public exponent must be 65537"
     return None
 
 

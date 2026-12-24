@@ -184,7 +184,9 @@ describe("the form of a certificate", () => {
   const OID = oid("2a03"), INT = el(0x02, [1]), uri = el(0x86, text("http://x.example/a"));
   const known: Array<[string, string, Bytes[], Bytes[]]> = [
     ["Subject Key Identifier", "551d0e", [el(0x04, [1])], [[], el(0x03, [0]), [...el(0x04), 0]]],
-    ["Key Usage", "551d0f", [el(0x03, [2, 4]), el(0x03, [7, 6, 0x80])], [el(0x03), el(0x03, [0]), el(0x03, [8, 0]), el(0x03, [3, 4]), el(0x04, [2, 4])]],
+    ["Key Usage", "551d0f", [el(0x03, [2, 4]), el(0x03, [7, 6, 0x80])], [el(0x03), el(0x03, [0]), el(0x03, [8, 0]), el(0x03, [3, 4]), el(0x04, [2, 4]),
+      // As a double, these bits round to a number with the bit for keyCertSign, which isn't among them
+      el(0x03, [7, 0x18, 0, 0, 0, 0, 0, 0, 0x80])]],
     ["Subject Alternative Name", "551d11",
       [seq(), seq(el(0x81, text("a@b")), el(0x82, text("b")), el(0x87, [1, 2, 3, 4]), el(0x87, new Array(16).fill(1)), el(0xa4, seq()), uri),
        ...["urn:uuid:1-2", "ldap://a-b.example/cn=x?y", "file:///a", "http://a", "http://a?b", "http://a.example:80/", "http://a_b.example/%7Ex#y;(z)!*'$", "http://a#b"].map(u => seq(el(0x86, text(u))))],

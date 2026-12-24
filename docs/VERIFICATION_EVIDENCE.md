@@ -27,7 +27,7 @@ before November 2026 carry no evidence.)
   "dnssec": { "status": "proven", "detail": "_openauthority.example.com signed by example.com",
               // every weak link of the chain (since December 2026); here, the TLD's
               "weak_links": [{ "zone": "com", "problem": "ECDSA P-256 (alg 13)" }] },
-  // when the zone is DNSSEC-signed
+  // when the answer is signed, or a zone below the TLD at or above the name is
   "dnssec_chain": [
     { "name": "_openauthority.example.com", "type": "DNSKEY", "resolver": "Cloudflare", "response": "<base64>" },
     { "name": "_openauthority.example.com", "type": "DS", "resolver": "Cloudflare", "response": "<base64>" },
@@ -59,7 +59,7 @@ chain are retried the same way before falling back to the second resolver.
 
 Every check also fetches the DNSKEY and DS answers for every name from the queried one up to the root (names that are
 not zone cuts just return nothing). These are signed data, so it doesn't matter which resolver returned them. They are
-recorded (`dnssec_chain`) whenever the zone is signed; an entry that could not be fetched has an `error` instead of a
+recorded (`dnssec_chain`) whenever the answer is signed, or a zone below the TLD, at or above the name, is; an entry that could not be fetched has an `error` instead of a
 `response`.
 
 **DNSSEC is enforced at check time.** The service validates the answer itself (`src/dnssec.ts`) from the IANA root
@@ -69,7 +69,7 @@ trust anchor down, and records the outcome as `dnssec.status`:
 |---|---|---|
 | `proven` | An independent resolver's signed answer validated to the root, and no zone below the TLD uses a weak algorithm. | passes |
 | `weak` | It validated to the root, but a zone below the TLD uses a weak algorithm (ECDSA P-256, RSA/SHA-1, an RSA key under 2048 bits, a SHA-1-only DS; [CA_POLICY.md](CA_POLICY.md#dnssec-algorithms)). The record is genuine, but this doesn't count as proven. | passes |
-| `unsigned` | The answer wasn't signed, and no zone below the TLD that holds the name is proven signed. Resolver agreement is all there is. | passes |
+| `unsigned` | The answer wasn't signed, and no zone below the TLD that holds the name is proven signed. Resolver agreement is all there is. If a zone above it is signed, as `co.uk` is, `detail` names it, and the recorded chain has its proof that it delegates the name without DNSSEC ([PROTOCOL.md](PROTOCOL.md) §8.2). | passes |
 | `unsupported` | Signed only with an algorithm WebCrypto lacks (Ed448), on a zone whose keys can't be checked either. | passes |
 | `invalid` | A signed answer didn't validate, or a zone below the TLD that holds the name is proven signed but the answers carried no (usable) signatures. | **fails** |
 

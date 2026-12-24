@@ -15,7 +15,7 @@ against them, so a change that makes any of them give a different answer fails C
 | `evidence-binding.json` | whether an evidence document is the evidence of a given log entry: its type, domain, certificate and time | — (the Worker writes evidence; it doesn't judge it) | `monitor/test_conformance.py` | `client/internal/release` |
 | `txt-records.json` | whether a TXT record is the one a check expects: white space, case, split strings and encodings | `tests/conformance.ts` | `monitor/test_conformance.py` | `client/internal/dnssec` |
 | `tlog-tiles.json` | a reference tlog-tiles mirror (two checkpoints, 259 entries): the signed-note checkpoints, every tile and entry bundle, byte for byte | `tests/conformance.ts` | `monitor/test_conformance.py` | — (the client reads releases, not the mirror) |
-| `dnssec-evidence.json` | whole evidence documents: whose answers count, for which name, and with which algorithms | `tests/dnssec/check.ts` | `monitor/test_conformance.py` | `client/internal/dnssec` |
+| `dnssec-evidence.json` | whole evidence documents: whose answers count, for which name, with which algorithms, and what proves that a name is delegated without DNSSEC | `tests/dnssec/check.ts` | `monitor/test_conformance.py` | `client/internal/dnssec` |
 | `dnssec.json` | DNSSEC chain validation for every supported algorithm and each failure | `tests/dnssec/vectors.ts` | `monitor/test_conformance.py` | `client/internal/dnssec` |
 
 ## Regenerating

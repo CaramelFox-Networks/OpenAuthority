@@ -22,6 +22,7 @@ const SystemKeychain = "/Library/Keychains/System.keychain"
 // if its name constraints allow it, S/MIME. Code signing and the other policies are not trusted.
 type macOS struct {
 	run      Runner
+	lookPath func(string) (string, error)
 	keychain string
 }
 
@@ -85,26 +86,38 @@ func (m *macOS) remove(c Cert) error {
 	})
 }
 
-func (m *macOS) removeAll(previous []Cert, keep map[string]bool) ([]string, error) {
-	var notes []string
+// absent tells whether a CA is known not to be in the keychain.
+func (m *macOS) absent(c Cert) bool {
+	out, err := m.run("security", "find-certificate", "-a", "-Z", m.keychain)
+	return err == nil && !strings.Contains(strings.ToUpper(string(out)), strings.ToUpper(c.SHA1))
+}
+
+// removeAll takes CAs out. One that can't be taken out doesn't keep the others in, unless macOS wants someone to
+// confirm the change, which it would for each of them.
+func (m *macOS) removeAll(previous []Cert, keep map[string]bool) (notes []string, errs []error) {
 	for _, p := range previous {
 		if keep[p.SHA256] {
 			continue
 		}
-		if err := m.remove(p); err != nil {
-			return notes, err
+		// (Taking one out imports it first, which fails for one that macOS can't read and so never took)
+		if err := m.remove(p); err != nil && (needsConfirmation(err) || !m.absent(p)) {
+			errs = append(errs, err)
+			if needsConfirmation(err) {
+				break
+			}
+			continue
 		}
 		notes = append(notes, "Removed "+p.Subject)
 	}
-	return notes, nil
+	return notes, errs
 }
 
 func (m *macOS) Install(certs []release.Certificate, previous []Cert) ([]string, error) {
-	notes, err := m.removeAll(previous, fingerprints(certs))
-	if err != nil {
-		return notes, err
-	}
+	notes, errs := m.removeAll(previous, fingerprints(certs))
 	for _, c := range certs {
+		if len(errs) > 0 && needsConfirmation(errs[len(errs)-1]) {
+			break
+		}
 		args := []string{"add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl"}
 		if slices.Contains(c.TrustPurposes, "emailProtection") {
 			args = append(args, "-p", "smime")
@@ -113,12 +126,13 @@ func (m *macOS) Install(certs []release.Certificate, previous []Cert) ([]string,
 			return m.trust(append(args, "-k", m.keychain, path)...)
 		})
 		if err != nil {
-			return notes, fmt.Errorf("CA %d: %w", c.CAID, err)
+			errs = append(errs, fmt.Errorf("CA %d: %w", c.CAID, err))
 		}
 	}
-	return notes, nil
+	return notes, errors.Join(errs...)
 }
 
 func (m *macOS) Remove(previous []Cert) ([]string, error) {
-	return m.removeAll(previous, nil)
+	notes, errs := m.removeAll(previous, nil)
+	return notes, errors.Join(errs...)
 }

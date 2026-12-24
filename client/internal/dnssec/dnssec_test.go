@@ -136,7 +136,7 @@ func evidenceOf(t *testing.T, c vector, withoutDS bool) *Evidence {
 	}
 	record := ""
 	for _, rr := range rrs {
-		if rr.Type == TypeTXT {
+		if rr.Type == TypeTXT && rr.Name == c.QName {
 			record = TXTText(rr.RData)
 		}
 	}

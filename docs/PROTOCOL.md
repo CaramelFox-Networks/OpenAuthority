@@ -337,7 +337,7 @@ names one; a verifier of the whole log MUST report one that doesn't. (Older entr
 A verifier re-deciding a check MUST parse each `response` itself, MUST identify the resolver by the host in `url`
 rather than by `resolver` or `witness`, MUST count each independent host at most once, and MUST NOT count any other
 host. It MUST ignore an answer whose `query` is neither `_openauthority.<D>` nor `<D>`, however well signed: it says
-nothing about `<D>`.
+nothing about `<D>`. It MUST also ignore a `response` that isn't a response with `query` as its one question, in any case.
 
 **A record matches** when the character strings of one TXT record, joined, read as UTF-8, without white space and in
 lower case, are equal to `expected_record` treated the same way. Only the ASCII letters A–Z are lowered: U+0130 and
@@ -366,18 +366,44 @@ presented as a new one forever. `conformance/evidence-binding.json` holds the ca
 using `dnssec_chain`. **The answer** is what the independent hosts (§7.1, by the host in `url`) returned for the name at
 which two of them agreed on the record. No other answer counts here, signed or not: not the operator's resolver's, and
 not one for the other name. Otherwise a single answer outside the decision could turn a passed check into a failed one.
+An answer is signed if a TXT record in its answer section matches (§8.1) and it has an RRSIG at the name asked for.
 
 | Status | Meaning | Check |
 |---|---|---|
 | `proven` | A signed answer validated to the root, and no zone below the TLD uses a weak algorithm. | passes |
 | `weak` | Validated, but a zone below the TLD uses a weak algorithm (`CA_POLICY.md`). | passes |
-| `unsigned` | The answer wasn't signed, and no zone below the TLD that holds the name is proven signed. | passes |
+| `unsigned` | The answer wasn't signed, and no zone below the TLD that holds the name (below) is proven signed. | passes |
 | `unsupported` | Signed, but only with algorithms the service lacks, and no zone below the TLD that holds the name is proven signed. No better than `unsigned` (RFC 4035 §5.2). | passes |
 | `invalid` | A signed answer did not validate, or a zone below the TLD that holds the name is proven signed and the answer lacked usable signatures. | fails |
 
 The service validates algorithms 5, 7, 8, 10, 13, 14 and 15. A verifier that has others too (16, Ed448) can find `proven`
 where the service recorded `unsupported`, but MUST decide `unsupported`, and whether a zone is proven signed, with the
-service's set.
+service's set. An RSA key verifies signatures only if its modulus has 512 to 4096 bits and its exponent is from 3 to
+2^31−1, both odd; zeros before either number are ignored. (Crypto libraries differ on other keys.) A DS record of an unknown digest type
+matches no key. Names are compared octet by octet, with only the ASCII letters in lower case.
+
+**The zone that holds a name** is the deepest one at or above it that is proven signed, unless that zone proves that it
+delegates the name without DNSSEC. `co.uk` is signed, for example, and does so for most domains below it, so an unsigned
+answer for one of them is right. The chain's answers to the DS questions carry the proof. Taking the names from just
+below the zone down to the name itself, the first of these decides:
+
+1. A DS RRset at the name. If no record in it has an algorithm that the service validates and digest type 1, 2 or 4, the
+   delegation counts as unsigned (RFC 4035 §5.2). Otherwise it is signed, and the zone holds the name.
+2. An NSEC record of the name, or an NSEC3 record that matches its hash. With NS and neither DS nor SOA in its types, the
+   delegation is unsigned.
+3. An NSEC3 record with the opt-out flag that covers the name's hash (RFC 5155 §8.9), if another matches the name above,
+   which must not be a delegation or have a DNAME. The delegation counts as unsigned. This MUST NOT be applied to the label
+   `_openauthority`: with opt-out in a signed domain's own zone, anyone who can forge an answer could claim an
+   unsigned delegation there.
+
+If none decides, the zone holds the name. Each of these RRsets MUST validate with the zone's own keys, under its own name
+(the RRSIG's `labels` equal to the owner's, so not from a wildcard). An NSEC or NSEC3 RRset is taken from one message and
+MUST have one record. An NSEC3 record counts only if it is directly below the zone, uses hash algorithm 1, has no flag but opt-out, and has
+at most 100 iterations. If a zone's NSEC3 records differ in salt or iterations, none of them counts. A record that can't be
+read is ignored.
+
+`dnssec_chain` MUST be recorded unless the status is `unsigned` and no zone below the TLD, at or above the name, is proven
+signed. With a proven unsigned delegation, it shows why the unsigned answer is right.
 
 Evidence captured before 9 December 2026 can lack `weak_links`. The weak status didn't exist yet, so such a document
 may say `proven` where the table says `weak`. For any later document, a verifier MUST NOT accept that.
@@ -386,7 +412,7 @@ A document with a signed answer but no `dnssec_chain` proves nothing. From befor
 and treats it as no better than `unsigned`. A later one fails.
 
 `conformance/dnssec.json` covers every supported algorithm and each failure. `conformance/dnssec-evidence.json` holds
-whole documents: which answers count, and which algorithms.
+whole documents: which answers count, which algorithms, and what proves an unsigned delegation.
 
 ### 8.3 RDAP evidence
 
@@ -658,6 +684,9 @@ Given a release and pinned keys (§6.1) and transition (§6.2):
       verifies against the checkpoint's root.
    6. No entry's `checked_at` is more than 5 minutes after the checkpoint's `timestamp`.
    7. Rules 1–3 and 5–8 hold over the entries (§9.2), and the identity entry's `ca_id` is the certificate's.
+   A verifier whose X.509 parser can't read a certificate, or that can't read its subject or Name Constraints, can't check
+   3, 4 and rule 8. It MUST NOT trust that certificate, and SHOULD say so. It MAY go on with the others if everything else here
+   holds, for this certificate too. A certificate that it can read and that breaks a rule makes the release invalid.
 4. Check that `rules` are the parameters of §9.2, and check `type`, `certificateCount`, that `generatedAt` is the
    checkpoint's `timestamp`, that certificates are sorted, that no two have the same `ca_id`, and that `contentHash`
    matches the bundle (§10.5).
