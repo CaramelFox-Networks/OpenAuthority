@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -325,7 +326,11 @@ func TestHostileServer(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	_, err = defaultEnv().get(strings.Replace(server.URL, "127.0.0.1", "localhost", 1))
-	if err == nil || !strings.Contains(err.Error(), "Verified release") || strings.ContainsAny(err.Error(), "\x1b\r\n") {
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\r\n") {
+		t.Errorf("%+q", err)
+	}
+	// (On Windows and macOS the system verifies the certificate, and words the error)
+	if runtime.GOOS == "linux" && !strings.Contains(err.Error(), "Verified release") {
 		t.Errorf("%+q", err)
 	}
 }
