@@ -12,7 +12,7 @@
 
 import { Env } from "../types";
 import { parseCertificate } from "../certificate";
-import { createAuditLogEntry } from "../services";
+import { appendAuditEntries } from "../services";
 import { errorMessage } from "../utils/errors";
 
 // ============================================================
@@ -53,6 +53,11 @@ import { errorMessage } from "../utils/errors";
 // for immediate re-verification (audit: certificate_reinstated). If its
 // stored constraints are also wrong, it is reinstated to probation instead.
 //
+// Each change and its log entry are written in one batch, so a CA's status
+// never changes without the log saying so. The CA's status is re-read for the
+// batch (and, for a correction, its constraints), so two overlapping cron runs
+// don't log the same change twice.
+//
 // Set CONSTRAINT_REEVALUATION_MODE = "report" to log what would change
 // without modifying anything.
 
@@ -73,7 +78,7 @@ export interface ConstraintReevaluationResult {
 export const REEVALUATION_REVOCATION_PREFIX = 'Certificate revoked on name constraint re-evaluation: ';
 
 /** Forces the validator to pick the CA up on its next run. */
-const IMMEDIATE_RECHECK = '1970-01-01T00:00:00.000Z';
+export const IMMEDIATE_RECHECK = '1970-01-01T00:00:00.000Z';
 
 function sameSet(a: string[], b: string[]): boolean {
   const sa = new Set(a);
@@ -88,6 +93,13 @@ function parseStoredList(value: string | null | undefined): string[] | null {
   } catch {
     return null;
   }
+}
+
+/** The CA's status now, or null if it is no longer one of `expected` (or was superseded). */
+async function currentStatus(env: Env, id: number, expected: string[]): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT status FROM certificate_authorities WHERE id = ? AND superseded_by IS NULL")
+    .bind(id).first<{ status: string }>();
+  return row && expected.includes(row.status) ? row.status : null;
 }
 
 export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintReevaluationResult> {
@@ -142,24 +154,21 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
         continue;
       }
 
-      const update = await env.DB.prepare(`
-        UPDATE certificate_authorities
-        SET status = 'revoked', last_check_at = ?
-        WHERE id = ? AND status IN ('active', 'probationary')
-      `).bind(now, ca.id).run();
-
-      // Only log if this run actually changed the row (avoids duplicate
-      // entries if two cron invocations overlap).
-      if ((update.meta?.changes ?? 1) > 0) {
-        await createAuditLogEntry(
-          env,
-          ca.id,
-          'certificate_revoked',
-          ca.subject,
-          false,
-          `${REEVALUATION_REVOCATION_PREFIX}${reason} Previous status: ${ca.status}.`
-        );
-      }
+      await appendAuditEntries(env, async () => {
+        const status = await currentStatus(env, ca.id, ['active', 'probationary']);
+        if (!status) return null;
+        return {
+          statements: [env.DB.prepare(`
+            UPDATE certificate_authorities
+            SET status = 'revoked', last_check_at = ?
+            WHERE id = ?
+          `).bind(now, ca.id)],
+          entries: [{
+            caId: ca.id, checkType: 'certificate_revoked', target: ca.subject, success: false,
+            details: `${REEVALUATION_REVOCATION_PREFIX}${reason} Previous status: ${status}.`
+          }]
+        };
+      });
       console.warn(`[Reevaluate] revoked CA ${ca.id}: ${reason}`);
       continue;
     }
@@ -193,34 +202,32 @@ export async function reevaluateStoredConstraints(env: Env): Promise<ConstraintR
     // The CA is permitted names that were never verified. Remove it from
     // export (probation), make it re-earn the full verification count for
     // the complete constraint set, and have the validator check it now.
-    const update = await env.DB.prepare(`
-      UPDATE certificate_authorities
-      SET name_constraints_dns = ?,
-          name_constraints_ip = ?,
-          status = 'probationary',
-          successful_verification_count = 0,
-          consecutive_failures = 0,
-          last_check_at = ?
-      WHERE id = ? AND status IN ('active', 'probationary')
-    `).bind(
-      JSON.stringify(actualDNS),
-      JSON.stringify(actualIP),
-      IMMEDIATE_RECHECK,
-      ca.id
-    ).run();
-
-    if ((update.meta?.changes ?? 1) > 0) {
-      await createAuditLogEntry(
-        env,
-        ca.id,
-        'constraints_reevaluated',
-        ca.subject,
-        true,
-        `Stored name constraints did not match the certificate and were corrected. ` +
-        `Previous: ${JSON.stringify(before)}. Certificate: ${JSON.stringify(after)}. ` +
-        `Previous status: ${ca.status}. Returned to probation pending verification of all constraints.`
-      );
-    }
+    await appendAuditEntries(env, async () => {
+      const status = await currentStatus(env, ca.id, ['active', 'probationary']);
+      // Probationary is also what a correction leaves behind: check that it is still to be made
+      const uncorrected = status && await env.DB.prepare(
+        "SELECT id FROM certificate_authorities WHERE id = ? AND name_constraints_dns = ? AND name_constraints_ip = ?"
+      ).bind(ca.id, ca.name_constraints_dns, ca.name_constraints_ip).first();
+      if (!uncorrected) return null;
+      return {
+        statements: [env.DB.prepare(`
+          UPDATE certificate_authorities
+          SET name_constraints_dns = ?,
+              name_constraints_ip = ?,
+              status = 'probationary',
+              successful_verification_count = 0,
+              consecutive_failures = 0,
+              last_check_at = ?
+          WHERE id = ?
+        `).bind(JSON.stringify(actualDNS), JSON.stringify(actualIP), IMMEDIATE_RECHECK, ca.id)],
+        entries: [{
+          caId: ca.id, checkType: 'constraints_reevaluated', target: ca.subject, success: true,
+          details: `Stored name constraints did not match the certificate and were corrected. ` +
+            `Previous: ${JSON.stringify(before)}. Certificate: ${JSON.stringify(after)}. ` +
+            `Previous status: ${status}. Returned to probation pending verification of all constraints.`
+        }]
+      };
+    });
     console.warn(`[Reevaluate] CA ${ca.id} constraints corrected; returned to probation`);
   }
 
@@ -327,42 +334,41 @@ async function reconsiderPolicyRevocations(
       continue;
     }
 
-    const update = constraintsMatch
-      ? await env.DB.prepare(`
-          UPDATE certificate_authorities
-          SET status = ?, consecutive_failures = 0, last_check_at = ?
-          WHERE id = ? AND status = 'revoked'
-        `).bind(status, IMMEDIATE_RECHECK, ca.id).run()
-      : await env.DB.prepare(`
-          UPDATE certificate_authorities
-          SET status = 'probationary',
-              name_constraints_dns = ?,
-              name_constraints_ip = ?,
-              successful_verification_count = 0,
-              consecutive_failures = 0,
-              last_check_at = ?
-          WHERE id = ? AND status = 'revoked'
-        `).bind(
-          JSON.stringify(parsed.nameConstraints.permittedDNS),
-          JSON.stringify(parsed.nameConstraints.permittedIP),
-          IMMEDIATE_RECHECK,
-          ca.id
-        ).run();
-
-    if ((update.meta?.changes ?? 1) > 0) {
-      await createAuditLogEntry(
-        env,
-        ca.id,
-        'certificate_reinstated',
-        ca.subject,
-        true,
-        `Certificate reinstated: it was revoked on name constraint re-evaluation ` +
-        `(audit entry ${last.id}) and now satisfies the current name constraint policy. ` +
-        `Restored status: ${status}` +
-        (constraintsMatch ? '.' : ' (stored constraints corrected; verification count reset).') +
-        ` Scheduled for immediate re-verification.`
-      );
-    }
+    await appendAuditEntries(env, async () => {
+      if (!await currentStatus(env, ca.id, ['revoked'])) return null;
+      const update = constraintsMatch
+        ? env.DB.prepare(`
+            UPDATE certificate_authorities
+            SET status = ?, consecutive_failures = 0, last_check_at = ?
+            WHERE id = ?
+          `).bind(status, IMMEDIATE_RECHECK, ca.id)
+        : env.DB.prepare(`
+            UPDATE certificate_authorities
+            SET status = 'probationary',
+                name_constraints_dns = ?,
+                name_constraints_ip = ?,
+                successful_verification_count = 0,
+                consecutive_failures = 0,
+                last_check_at = ?
+            WHERE id = ?
+          `).bind(
+            JSON.stringify(parsed.nameConstraints.permittedDNS),
+            JSON.stringify(parsed.nameConstraints.permittedIP),
+            IMMEDIATE_RECHECK,
+            ca.id
+          );
+      return {
+        statements: [update],
+        entries: [{
+          caId: ca.id, checkType: 'certificate_reinstated', target: ca.subject, success: true,
+          details: `Certificate reinstated: it was revoked on name constraint re-evaluation ` +
+            `(audit entry ${last.id}) and now satisfies the current name constraint policy. ` +
+            `Restored status: ${status}` +
+            (constraintsMatch ? '.' : ' (stored constraints corrected; verification count reset).') +
+            ` Scheduled for immediate re-verification.`
+        }]
+      };
+    });
     console.warn(`[Reevaluate] reinstated CA ${ca.id} as ${status}`);
   }
 }

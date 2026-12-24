@@ -12,7 +12,7 @@
 
 import { Env, CertificateAuthority } from "../types";
 import { PROBATIONARY_PERIOD_DAYS, MIN_SUCCESSFUL_VERIFICATIONS, PROBATIONARY_CHECK_HOURS } from "../config";
-import { createAuditLogEntry } from "../services";
+import { appendAuditEntries } from "../services";
 import { LogEntryRow, STATUS_EVENTS, probationStartEntry } from "../trust/log-eligibility";
 import { lineage } from "../trust/release";
 
@@ -50,22 +50,22 @@ export async function promoteEligibleCertificates(env: Env): Promise<void> {
     const recentlyChecked = now.getTime() - lastCheck <= 2 * PROBATIONARY_CHECK_HOURS * 3600_000;
 
     if (now >= probationEndDate && recentlyChecked) {
-      await env.DB.prepare(`
-        UPDATE certificate_authorities
-        SET status = 'active'
-        WHERE id = ?
-      `)
-      .bind(cert.id)
-      .run();
-
-      await createAuditLogEntry(
-        env,
-        cert.id,
-        'certificate_promoted',
-        cert.subject,
-        true,
-        `Certificate promoted from probationary to active after ${cert.successful_verification_count} successful verifications over ${PROBATIONARY_PERIOD_DAYS} days`
-      );
+      // The new status and its log entry in one batch, unless the CA changed since it was read
+      await appendAuditEntries(env, async () => {
+        const still = await env.DB.prepare(`
+          SELECT id FROM certificate_authorities
+          WHERE id = ? AND status = 'probationary' AND superseded_by IS NULL
+            AND successful_verification_count >= ? AND COALESCE(consecutive_failures, 0) = 0
+        `).bind(cert.id, MIN_SUCCESSFUL_VERIFICATIONS).first();
+        if (!still) return null;
+        return {
+          statements: [env.DB.prepare("UPDATE certificate_authorities SET status = 'active' WHERE id = ?").bind(cert.id)],
+          entries: [{
+            caId: cert.id, checkType: 'certificate_promoted', target: cert.subject, success: true,
+            details: `Certificate promoted from probationary to active after ${cert.successful_verification_count} successful verifications over ${PROBATIONARY_PERIOD_DAYS} days`
+          }]
+        };
+      });
     }
   }
 }

@@ -1,9 +1,12 @@
 import "reflect-metadata";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
-import { insertCA, DAY } from "../helpers/log";
-import { runValidator, queueVerification, INLINE_BATCH } from "../../src/jobs/validator";
+import { insertCA, appendAt, DAY, HOUR } from "../helpers/log";
+import { IMMEDIATE_RECHECK } from "../../src/jobs/reevaluate-constraints";
+import { runValidator, queueVerification, checkOverdueChecks, INLINE_BATCH, OVERDUE_GRACE_HOURS } from "../../src/jobs/validator";
 import worker from "../../src/index";
+import { runCron } from "../../src/jobs/cron";
+import { promoteEligibleCertificates } from "../../src/jobs/ca-promotion";
 import { MAX_CONSECUTIVE_FAILURES } from "../../src/config/constants";
 import { verifyDNSTXT, verifyWHOIS } from "../../src/verification";
 
@@ -109,6 +112,133 @@ describe("periodic validator", () => {
     await runValidator(env);
     expect(row(ca.id).successful_verification_count).toBe(1);
     expect(row(active.id).successful_verification_count).toBe(0);
+  });
+});
+
+describe("a check and its outcome are written together", () => {
+  const rejectEntries = (when: string) => db.raw.exec(
+    `CREATE TRIGGER full BEFORE INSERT ON verification_log WHEN ${when} BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+  const failing = () => vi.mocked(verifyDNSTXT).mockResolvedValue({ success: false, error: "TXT record not found", resolverResults: [] } as any);
+
+  it("doesn't revoke a CA whose revocation can't be logged; the retry does both", async () => {
+    failing();
+    const ca = await dueCA({ failures: MAX_CONSECUTIVE_FAILURES - 1 });
+    rejectEntries("NEW.check_type = 'certificate_revoked'");
+    await expect(queueVerification(env, { caId: ca.id })).rejects.toThrow(/disk full/);
+    expect(row(ca.id)).toMatchObject({ status: "active", consecutive_failures: MAX_CONSECUTIVE_FAILURES - 1 });
+    expect(log()).toEqual([]);
+    db.raw.exec("DROP TRIGGER full");
+    await queueVerification(env, { caId: ca.id });
+    expect(row(ca.id).status).toBe("revoked");
+    expect(log().map(e => e.check_type)).toEqual(["dns", "certificate_revoked"]);
+  });
+
+  it("doesn't expire a CA whose expiry can't be logged; the retry does both", async () => {
+    const ca = await dueCA();
+    db.raw.prepare("UPDATE certificate_authorities SET not_after = ? WHERE id = ?").run(new Date(Date.now() - DAY).toISOString(), ca.id);
+    rejectEntries("1");
+    await expect(queueVerification(env, { caId: ca.id })).rejects.toThrow(/disk full/);
+    expect(row(ca.id).status).toBe("active");
+    db.raw.exec("DROP TRIGGER full");
+    await queueVerification(env, { caId: ca.id });
+    expect(row(ca.id).status).toBe("expired");
+    expect(log().map(e => e.check_type)).toEqual(["certificate_expired"]);
+  });
+
+  it("logs no domain twice when a later one throws and the check is retried", async () => {
+    const ca = await dueCA({ dns: ["example.com"], ip: ["192.0.2.0/24"] });
+    vi.mocked(verifyWHOIS).mockRejectedValueOnce(new Error("killed"));
+    await expect(queueVerification(env, { caId: ca.id })).rejects.toThrow("killed");
+    expect(log()).toEqual([]);
+    await queueVerification(env, { caId: ca.id });
+    expect(log().map(e => e.target)).toEqual(["example.com", "192.0.2.0/24"]);
+    expect(row(ca.id).successful_verification_count).toBe(1);
+  });
+
+  it("logs a check once when two consumers run it at the same time", async () => {
+    const ca = await dueCA();
+    await Promise.all([queueVerification(env, { caId: ca.id }), queueVerification(env, { caId: ca.id })]);
+    expect(verifyDNSTXT).toHaveBeenCalledTimes(2);
+    expect(log()).toHaveLength(1);
+    expect(row(ca.id).successful_verification_count).toBe(1);
+
+    const old = await dueCA({ serial: "02" });
+    db.raw.prepare("UPDATE certificate_authorities SET not_after = ? WHERE id = ?").run(new Date(Date.now() - DAY).toISOString(), old.id);
+    await Promise.all([queueVerification(env, { caId: old.id }), queueVerification(env, { caId: old.id })]);
+    expect(log().filter(e => e.check_type === "certificate_expired")).toHaveLength(1);
+  });
+
+  it("logs and counts a failed check of a CA promoted while it was being checked", async () => {
+    const ca = await dueCA();
+    db.raw.prepare(`UPDATE certificate_authorities SET status = 'probationary', created_at = ?, last_check_at = ?,
+      successful_verification_count = 30 WHERE id = ?`)
+      .run(new Date(Date.now() - 8 * DAY).toISOString(), new Date(Date.now() - 6 * HOUR).toISOString(), ca.id);
+    vi.mocked(verifyDNSTXT).mockImplementationOnce(async () => {
+      await promoteEligibleCertificates(env);
+      return { success: false, error: "TXT record not found", resolverResults: [] } as any;
+    });
+    await queueVerification(env, { caId: ca.id });
+    expect(log().map(e => e.check_type)).toEqual(["certificate_promoted", "dns"]);
+    expect(row(ca.id)).toMatchObject({ status: "active", consecutive_failures: 1 });
+  });
+
+  it.each([
+    ["was revoked", "status = 'revoked'"],
+    ["got other DNS constraints", `name_constraints_dns = '["other.example"]'`],
+    ["got other IP constraints", `name_constraints_ip = '["192.0.2.0/24"]'`]
+  ])("logs nothing for a CA that %s during the check", async (_, change) => {
+    const ca = await dueCA();
+    vi.mocked(verifyDNSTXT).mockImplementationOnce(async (d: string) => {
+      db.raw.exec(`UPDATE certificate_authorities SET ${change}`);
+      return dnsOK(d) as any;
+    });
+    const before = row(ca.id).last_check_at;
+    await queueVerification(env, { caId: ca.id });
+    expect(log()).toEqual([]);
+    expect(row(ca.id)).toMatchObject({ successful_verification_count: 0, last_check_at: before });   // still due if it needs a check
+  });
+});
+
+describe("overdue checks", () => {
+  const checkedHoursAgo = (id: number, hours: number) => db.raw.prepare("UPDATE certificate_authorities SET last_check_at = ? WHERE id = ?")
+    .run(new Date(Date.now() - hours * HOUR).toISOString(), id);
+
+  it("passes while every CA is checked on time, or is only just due", async () => {
+    await expect(checkOverdueChecks(env)).resolves.toBeUndefined();
+    checkedHoursAgo((await insertCA(db)).id, 24 + OVERDUE_GRACE_HOURS - 0.5);
+    checkedHoursAgo((await insertCA(db, { status: "probationary", serial: "02" })).id, 6 + OVERDUE_GRACE_HOURS - 0.5);
+    checkedHoursAgo((await insertCA(db, { status: "revoked", serial: "03" })).id, 1000);
+    await expect(checkOverdueChecks(env)).resolves.toBeUndefined();
+  });
+
+  it("names the CAs that are late, each by its own interval", async () => {
+    checkedHoursAgo((await insertCA(db)).id, 24 + 5);
+    checkedHoursAgo((await insertCA(db, { status: "probationary", serial: "02" })).id, 6 + 3);
+    await expect(checkOverdueChecks(env)).rejects.toThrow("2 CA(s) not checked on time: CA 1 (5.0 hours late), CA 2 (3.0 hours late)");
+    for (let i = 3; i <= 7; i++) checkedHoursAgo((await insertCA(db, { serial: `1${i}` })).id, 48);
+    await expect(checkOverdueChecks(env)).rejects.toThrow(/^7 CA\(s\).*CA 5 \(24\.0 hours late\), \.\.\.$/);
+  });
+
+  it("counts an immediate recheck from the log entry that scheduled it", async () => {
+    const ca = await insertCA(db, { status: "probationary" });
+    db.raw.prepare("UPDATE certificate_authorities SET last_check_at = ? WHERE id = ?").run(IMMEDIATE_RECHECK, ca.id);
+    const scheduled = (hours: number) => appendAt(env, { caId: ca.id, checkType: "constraints_reevaluated", target: ca.subject,
+      details: "corrected", checkedAt: new Date(Date.now() - hours * HOUR) });
+    await expect(checkOverdueChecks(env)).rejects.toThrow(/CA 1/);   // nothing says since when: report it
+    await scheduled(3);
+    await expect(checkOverdueChecks(env)).rejects.toThrow("CA 1 (3.0 hours late)");
+    await scheduled(0.25);
+    await expect(checkOverdueChecks(env)).resolves.toBeUndefined();
+  });
+
+  it("fails the cron step for a CA whose queued check never completes", async () => {
+    const ca = await dueCA();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    await runCron({ ...env, VERIFY_QUEUE: { sendBatch: async () => {} } }, "*/30 * * * *");
+    vi.unstubAllGlobals();
+    const step = (name: string) => db.raw.prepare("SELECT * FROM cron_status WHERE step = ?").get(name) as any;
+    expect(step("validate").consecutive_failures).toBe(0);
+    expect(step("overdue checks")).toMatchObject({ consecutive_failures: 1, last_error: `1 CA(s) not checked on time: CA ${ca.id} (24.0 hours late)` });
   });
 });
 

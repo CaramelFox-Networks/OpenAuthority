@@ -14,7 +14,7 @@ import { parseIPv6 } from "../src/utils/ip";
 import { canonicalizeJSON, canonicalizeString } from "../src/utils/json";
 import { pagination } from "../src/utils/pagination";
 import { checkRateLimit } from "../src/utils/rate-limit";
-import { truncateUtf8, buildEntry, buildVerificationSummary, createAuditLogEntry } from "../src/services/audit-service";
+import { truncateUtf8, buildEntry, buildVerificationSummary, createAuditLogEntry, appendAuditEntries } from "../src/services/audit-service";
 import { dnsEvidence, rdapEvidence, recordEvidence } from "../src/services/evidence";
 import { verifyCertificateEligibility } from "../src/trust/eligibility";
 import { MAX_AUDIT_LOG_ENTRY_SIZE } from "../src/config/constants";
@@ -62,7 +62,7 @@ describe("jobs", () => {
     const env = { DB: { prepare: () => { throw new Error("db down"); }, batch: () => { throw new Error("db down"); } } } as any;
     await expect(runCron(env)).resolves.toBeUndefined();
     const failed = vi.mocked(console.error).mock.calls.map(c => String(c[0]));
-    expect(failed.filter(m => m.startsWith("Cron step")).length).toBe(9);
+    expect(failed.filter(m => m.startsWith("Cron step")).length).toBe(10);
   });
 
   it("regenerates a stored consistency proof it can't read", async () => {
@@ -153,6 +153,33 @@ describe("audit service", () => {
     expect(calls).toBe(6);
     await expect(createAuditLogEntry({ DB: fail("disk I/O error") } as any, 1, "dns", "t", true, "d")).rejects.toThrow(/disk I\/O/);
     expect(calls).toBe(7);
+  });
+
+  it("appends nothing for a plan with nothing to write", async () => {
+    const db = createTestD1();
+    expect(await appendAuditEntries({ DB: db } as any, async () => null)).toEqual([]);
+    expect(await createMerkleStore({ DB: db } as any).size()).toBe(0);
+  });
+
+  it("plans again when another writer appends after the plan read its state", async () => {
+    const db = createTestD1();
+    const env = { DB: db } as any;
+    const ca = await insertCA(db);
+    let calls = 0;
+    const appended = await appendAuditEntries(env, async () => {
+      const { status } = db.raw.prepare("SELECT status FROM certificate_authorities WHERE id = ?").get(ca.id) as any;
+      if (++calls === 1) {
+        // Another run revokes the CA, with its log entry, right after the read above
+        db.raw.exec("UPDATE certificate_authorities SET status = 'revoked'");
+        await appendAt(env, { caId: ca.id, checkType: "certificate_revoked", target: "t", checkedAt: new Date(), details: "d" });
+      }
+      return status === "active"
+        ? { statements: [], entries: [{ caId: ca.id, checkType: "certificate_revoked", target: "t", success: false, details: "again" }] }
+        : null;
+    });
+    expect(calls).toBe(2);
+    expect(appended).toEqual([]);
+    expect(await createMerkleStore(env).size()).toBe(1);
   });
 
   it("summarises the self-check", () => {

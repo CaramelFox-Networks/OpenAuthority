@@ -48,7 +48,8 @@ The workflow in this repository (`.github/workflows/monitor.yml`) runs hourly. G
 best-effort basis: runs start late, or are skipped when GitHub is busy (when it was scheduled every 6 hours, it ran
 about 1.5 times a day), which is why it runs more often than it strictly needs to. GitHub also **disables scheduled
 workflows in a repository that has had no activity for 60 days**. If that happens, re-enable the workflow from the
-repository's Actions tab. A monitor that must not stop should run somewhere with a dependable scheduler as well.
+repository's Actions tab. The monitor's own tests run in a separate workflow (`monitor-tests.yml`), so a failing test
+never stops the log being watched. A monitor that must not stop should run somewhere with a dependable scheduler as well.
 
 ## Discord alerts
 

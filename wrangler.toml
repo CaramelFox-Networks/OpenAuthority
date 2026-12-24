@@ -6,6 +6,18 @@ routes = [
   { pattern = "openauthority.dev/api/*", zone_name = "openauthority.dev" }
 ]
 
+# Keep the Worker's console output (Workers Logs, 7 days), so a failure outside
+# the cron steps can still be read afterwards. invocation_logs stays off: it
+# would store each request's headers, client address included, and addresses
+# are otherwise only kept hashed (src/utils/rate-limit.ts).
+[observability]
+enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 # D1 Database binding
 [[d1_databases]]
 binding = "DB"

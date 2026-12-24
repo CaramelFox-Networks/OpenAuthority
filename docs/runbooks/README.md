@@ -27,6 +27,10 @@ curl -s https://openauthority.dev/api/transparency/tree-head | jq        # lates
 npx wrangler tail openauthority-api --format pretty                      # live Worker logs
 ```
 
+The last 7 days of the Worker's console output are kept in Workers Logs: Workers & Pages → `openauthority-api` →
+Observability. An API 500's `errorId` and a failed queued check are found there. Request details are deliberately not
+stored (`[observability]` in `wrangler.toml`).
+
 ```bash
 cd monitor && python3 oa_monitor.py --state ~/.oa-monitor-state.json     # the full independent check
 ```

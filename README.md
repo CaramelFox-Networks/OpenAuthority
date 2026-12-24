@@ -181,7 +181,7 @@ sudo openauthority install          # Windows: openauthority.exe install, from a
 
    It answers `ok`, `outcome` (`new`, `reenrollment`, `reinstatement` or `rejected`), `dnsRecords`, and `checks`: one per check, each
    `pass`, `fail` or `warn` (e.g. a zone without DNSSEC), with a `message` and, unless it passed, a `fix`. It allows
-   30 requests an hour per address, separately from uploads.
+   30 requests an hour per address (an IPv6 /64 counts as one), separately from uploads.
 5. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
    check fails:
 
@@ -270,7 +270,7 @@ against the schemas.
 | `GET /feeds/domain/<domain>.atom\|.json` | Enrollments and status changes of the CAs whose permitted names reach a domain (Atom or JSON Feed) |
 | `GET /feeds/trust-store.atom\|.json` | CAs added to and removed from the trust store, release by release |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
-| `POST /transparency/verify-snapshot` | Verifies a submitted release |
+| `POST /transparency/verify-snapshot` | Verifies a submitted release (60 requests an hour per address) |
 | `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
 | `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it, and the certificate of a CA revoked for failed checks is re-verified (200) |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
@@ -431,7 +431,7 @@ DNSSEC-proven (existing CAs are unaffected). To sign the Apple profile, set `MOB
 and `MOBILECONFIG_SIGNING_CERT` (PEM: the signing certificate, then any intermediates) as secrets; RSA and ECDSA
 P-256/P-384 keys are supported, and devices show the profile as verified when the chain leads to a root they trust. A
 cron step that starts failing, or recovers, is also posted, and so are log
-entries left without a checkpoint for over 2 hours. The transparency monitor posts its own alerts; see
+entries left without a checkpoint for over 2 hours and CAs whose check is over 2 hours late. The transparency monitor posts its own alerts; see
 `monitor/README.md`.
 
 Create the database schema (new installs):

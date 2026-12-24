@@ -135,6 +135,47 @@ describe("offline verification", () => {
     expect((await verifyRelease(release)).valid).toBe(true);
   });
 
+  it("checks nothing further unless there is one evidence document per listed certificate", async () => {
+    const mismatch = "Evidence documents do not match the certificate list";
+    // One certificate listed many times over
+    const t = clone(release);
+    t.manifest.certificates = Array.from({ length: 500 }, () => t.manifest.certificates[0]);
+    t.manifest.certificateCount = 500;
+    expect(await verifyRelease(t)).toEqual({ valid: false, errors: [mismatch] });
+    // A document sent twice, one for a certificate that isn't listed, and none at all
+    expect(await errorsAfter(r => { r.evidence.push(r.evidence[0]); }, undefined)).toBe(mismatch);
+    expect(await errorsAfter(r => { r.evidence.push({ ...r.evidence[0], fingerprint_sha256: "00" }); }, undefined)).toBe(mismatch);
+    expect(await errorsAfter(r => { r.evidence = []; }, undefined)).toMatch(new RegExp(`^${mismatch}; [0-9a-f]{16}: no evidence document$`));
+  });
+
+  it("does no more work for a caller's oversized rules or inclusion proof", async () => {
+    const digest = vi.spyOn(crypto.subtle, "digest");
+    const work = async (mutate: (r: any) => void) => {
+      const t = clone(release);
+      mutate(t);
+      digest.mockClear();
+      const { errors } = await verifyRelease(t);
+      return { errors: errors.join("; "), digests: digest.mock.calls.length };
+    };
+    const normal = (await work(() => {})).digests;
+    // Past 2^31 the 32-bit arithmetic of the proof check never ends it early
+    const long = await work(r => {
+      r.manifest.checkpoint.tree_size = 4_000_000_000;
+      for (const e of r.evidence[0].entries) e.inclusion_proof = { leaf_index: e.tree_position, tree_size: 4_000_000_000, path: Array(5000).fill("") };
+    });
+    expect(long.errors).toMatch(/is not proven in the checkpoint/);
+    expect(long.digests).toBeLessThanOrEqual(normal);
+    expect((await work(r => { r.evidence[0].entries[0].inclusion_proof.path = Array(41).fill(""); })).errors).toMatch(/is not proven/);
+    // The rules are used once per certificate, so an extra field must not be copied each time (a getter counts the copies)
+    const t = clone(release);
+    t.manifest.certificates = Array.from({ length: 50 }, (_, i) => ({ ...release.manifest.certificates[0], fingerprint_sha256: `${i}` }));
+    t.evidence = t.manifest.certificates.map((c: any) => ({ fingerprint_sha256: c.fingerprint_sha256, pem: "", entries: [] }));
+    const extra = vi.fn(() => 1);
+    Object.defineProperty(t.manifest.rules, "extra", { enumerable: true, get: extra });
+    expect((await verifyRelease(t)).valid).toBe(false);
+    expect(extra.mock.calls.length).toBeLessThan(10);
+  });
+
   it("requires signatures when a key is given", async () => {
     expect(await errorsAfter(r => { r.signature = null; })).toMatch(/Manifest signature/);
     expect(await errorsAfter(r => { r.manifest.checkpoint.signature = null; })).toMatch(/Checkpoint signature/);

@@ -14,8 +14,33 @@
 
   How soon a change reaches a release is unchanged. A run from a cron that isn't one of these (a manual trigger) runs
   every step. A failing step's Discord alert now says it is retried on its next scheduled run.
+- **A CA's check is logged in one batch**, together with the CA's new state: every domain and IP range, and the
+  revocation if there is one. It used to be one write per domain. The entries of a check now share one `checked_at`,
+  as an upload's always have.
+- **`POST /transparency/verify-snapshot` allows 60 requests an hour per address**, and refuses a release that doesn't
+  have exactly one evidence document per listed certificate without checking the documents. Inclusion proofs longer
+  than any real one are refused unhashed, and of the release's `rules` only the known fields are read. The 8 MB body
+  limit now also holds for a request that doesn't declare its length.
+- **Rate limits count an IPv6 client by its /64**, not by single address.
+- **The monitor's tests run in their own workflow** (`monitor-tests.yml`). Every scheduled run used to repeat them
+  first, and a failure there would have skipped the monitor without a Discord alert.
+- The client is built with Go 1.27.5, which fixes four vulnerabilities in Go's standard library (GO-2026-7038,
+  GO-2026-7049, GO-2026-7051, GO-2026-7052).
+
+### Added
+- **An `overdue checks` cron step** fails, and so alerts, when a CA becomes more than 2 hours past its due check. A queued
+  check that kept throwing was dropped after its retries with nothing but a console message, and the CA would have
+  left the trust store after 48 hours without anyone being told.
+- **Workers Logs are turned on** (`[observability]` in `wrangler.toml`): the Worker's console output is kept for 7
+  days. Request details, which include client addresses, are not stored.
 
 ### Fixed
+- **A CA's status never changes without its log entry.** Revoking, expiring, promoting and reinstating a CA, and
+  correcting its constraints, updated the CA first and appended the log entry in a second write. Had that one failed,
+  the change would never have been logged: releases would still have left the CA out, but the public log would not
+  have said why. Both are now one batch. A check that throws part-way also leaves nothing behind, where its retry
+  would have logged the finished domains again, and a result is dropped if the CA was revoked, re-enrolled or given
+  other constraints while it was being checked.
 - **Tests no longer reach the network.** The re-enrollment and forged-key tests created checkpoints without
   stubbing `fetch`, so every run of the suite (including each CI run) submitted about 30 entries to the public
   Rekor log, which is permanent, and waited on Rekor and the timestamp service. Whenever either was slow, those tests

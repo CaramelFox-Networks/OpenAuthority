@@ -405,52 +405,43 @@ describe("stored data and concurrent runs", () => {
     expect(JSON.parse(getCA(db, id).name_constraints_dns)).toEqual(["example.com"]);
   });
 
-  /** A database where every status UPDATE reports `changes` (as if another run got there first when 0). */
-  function withUpdateResult(meta: { changes: number } | undefined) {
-    const real = env.DB;
-    return {
-      ...env,
-      DB: {
-        ...real,
-        prepare(sql: string) {
-          const stmt = real.prepare(sql);
-          if (!/^\s*UPDATE certificate_authorities/.test(sql)) return stmt;
-          const wrap = (s: any): any => ({ ...s, bind: (...p: unknown[]) => wrap(s.bind(...p)),
-            run: async () => { await s.run(); return { success: true, meta }; } });
-          return wrap(stmt);
-        }
-      }
-    };
-  }
-
-  it("does not log a change another run already made", async () => {
+  it("logs each change once when two runs overlap", async () => {
     const revokeId = await insertCA(db, await nonCompliant());
-    const pem = await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], []);
-    const fixId = await insertCA(db, pem, { storedIP: [] });
-    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
-    expect(result.revoked.map(r => r.id)).toEqual([revokeId]);
-    expect(result.reprobated.map(r => r.id)).toEqual([fixId]);
-    expect(auditTypes(db, revokeId)).toEqual([]);
-    expect(auditTypes(db, fixId)).toEqual([]);
-  });
-
-  it("logs changes when the database doesn't report a row count", async () => {
-    const id = await insertCA(db, await nonCompliant());
     const fixId = await insertCA(db, await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [], { serialNumber: "02" }), { storedIP: [] });
     const backId = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "03" }), { status: "revoked" });
     await policyRevoked(backId);
-    await reevaluateStoredConstraints(withUpdateResult(undefined));
-    expect(auditTypes(db, id)).toEqual(["certificate_revoked"]);
+    const [a, b] = await Promise.all([reevaluateStoredConstraints(env), reevaluateStoredConstraints(env)]);
+    // Both runs saw the CA to revoke, so the second one did have a change to skip
+    expect([a, b].map(r => r.revoked.map(x => x.id))).toEqual([[revokeId], [revokeId]]);
+    expect(auditTypes(db, revokeId)).toEqual(["certificate_revoked"]);
     expect(auditTypes(db, fixId)).toEqual(["constraints_reevaluated"]);
-    expect(auditTypes(db, backId).at(-1)).toBe("certificate_reinstated");
+    expect(auditTypes(db, backId)).toEqual(["certificate_added", "certificate_promoted", "certificate_revoked", "certificate_reinstated"]);
   });
 
-  it("does not log a reinstatement another run already made", async () => {
-    const pem = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
-    const id = await insertCA(db, pem, { status: "revoked" });
-    await policyRevoked(id);
-    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
-    expect(result.reinstated.map(r => r.id)).toEqual([id]);
-    expect(auditTypes(db, id)).toEqual(["certificate_added", "certificate_promoted", "certificate_revoked"]);
+  it("changes no CA whose log entry can't be written, and does it on the next run", async () => {
+    const revokeId = await insertCA(db, await nonCompliant());
+    db.raw.exec("CREATE TRIGGER full BEFORE INSERT ON verification_log BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+    await expect(reevaluateStoredConstraints(env)).rejects.toThrow(/disk full/);
+    expect(getCA(db, revokeId).status).toBe("active");
+    db.raw.exec("DROP TRIGGER full");
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, revokeId).status).toBe("revoked");
+    expect(auditTypes(db, revokeId)).toEqual(["certificate_revoked"]);
+
+    const failsThenWorks = async (type: string, id: number, status: string) => {
+      db.raw.exec(`CREATE TRIGGER full BEFORE INSERT ON verification_log WHEN NEW.check_type = '${type}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+      await expect(reevaluateStoredConstraints(env)).rejects.toThrow(/disk full/);
+      expect(getCA(db, id).status).toBe(status);
+      db.raw.exec("DROP TRIGGER full");
+      await reevaluateStoredConstraints(env);
+      expect(auditTypes(db, id).filter(t => t === type)).toHaveLength(1);
+    };
+    const fixId = await insertCA(db, await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [], { serialNumber: "02" }), { storedIP: [] });
+    await failsThenWorks("constraints_reevaluated", fixId, "active");
+    expect(getCA(db, fixId).status).toBe("probationary");
+    const backId = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "03" }), { status: "revoked" });
+    await policyRevoked(backId);
+    await failsThenWorks("certificate_reinstated", backId, "revoked");
+    expect(getCA(db, backId).status).toBe("active");
   });
 });

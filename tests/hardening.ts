@@ -66,6 +66,18 @@ describe("promotion", () => {
     expect(status(ca.id)).toBe("active");
   });
 
+  it("promotes only together with its log entry, and once when two runs overlap", async () => {
+    const ca = await candidate({});
+    const promotions = () => db.raw.prepare("SELECT COUNT(*) AS n FROM verification_log WHERE check_type = 'certificate_promoted'").get() as any;
+    db.raw.exec("CREATE TRIGGER full BEFORE INSERT ON verification_log BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+    await expect(promoteEligibleCertificates(env)).rejects.toThrow(/disk full/);
+    expect(status(ca.id)).toBe("probationary");
+    db.raw.exec("DROP TRIGGER full");
+    await Promise.all([promoteEligibleCertificates(env), promoteEligibleCertificates(env)]);
+    expect(status(ca.id)).toBe("active");
+    expect(promotions().n).toBe(1);
+  });
+
   it("measures probation from the log: a reissue while probationary starts it over", async () => {
     // CA 1 enrolled 8 days ago, still probationary, re-enrolled as CA 2 yesterday: CA 2 starts over
     const old = await insertCA(db, { status: "probationary" });

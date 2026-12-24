@@ -13,7 +13,7 @@
 import type { WeakLink } from "../dnssec";
 import { caKeyPolicyProblem } from "../certificates/key-policy";
 import { Env } from "../types";
-import { MAX_EXPORT_CERTIFICATES, MERKLE_TREE_VERSION } from "../config";
+import { MAX_EXPORT_CERTIFICATES, MAX_MERKLE_TREE_SIZE, MAX_PROOF_SIBLINGS, MERKLE_TREE_VERSION } from "../config";
 import { TransparencyCheckpoint } from "../merkle/types";
 import { createMerkleStore } from "../merkle/store";
 import { computeLeafHash, computeNodeHash } from "../merkle/tree";
@@ -573,8 +573,9 @@ export async function getLatestRelease(env: Env): Promise<Release | null> {
 // ============================================================
 
 async function verifyAuditPath(index: number, size: number, leaf: string, path: string[], root: string): Promise<boolean> {
-  // RFC 9162 §2.1.3.2
-  if (index >= size) return false;
+  // RFC 9162 §2.1.3.2. Bounded first: the shifts below are 32-bit, so on a larger
+  // size `sn` would never reach 0 and the whole path would be hashed, however long.
+  if (!(index < size && size <= MAX_MERKLE_TREE_SIZE) || path.length > MAX_PROOF_SIBLINGS) return false;
   let fn = index, sn = size - 1, r = leaf;
   for (const p of path) {
     if (sn === 0) return false;
@@ -669,14 +670,28 @@ export async function verifyRelease(
   if (m.generatedAt !== m.checkpoint.timestamp) errors.push("Release time is not the checkpoint time");
   if (m.certificateCount !== m.certificates.length) errors.push("certificateCount does not match");
 
+  // Exactly one evidence document per listed certificate. If not, stop here: the
+  // release is invalid whatever the documents say, and a document listed many
+  // times over would be checked as many times.
   const docs = new Map(release.evidence.map(d => [d.fingerprint_sha256, d]));
-  if (docs.size !== m.certificates.length) errors.push("Evidence documents do not match the certificate list");
+  // Only the known rules: `m.rules` is whatever the caller sent, and is used once per certificate
+  const rules: EligibilityRules = {
+    minSuccessfulVerifications: 0,   // the evidence holds each target's latest success, not every check
+    probationaryPeriodDays: m.rules.probationaryPeriodDays,
+    verificationStalenessHours: m.rules.verificationStalenessHours
+  };
+  const listed = new Set(m.certificates.map(c => c.fingerprint_sha256));
+  const missing = [...listed].filter(fp => !docs.has(fp));
+  if (missing.length > 0 || listed.size !== m.certificates.length || release.evidence.length !== listed.size) {
+    errors.push("Evidence documents do not match the certificate list");
+    for (const fp of missing) errors.push(`${fp.substring(0, 16)}: no evidence document`);
+    return { valid: false, errors };
+  }
 
   const asOf = new Date(m.checkpoint.timestamp);
   for (const c of m.certificates) {
-    const doc = docs.get(c.fingerprint_sha256);
+    const doc = docs.get(c.fingerprint_sha256)!;
     const label = c.fingerprint_sha256.substring(0, 16);
-    if (!doc) { errors.push(`${label}: no evidence document`); continue; }
     if (await sha256Hex(canonicalizeJSON(doc)) !== c.evidence_sha256) errors.push(`${label}: evidence hash mismatch`);
     const der = pemToDer(doc.pem);
     if (await sha256Hex(der) !== c.fingerprint_sha256) errors.push(`${label}: PEM does not match SHA-256 fingerprint`);
@@ -705,12 +720,12 @@ export async function verifyRelease(
     }
     // Re-check everything the evidence can show (status, fingerprint, freshness)
     const decision = await evaluateEligibility(doc.entries, { fingerprint_sha256: c.fingerprint_sha256, not_after: c.not_after },
-      asOf, { ...m.rules, minSuccessfulVerifications: 0 });
+      asOf, rules);
     if (!decision.eligible) errors.push(`${label}: evidence does not support inclusion (${decision.reason})`);
   }
 
   const bundle = buildPemBundle(m.certificates.map(c => ({
-    subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: docs.get(c.fingerprint_sha256)?.pem ?? "",
+    subject: c.subject, fingerprint_sha256: c.fingerprint_sha256, pem: docs.get(c.fingerprint_sha256)!.pem,
     trust_purposes: c.trust_purposes
   })));
   if (await sha256Hex(bundle) !== m.contentHash) errors.push("contentHash does not match the PEM bundle");

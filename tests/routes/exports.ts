@@ -3,8 +3,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { insertCA, eligibleHistory, signingKeys } from "../helpers/log";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
-import { handleExport, handleVerifySnapshot, handleExportRoutes } from "../../src/routes/exports";
+import { handleExport, handleVerifySnapshot, handleExportRoutes, MAX_VERIFY_BODY_BYTES } from "../../src/routes/exports";
 import { generateTrustStoreSnapshot, verifyTrustStoreSnapshot } from "../../src/trust/snapshot";
+import { VERIFY_MAX_REQUESTS } from "../../src/config/constants";
 
 let db: ReturnType<typeof createTestD1>;
 let env: any;
@@ -125,6 +126,32 @@ describe("POST /api/verify-snapshot", () => {
     expect((await post("not json")).status).toBe(400);
     expect((await post("{}")).status).toBe(400);
     expect((await post("null")).status).toBe(400);
+  });
+
+  it("stops reading a body over the limit that doesn't declare its length", async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+    const body = new ReadableStream({ pull(c) { sent += chunk.length; c.enqueue(chunk); } });   // endless
+    const req = new Request("https://x/api/verify-snapshot", { method: "POST", body, duplex: "half" } as any);
+    expect((await handleVerifySnapshot(req, env, {})).status).toBe(413);
+    expect(sent).toBeLessThanOrEqual(MAX_VERIFY_BODY_BYTES + 3 * chunk.length);
+    expect((await handleVerifySnapshot(new Request("https://x/api/verify-snapshot", { method: "POST" }), env, {})).status).toBe(400);
+  });
+
+  it("decodes characters split across chunks", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ snapshot: { manifest: "é" } }));
+    const body = new ReadableStream({ start(c) { for (const b of bytes) c.enqueue(Uint8Array.of(b)); c.close(); } });
+    const req = new Request("https://x/api/verify-snapshot", { method: "POST", body, duplex: "half" } as any);
+    expect((await handleVerifySnapshot(req, env, {})).status).toBe(200);
+  });
+
+  it("limits requests per address, separately from uploads", async () => {
+    const from = (ip: string) => post("{}", { "CF-Connecting-IP": ip });
+    for (let i = 0; i < VERIFY_MAX_REQUESTS; i++) expect((await from("192.0.2.1")).status).toBe(400);
+    const refused = await from("192.0.2.1");
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("Retry-After")).toBe("3600");
+    expect((await from("192.0.2.2")).status).toBe(400);
   });
 
   it("verifies against a caller-supplied key", async () => {

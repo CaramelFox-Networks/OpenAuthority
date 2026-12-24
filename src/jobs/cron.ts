@@ -9,7 +9,7 @@ import { Env } from "../types";
 import { backfillConsistencyProofs } from "./backfill-consistency-proofs";
 import { promoteEligibleCertificates } from "./ca-promotion";
 import { runCheckpointMaintenance, runAnchorRetry } from "./checkpoints";
-import { runValidator } from "./validator";
+import { runValidator, checkOverdueChecks } from "./validator";
 import { reevaluateStoredConstraints } from "./reevaluate-constraints";
 import { publishLatestRelease } from "../trust/release";
 import { pruneRateLimits } from "../utils/rate-limit";
@@ -92,6 +92,9 @@ export async function runCron(env: Env, cron?: string): Promise<void> {
   if (runs("log")) {
     // Re-verify DNS / RDAP for CAs that are due.
     await step("validate", () => runValidator(env));
+
+    // Alert if a CA's check is long overdue: earlier runs queued it and it never completed.
+    await step("overdue checks", () => checkOverdueChecks(env));
 
     // Checkpoint everything logged above (sign, anchor in Rekor, timestamp).
     await step("checkpoint", () => runCheckpointMaintenance(env));

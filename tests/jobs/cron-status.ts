@@ -66,11 +66,11 @@ describe("cron step status", () => {
     await runCron(env);
     const steps = (await cronStatus(env)).map(s => s.step);
     expect(steps).toEqual(expect.arrayContaining(["validate", "checkpoint", "retry anchors", "checkpoint freshness"]));
-    expect(steps).toHaveLength(11);
+    expect(steps).toHaveLength(12);
     db = createTestD1();
     env = { ...env, DB: db };
     await runCron(env, "* * * * *");
-    expect(await cronStatus(env)).toHaveLength(11);
+    expect(await cronStatus(env)).toHaveLength(12);
   });
 });
 
@@ -86,10 +86,10 @@ describe("cron schedules", () => {
     const log = await stepsOf("*/30 * * * *");
     const hourly = await stepsOf("15 * * * *");
     const sixHourly = await stepsOf("45 */6 * * *");
-    expect(log).toEqual(["checkpoint", "checkpoint freshness", "publish release", "retry anchors", "tlog mirror", "validate"]);
+    expect(log).toEqual(["checkpoint", "checkpoint freshness", "overdue checks", "publish release", "retry anchors", "tlog mirror", "validate"]);
     expect(hourly).toEqual(["backup", "promote", "prune rate limits", "reevaluate constraints"]);
     expect(sixHourly).toEqual(["backfill consistency proofs"]);
-    expect(new Set([...log, ...hourly, ...sixHourly]).size).toBe(11);
+    expect(new Set([...log, ...hourly, ...sixHourly]).size).toBe(12);
   });
 
   it("re-derives constraints before it promotes", async () => {

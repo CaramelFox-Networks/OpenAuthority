@@ -22,6 +22,8 @@ export const DEFAULT_PAGE_SIZE = 10;
 export const MAX_CERT_SIZE = 64 * 1024;
 export const RATE_LIMIT_WINDOW_SECONDS = 3600;
 export const RATE_LIMIT_MAX_REQUESTS = 5;
+// POST /api/transparency/verify-snapshot, counted separately from uploads
+export const VERIFY_MAX_REQUESTS = 60;
 export const MAX_CONSECUTIVE_FAILURES = 3;
 export const VALID_EXPORT_FORMATS = ["pem", "bundle", "zip", "mobileconfig", "json", "openssl", "p11-kit"] as const;
 
