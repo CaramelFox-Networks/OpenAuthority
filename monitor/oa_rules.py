@@ -729,7 +729,7 @@ def coverage_problem(der: bytes, entries: list[dict]) -> Optional[str]:
             try:
                 checked_ranges.add(ipaddress.ip_network(e["target"], strict=False))
             except ValueError:
-                pass
+                pass   # not a range, so it covers none: a range that needed it is refused below
     for net in ranges:
         if net not in checked_ranges:
             return f"permitted IP range {net} has not passed a check"

@@ -1614,6 +1614,7 @@ def run(api: OpenAuthorityAPI, sig: Optional[Sigstore], epochs: dict, state: dic
             R.unfetched.append(f"the {part}: {e}")
         except Exception as e:
             R.add("Monitor", f"The checks of the {part} could be completed", False, f"{type(e).__name__}: {e}"[:300])
+        return None
 
     S = "Log key"
     pinned = epochs["log_public_key"]
