@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 — 2026-12-25
+
+Stricter verification in the client, the monitor and the Worker, DNS checks for unsigned domains under suffixes such as
+`co.uk`, and a rewritten whitepaper. The log and the release format don't change.
+
+**Upgrading:** update the client; 3.2.0 and earlier lack the checks below. Deploy the monitor no later than the Worker,
+because older monitors call the evidence of the newly supported domains invalid. There is no migration to apply.
 
 ### Security
 Comparing the whitepaper's claims with the code turned up ways in which a dishonest operator could have got more past
 the client and the monitor than the documentation said. All are closed in the monitor, in the client except where only
-the whole log can show it, and in `verifyRelease()` where it applies. Nothing in the log or the release format changes, and the whole live log and its current release pass.
+the whole log can show it, and in `verifyRelease()` where it applies. The whole live log and its current release pass.
 **Client 3.2.0 and earlier don't make these checks.**
 
 - **The names a certificate permits must be the names that were checked** (new rule 8, `docs/PROTOCOL.md` §9.2). A CA
@@ -39,9 +45,9 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
   otherwise have handed that CA's history to a certificate the log never tied to it, or to a second successor that has
   the history without the first one's revocation. Nor can a re-enrollment be repeated, which would have undone the
   new CA's own revocation.
-- **A replaced CA stays replaced, and a reinstatement can't undo any revocation.** By the rules as they were, a promotion
-  brought back a superseded CA, and a reinstatement could make any revoked CA active at once. Without new checks, only a
-  revocation by the CA policy can now be undone, to at most the status it took away.
+- **A replaced CA stays replaced, and a reinstatement can't undo any revocation.** By the rules as they were, a
+  promotion brought back a superseded CA, and a reinstatement could make any revoked CA active at once. Without new
+  checks, only a revocation by the CA policy can now be undone, to at most the status it took away.
 - **Unsigned answers for a zone that the evidence itself proves signed are refused** by the client and the monitor too,
   not only by the service.
 - **Only the independent resolvers' answers decide a check's DNSSEC status**, for the name at which they agreed. One
@@ -50,9 +56,9 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
   them. Now it remembers those it has seen, and looks at up to 1,000 new ones a run.
 - **A DNS lookup that a resolver couldn't answer no longer counts as an unsigned zone** in the monitor's live lookups.
 - **A certificate in a release must say that it is a CA** (Basic Constraints), as the service already required.
-- **The monitor compares a release's evidence with the log**, so a revocation left out of it is reported directly, and it
-  fails on a release older than the last one it saw and on a checkpoint dated ahead. The client refuses a release dated
-  ahead too; one would have stayed fresh until then.
+- **The monitor compares a release's evidence with the log**, so a revocation left out of it is reported directly, and
+  it fails on a release older than the last one it saw and on a checkpoint dated ahead. The client refuses a release
+  dated ahead too; one would have stayed fresh until then.
 - **Times are read strictly, the same way in all three implementations.** Hour 24 or a leap second was read by some and
   refused by others. White space in a TXT record now means ASCII white space everywhere, for the same reason.
 - **A re-enrollment is refused after the 32nd of a CA.** Each one lengthens the history that every verifier has to
@@ -61,49 +67,44 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
   before they existed, and an RDAP response must be for a network that holds the range.
 - **A CA certificate must have a form that every X.509 parser reads** (`docs/CA_POLICY.md`). The Worker accepted
   certificates that Go refuses, for example with a dot at the end of a constraint name, an extension twice, or lengths
-  that aren't DER. The client refused the whole release then, so one CA could have blocked every client's updates. All four CAs in the log pass.
-- **A certificate that the client can't read no longer blocks the others.** The client leaves it out, with a warning, and
-  goes on if everything else about the release holds, including that certificate's hashes and log entries. A certificate
-  that it can read and that breaks a rule still makes it refuse the release.
-- **A Key Usage extension longer than the nine bits it has is refused.** The Worker read it as a floating-point number, so
-  a long one could seem to allow signing certificates when it didn't. The client would have refused every release with
-  such a CA in it. No CA in the log has one.
+  that aren't DER. The client refused the whole release then, so one CA could have blocked every client's updates. All
+  four CAs in the log pass.
+- **A certificate that the client can't read no longer blocks the others.** The client leaves it out, with a warning,
+  and goes on if everything else about the release holds, including that certificate's hashes and log entries. A
+  certificate that it can read and that breaks a rule still makes it refuse the release.
+- **A Key Usage extension longer than the nine bits it has is refused.** The Worker read it as a floating-point number,
+  so a long one could seem to allow signing certificates when it didn't. The client would have refused every release
+  with such a CA in it. No CA in the log has one.
 - **A CA that the client couldn't take out of the macOS or Windows trust store is tried again.** After one failure, such
-  as a declined dialog, the client forgot about it, and it stayed trusted, even if it was revoked. The client now records
-  what may be in the store before it changes anything, so an installation stopped halfway can be undone too, and one CA
-  that the system can't take doesn't hold up the others.
-- **The Worker checks RSA signatures of DNSSEC itself.** Cloudflare's runtime only takes RSA keys with the exponents 3, 17,
-  37 and 65537. A zone signed with another one looked unsigned to the Worker, so an answer without its signatures
+  as a declined dialog, the client forgot about it, and it stayed trusted, even if it was revoked. The client now
+  records what may be in the store before it changes anything, so an installation stopped halfway can be undone too, and
+  one CA that the system can't take doesn't hold up the others.
+- **The Worker checks RSA signatures of DNSSEC itself.** Cloudflare's runtime only takes RSA keys with the exponents 3,
+  17, 37 and 65537. A zone signed with another one looked unsigned to the Worker, so an answer without its signatures
   passed, and the monitor would have failed on it for good. The shared vectors now also run in that runtime. CA
   certificates must have the exponent 65537 for the same reason; every CA in the log does.
 - **Which answers count as signed is the same in all three** (`docs/PROTOCOL.md` §8.2): a record outside the answer
-  section of one resolver's reply could have made a passed check fail in the monitor. The Worker now also refuses a reply
-  that doesn't repeat the question, as the monitor always did.
+  section of one resolver's reply could have made a passed check fail in the monitor. The Worker now also refuses a
+  reply that doesn't repeat the question, as the monitor always did.
 - **The three DNSSEC validators agree on more odd input**: small RSA keys, exponents with zeros in front, a DS record
-  without a digest (which the client took as matching any key with the same tag), a signature cut short, and names with letters that only Unicode lowers. A proven answer
-  could have been invalid to the client or the monitor.
-- **The client prints no control characters from a release or a server**, which could have hidden a failure in a terminal.
+  without a digest (which the client took as matching any key with the same tag), a signature cut short, and names with
+  letters that only Unicode lowers. A proven answer could have been invalid to the client or the monitor.
+- **The client prints no control characters from a release or a server**, which could have hidden a failure in a
+  terminal.
 - **The client changes nothing for a system that this isn't** (`--system fedora` on Debian). It used to write the
   file, fail, and then fail on every later run.
 - **An answer signed only with algorithms that the service lacks** (`unsupported`) is accepted by the client and the
   monitor as the service accepts it, as no better than unsigned, and only if no zone of its name is proven signed
   (`docs/PROTOCOL.md` §8.2). They called it invalid.
 - **A certificate or an API answer that the monitor can't handle fails its check**, and the other checks go on. What
-  can't be fetched from Rekor, the mirror or live DNS is reported as not checked (exit status 2), without losing the results of the other checks: that Rekor or the mirror was
-  down used to count as a failed check, and that no live DNS lookup worked as a passed one. An
-  exception used to end the run without a report, and a CA owner could cause one. The Discord alert now says that the
-  monitor failed instead of that it had an error.
+  can't be fetched from Rekor, the mirror or live DNS is reported as not checked (exit status 2), without losing the
+  results of the other checks: that Rekor or the mirror was down used to count as a failed check, and that no live DNS
+  lookup worked as a passed one. An exception used to end the run without a report, and a CA owner could cause one. The
+  Discord alert now says that the monitor failed instead of that it had an error.
 - `POST /transparency/verify-snapshot` refuses a `manifestSha256` that isn't the manifest's, a release format it doesn't
   know, a key that appears twice, and a hybrid release whose place relative to the key transition is wrong.
 - Re-enrolling (or pre-checking a reissue of) a CA whose stored certificate no longer meets the policy answers with the
   reason instead of HTTP 500.
-
-### Fixed
-- **Unsigned domains directly below a signed suffix such as `co.uk` or `com.au` can be verified.** Their DNS checks always
-  failed: the suffix is a signed zone, so the missing signatures looked stripped. The Worker, the monitor and the client
-  now read the suffix's own signed proof (NSEC or NSEC3) that it delegates the domain without DNSSEC
-  (`docs/PROTOCOL.md` §8.2). The evidence of such a check includes that proof. The monitor and client versions before
-  this one would call it invalid, so deploy the monitor no later than the Worker.
 
 ### Changed
 - **The whitepaper is rewritten from scratch** (version 2.0) for the system as it runs now, and its LaTeX source is in
@@ -139,18 +140,22 @@ the whole log can show it, and in `verifyRelease()` where it applies. Nothing in
 
 ### Added
 - **Conformance vectors** for rule 8 (`conformance/coverage.json`), for which check an evidence document belongs to
-  (`conformance/evidence-binding.json`), for each way a status can and can't change, for the text of a subject (`subjects` in `conformance/certificates.json`) and for
-  which TXT records match (`conformance/txt-records.json`).
-- **An `overdue checks` cron step** fails, and so alerts, when a CA becomes more than 2 hours past its due check. A queued
-  check that kept throwing was dropped after its retries with nothing but a console message, and the CA would have
-  left the trust store after 48 hours without anyone being told.
+  (`conformance/evidence-binding.json`), for each way a status can and can't change, for the text of a subject
+  (`subjects` in `conformance/certificates.json`) and for which TXT records match (`conformance/txt-records.json`).
+- **An `overdue checks` cron step** fails, and so alerts, when a CA becomes more than 2 hours past its due check. A
+  queued check that kept throwing was dropped after its retries with nothing but a console message, and the CA would
+  have left the trust store after 48 hours without anyone being told.
 - **Workers Logs are turned on** (`[observability]` in `wrangler.toml`): the Worker's console output is kept for 7
   days. Request details, which include client addresses, are not stored.
 
 ### Fixed
+- **Unsigned domains directly below a signed suffix such as `co.uk` or `com.au` can be verified.** Their DNS checks
+  always failed: the suffix is a signed zone, so the missing signatures looked stripped. The Worker, the monitor and the
+  client now read the suffix's own signed proof (NSEC or NSEC3) that it delegates the domain without DNSSEC
+  (`docs/PROTOCOL.md` §8.2). The evidence of such a check includes that proof.
 - **A failed lookup at `_openauthority.` no longer fails a check** when the record at the domain itself is found.
-- **White space and upper case in the name of a TXT record** (`OpenAuthority-CA-SHA512=`) are passed over in the check, as
-  the client and the monitor do.
+- **White space and upper case in the name of a TXT record** (`OpenAuthority-CA-SHA512=`) are passed over in the check,
+  as the client and the monitor do.
 - **A CA revoked by the policy while it was back on probation returns to probation** when the policy allows it again. It
   returned as active if it had ever been promoted.
 - The monitor reads the static mirror before the log, so a checkpoint made in between isn't reported as a mirror ahead
