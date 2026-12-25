@@ -317,6 +317,31 @@ describe("re-enrollment with IP ranges", () => {
 });
 
 describe("re-enrollment is refused", () => {
+  it("without a form, as an upload is", async () => {
+    for (const path of ["reenroll", "upload"]) {
+      const r = await worker.fetch(new Request(`https://x/api/${path}`, { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } }), env);
+      expect(r.status, path).toBe(400);
+      expect(await r.json()).toEqual({ error: 'Send a multipart/form-data body with the field "certificate"' });
+    }
+  });
+
+  it("once a CA has been re-enrolled 32 times", async () => {
+    // `old` replaced 31 times: the last CA of the chain can be replaced once more
+    let last = old;
+    for (let i = 1; i <= 31; i++) {
+      const next = await insertCA(db, { dns: "example.com", serial: (0x100 + i).toString(16).padStart(4, "0") });
+      db.raw.prepare("UPDATE certificate_authorities SET superseded_by = ?, status = 'revoked' WHERE id = ?").run(next.id, last.id);
+      await appendAt(env, { caId: next.id, checkType: "certificate_reenrolled", target: "CN=x", checkedAt: new Date(), details:
+        `Re-enrolled from CA ${last.id} (fingerprint sha256 ${last.fingerprint_sha256}). Fingerprint: ${next.fingerprint_sha256}` });
+      last = next;
+    }
+    const r = await reenroll(narrower, last.id);
+    expect(r.status).toBeLessThan(300);
+    const again = await reenroll(await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "0b" }), ca(last.id).superseded_by);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toMatch(/has been re-enrolled 32 times, the most a CA can be/);
+  });
+
   it("without a valid CA id, or for an unknown, revoked or replaced CA", async () => {
     const form = new FormData();
     form.append("certificate", new File([narrower], "ca.pem"));
@@ -353,6 +378,16 @@ describe("re-enrollment is refused", () => {
     expect(r.status).toBe(400);
     expect(r.body.broadenings).toEqual(['permitted DNS name "other.test" was not permitted before']);
     expect(ca(old.id).superseded_by).toBeNull();
+  });
+
+  it("when the old certificate no longer meets the policy, so there is nothing to compare with", async () => {
+    // As one enrolled before the policy changed: not marked critical
+    const lax = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { critical: false });
+    db.raw.prepare("UPDATE certificate_authorities SET pem_data = ? WHERE id = ?").run(lax, old.id);
+    const r = await reenroll(narrower);
+    expect(r.status).toBe(409);
+    expect(r.body.error).toMatch(new RegExp(`^The certificate of CA ${old.id} no longer meets the trust store's policy, so it can't be replaced: Name Constraints extension must be marked critical`));
+    expect((await upload(narrower)).status).toBe(409);
   });
 
   it("when its domains don't verify", async () => {

@@ -128,3 +128,36 @@ export function canonicalizeString(str: string): string {
   result += '"';
   return result;
 }
+
+/**
+ * Whether an object in a valid JSON text has the same key twice. JSON.parse
+ * keeps the last one; another reader could keep the first.
+ */
+export function hasRepeatedKey(text: string): boolean {
+  const open: Array<Set<string> | null> = [];     // the keys so far of each object that is open; null for an array
+  const tokens = /["{}[\]]/g, colon = /\s*:/y;
+  for (let m = tokens.exec(text); m; m = tokens.exec(text)) {
+    if (m[0] === "{") open.push(new Set());
+    else if (m[0] === "[") open.push(null);
+    else if (m[0] !== '"') open.pop();
+    else {
+      // The string's end: the next quote that isn't escaped. (One regular expression for a whole string
+      // overflows the stack on one with millions of escapes.)
+      const start = m.index;
+      let end = text.indexOf('"', start + 1);
+      while (true) {
+        let escapes = 0;
+        while (text[end - 1 - escapes] === "\\") escapes++;
+        if (escapes % 2 === 0) break;
+        end = text.indexOf('"', end + 1);
+      }
+      tokens.lastIndex = colon.lastIndex = end + 1;
+      if (!colon.test(text)) continue;
+      const key = JSON.parse(text.slice(start, end + 1)) as string;
+      const keys = open[open.length - 1]!;
+      if (keys.has(key)) return true;
+      keys.add(key);
+    }
+  }
+  return false;
+}

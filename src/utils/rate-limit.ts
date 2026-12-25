@@ -13,15 +13,26 @@
 import { RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS } from "../config/constants";
 import { Env } from "../types";
 import { ensureSchema } from "../db/schema";
+import { parseCIDR } from "./ip";
 
 // Fixed-window upload limit, counted in D1 with one atomic upsert: the
 // read-and-increment happens inside a single statement, so concurrent
 // requests can't all read the same count and slip past the limit (as they
 // could with the earlier KV get-then-put). Client addresses are stored only
-// as SHA-256 hashes.
+// as SHA-256 hashes. An IPv6 client is counted by its /64, the block one
+// subscriber gets: by single address, it could use a new one per request.
+
+function clientNetwork(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  try {
+    return parseCIDR(`${ip}/64`).cidr;
+  } catch {
+    return ip;   // a form parseCIDR doesn't read, such as ::ffff:192.0.2.1
+  }
+}
 
 async function clientKey(bucket: string, ip: string): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${bucket}:${ip}`));
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${bucket}:${clientNetwork(ip)}`));
   return `${bucket}:` + [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 

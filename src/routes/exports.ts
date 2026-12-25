@@ -11,8 +11,8 @@
  */
 
 import { Env, THREAT_MODEL_VERSION, OPERATOR_TRUST_VERSION } from '../types';
-import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION } from '../config'
-import { canonicalizeJSON, generateZip, normalizeHeaders } from '../utils';
+import { VALID_EXPORT_FORMATS, MERKLE_TREE_VERSION, VERIFY_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECONDS } from '../config'
+import { canonicalizeJSON, checkRateLimit, generateZip, hasRepeatedKey, normalizeHeaders } from '../utils';
 import { extractCN, generateMobileConfig } from '../certificates';
 import { profileSigningConfigured, signProfile } from '../certificates/profile-signing';
 import { loadLogKeys } from '../crypto/log-keys';
@@ -455,23 +455,56 @@ export async function handleGetSnapshot(
   });
 }
 
-const MAX_VERIFY_BODY_BYTES = 8 * 1024 * 1024;
+export const MAX_VERIFY_BODY_BYTES = 8 * 1024 * 1024;
+
+/** The request body as text, or null if it is over `maxBytes`, whatever its Content-Length says (or doesn't). */
+async function readBody(request: Request, maxBytes: number): Promise<string | null> {
+  if (Number(request.headers.get("Content-Length") || "0") > maxBytes) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
 
 export async function handleVerifySnapshot(
   request: Request,
   env: Env,
   corsHeaders: Record<string, string>
 ): Promise<Response> {
-  const length = Number(request.headers.get("Content-Length") || "0");
-  if (length > MAX_VERIFY_BODY_BYTES) {
+  // Verifying is CPU work on whatever the caller sends
+  const limit = await checkRateLimit(env, request.headers.get("CF-Connecting-IP") || "unknown", Date.now(),
+    "verify", VERIFY_MAX_REQUESTS);
+  if (!limit.allowed) {
+    return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again later." }), {
+      status: 429,
+      headers: { ...corsHeaders, ...JSON_HEADERS, "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS), "X-RateLimit-Remaining": "0" }
+    });
+  }
+  const text = await readBody(request, MAX_VERIFY_BODY_BYTES);
+  if (text === null) {
     return new Response(JSON.stringify({ error: "Request body too large" }),
       { status: 413, headers: { ...corsHeaders, ...JSON_HEADERS } });
   }
   let body: { snapshot?: any; publicKey?: string; logKeys?: { ed25519?: string; "ml-dsa-65"?: string } };
   try {
-    body = await request.json();
+    body = JSON.parse(text);
   } catch {
     return new Response(JSON.stringify({ error: "Request body must be JSON" }),
+      { status: 400, headers: { ...corsHeaders, ...JSON_HEADERS } });
+  }
+  if (hasRepeatedKey(text)) {
+    return new Response(JSON.stringify({ error: "An object in the request body has the same key twice" }),
       { status: 400, headers: { ...corsHeaders, ...JSON_HEADERS } });
   }
   if (!body?.snapshot) {

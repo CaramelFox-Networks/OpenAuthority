@@ -49,6 +49,17 @@ describe("release format 5", () => {
     // The P-256 release from before the transition still verifies, with the same keys
     expect(await verifyRelease(old, all)).toEqual({ valid: true, errors: [] });
 
+    // Its checkpoint's place relative to the transition, and the transition's own P-256 signature
+    expect((await verifyRelease(r, { ...all, transitionCheckpointId: cp.id + 1 })).errors)
+      .toEqual([`Signed with the hybrid keys, but checkpoint ${cp.id} is before the key transition (checkpoint ${cp.id + 1})`]);
+    expect((await verifyRelease(r, { ...all, transitionCheckpointId: cp.id - 1 })).errors)
+      .toEqual(["Checkpoint signed with the P-256 key after the key transition"]);
+    const wrong = "The key transition's P-256 signature does not verify";
+    expect((await verifyRelease(r, { ...all, p256: (await signingKeys()).SIGNING_PUBLIC_KEY })).errors).toEqual([wrong]);
+    const without = structuredClone(r);
+    without.manifest.checkpoint.signature = null as any;
+    expect((await verifyRelease(without, all)).errors).toContain(wrong);
+
     // P-256 alone can't check it
     expect((await verifyRelease(r, legacy.SIGNING_PUBLIC_KEY)).errors)
       .toEqual([expect.stringMatching(/signed with the hybrid log keys .* their public keys are needed/)]);
@@ -65,6 +76,19 @@ describe("release format 5", () => {
     expect((await verifyRelease(tampered, all)).errors).toContain("Checkpoint signature does not verify: no Ed25519 and ML-DSA-65 signatures");
     // Without keys only the structure is checked
     expect(await verifyRelease(r)).toEqual({ valid: true, errors: [] });
+  });
+
+  it("refuses a format it doesn't know, and a manifest hash that isn't the manifest's", async () => {
+    await createCheckpoint(legacy);
+    const r = (await publishLatestRelease(legacy))!;
+    for (const format of [RELEASE_FORMAT + 1, 4.5, "4", 1, 0, -7, null]) {
+      const t = structuredClone(r) as any;
+      t.manifest.release_format = format;
+      expect((await verifyRelease(t)).errors).toContain(`Release format ${format} is not known`);
+    }
+    for (const manifestSha256 of ["00", undefined as unknown as string]) {
+      expect((await verifyRelease({ ...r, manifestSha256 })).errors).toEqual(["manifestSha256 is not the SHA-256 of the manifest"]);
+    }
   });
 
   it("refuses a P-256-only release for a checkpoint at or after the transition", async () => {

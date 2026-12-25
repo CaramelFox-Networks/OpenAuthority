@@ -20,10 +20,9 @@ import { assessDnssec, withDnssec } from "./dnssec-check";
 
 export const TXT_RECORD_PREFIX = "openauthority-ca-sha512=";
 
-function recordMatches(record: string, expectedHash: string): boolean {
-  if (!record.startsWith(TXT_RECORD_PREFIX)) return false;
-  const found = record.substring(TXT_RECORD_PREFIX.length).replace(/\s+/g, '').toLowerCase();
-  return found === expectedHash.toLowerCase();
+// Only ASCII white space is passed over: the client and the monitor compare the same way (docs/PROTOCOL.md §8.1)
+export function recordMatches(record: string, expectedHash: string): boolean {
+  return record.replace(/[ \t\n\v\f\r]+/g, "").toLowerCase() === TXT_RECORD_PREFIX + expectedHash.toLowerCase();
 }
 
 /**
@@ -47,13 +46,6 @@ export async function verifyDNSTXT(
 
     const successfulResolvers = label.resolverResults.filter(r => r.success && !r.witness).length;
     console.log(`[Verify] Found ${label.records.length} agreed TXT records from ${successfulResolvers} resolvers`);
-    if (successfulResolvers < MIN_RESOLVER_AGREEMENT) {
-      return {
-        success: false, domain, expectedHash,
-        error: `Insufficient independent resolver responses: ${successfulResolvers}/${MIN_RESOLVER_AGREEMENT} required`,
-        resolverResults: all
-      };
-    }
     if (label.records.some(r => recordMatches(r, expectedHash))) {
       return withDnssec({ success: true, domain, expectedHash, foundHash: expectedHash.toLowerCase(), resolverResults: all },
                         await assessDnssec(txtRecordDomain, label.resolverResults, r => recordMatches(r, expectedHash)));
@@ -68,7 +60,9 @@ export async function verifyDNSTXT(
 
     return {
       success: false, domain, expectedHash,
-      error: `No matching TXT record found across ${successfulResolvers} independent resolvers. Expected: ${TXT_RECORD_PREFIX}${expectedHash}`,
+      error: successfulResolvers < MIN_RESOLVER_AGREEMENT
+        ? `Insufficient independent resolver responses: ${successfulResolvers}/${MIN_RESOLVER_AGREEMENT} required`
+        : `No matching TXT record found across ${successfulResolvers} independent resolvers. Expected: ${TXT_RECORD_PREFIX}${expectedHash}`,
       resolverResults: all
     };
   } catch (e) {

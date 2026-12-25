@@ -1,14 +1,18 @@
 package store
 
 import (
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,7 +247,7 @@ func TestMacOS(t *testing.T) {
 		t.Error(notes, err, r.lines())
 	}
 	for _, fail := range []string{"security add-trusted-cert -d -r unspecified", "security delete-certificate"} {
-		r := &recorder{fail: fail}
+		r := &recorder{fail: fail, out: map[string]string{"security find-certificate": "SHA-256 hash: FF\nSHA-1 hash: AB\n"}}
 		s, _ := New("macos", Options{Run: r.run})
 		if _, err := s.Install(certs, []Cert{gone}); err == nil || !strings.Contains(err.Error(), fail) {
 			t.Errorf("%s: %v", fail, err)
@@ -263,6 +267,78 @@ func TestMacOS(t *testing.T) {
 	s, _ = New("macos", Options{Run: r.run})
 	if _, err := s.Install(certs, nil); err == nil || !strings.Contains(err.Error(), "CA ") {
 		t.Error(err)
+	}
+}
+
+// One CA that macOS can't read, between others: it is in no one's way, neither when it is put in nor when it is taken out.
+func TestMacOSBadCertificate(t *testing.T) {
+	certs := testCerts(t)
+	bad := certs[0]
+	bad.CAID, bad.FingerprintSHA256, bad.PEM = 9, "ee", "-----BEGIN CERTIFICATE-----\nbad\n-----END CERTIFICATE-----"
+	bad.DER = []byte("bad")
+	keychain := map[string]bool{}
+	var confirm bool
+	run := func(name string, args ...string) ([]byte, error) {
+		if confirm {
+			return []byte("The authorization was denied since no user interaction was possible."), errors.New("exit status 1")
+		}
+		switch args[0] {
+		case "find-certificate":
+			return []byte("SHA-1 hash: " + strings.Join(slices.Sorted(maps.Keys(keychain)), "\nSHA-1 hash: ")), nil
+		case "delete-certificate":
+			delete(keychain, args[2])
+			return nil, nil
+		}
+		text, _ := os.ReadFile(args[len(args)-1])
+		der, err := release.PEMToDER(strings.TrimSpace(string(text)))
+		if err != nil {
+			return []byte("Error reading file"), errors.New("exit status 1")
+		}
+		keychain[strings.ToUpper(fmt.Sprintf("%x", sha1.Sum(der)))] = true
+		return nil, nil
+	}
+	s, _ := New("macos", Options{Run: run})
+	_, err := s.Install([]release.Certificate{certs[0], bad, certs[1]}, nil)
+	if err == nil || !strings.Contains(err.Error(), "CA 9: ") || len(keychain) != 2 {
+		t.Fatal(err, keychain)
+	}
+	all := []Cert{Record(certs[0]), Record(bad), Record(certs[1])}
+	all[1].SHA1 = "ee"
+	// Nothing else is tried once macOS wants a person
+	confirm = true
+	if notes, err := s.Install(certs, all[:2]); err == nil || strings.Count(err.Error(), ConfirmHelp) != 1 || len(notes) != 0 {
+		t.Error(notes, err)
+	}
+	confirm = false
+	if notes, err := s.Install(certs[1:], all); err != nil || len(notes) != 2 || len(keychain) != 1 {
+		t.Error(notes, err, keychain)
+	}
+	if notes, err := s.Remove(all); err != nil || len(notes) != 3 || len(keychain) != 0 {
+		t.Error(notes, err, keychain)
+	}
+}
+
+func TestReady(t *testing.T) {
+	missing := func(string) (string, error) { return "", exec.ErrNotFound }
+	there := func(f string) (string, error) { return f, nil }
+	for _, c := range []struct {
+		name string
+		o    Options
+		want string
+	}{
+		{"fedora", Options{LookPath: missing}, "this is not a fedora system, or update-ca-trust is not on the PATH"},
+		{"fedora", Options{LookPath: missing, NoUpdate: true}, ""},
+		{"fedora", Options{LookPath: there}, ""},
+		{"macos", Options{LookPath: missing}, "this is not a macos system"},
+		{"macos", Options{LookPath: there}, ""},
+	} {
+		s, err := New(c.name, c.o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Ready(s); (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }
 

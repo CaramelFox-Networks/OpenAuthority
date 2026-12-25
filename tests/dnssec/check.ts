@@ -30,14 +30,14 @@ function question(msg: Uint8Array): string {
   return `${labels.join(".")}/${(msg[i + 1] << 8) | msg[i + 2]}`;
 }
 
-/** Answer every DoH query from `messages` (by question), or with an empty answer. */
-function serve(messages: Uint8Array[], at: number) {
+/** Answer every DoH query from `messages` (by question), or `byHost` (by resolver and question), or with an empty answer. */
+function serve(messages: Uint8Array[], at: number, byHost = new Map<string, Uint8Array>()) {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(at * 1000);
   const byQuestion = new Map(messages.map(m => [question(m), m]));
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const q = Uint8Array.from(Buffer.from(new URL(url).searchParams.get("dns")!, "base64url"));
-    const found = byQuestion.get(question(q));
+    const found = byHost.get(`${new URL(url).hostname}/${question(q)}`) ?? byQuestion.get(question(q));
     const reply = found ? Uint8Array.from(found) : Uint8Array.from([...q.slice(0, 12), ...q.slice(12)]);
     if (!found) { reply[2] |= 0x80; reply[6] = reply[7] = reply[8] = reply[9] = reply[10] = reply[11] = 0; }
     reply[0] = q[0]; reply[1] = q[1];                     // the query's ID
@@ -91,7 +91,7 @@ describe("DNSSEC at check time", () => {
   });
 
   it("fails an unsigned answer from a zone the chain proves signed (stripped signatures)", async () => {
-    const r = await check(vector("unsigned answer"));
+    const r = await check(vector("unsigned answer in a zone that the chain proves signed"));
     expect(r.success).toBe(false);
     expect(r.error).toBe("DNSSEC validation failed: ca.test is DNSSEC-signed, but no resolver's answer carried signatures");
   });
@@ -119,8 +119,21 @@ describe("DNSSEC at check time", () => {
     expect(r.error).toBe("DNSSEC validation failed: ca.test is signed with keys that can't be used for its answer");
   });
 
+  // The evidence documents that the client and the monitor are tested with, as this service decides them
+  const documents = JSON.parse(readFileSync(new URL("../../conformance/dnssec-evidence.json", import.meta.url), "utf8"));
+  it.each(documents.map((d: any) => [d.name, d]))("decides: %s", async (_, d: any) => {
+    anchors = d.anchors;
+    serve(d.served_chain.map((e: any) => b(e.response)), d.at, new Map(d.document.responses.map((r: any) =>
+      [`${new URL(r.url).hostname}/${r.query}/16`, b(r.response)])));
+    const r = await verifyDNSTXT(d.document.domain, HASH);
+    expect([r.dnssec!.status, r.success]).toEqual([d.service, d.document.success]);
+    // An unsigned answer has its chain in the evidence if a zone above it is signed, to show why that is right
+    expect(r.dnssecChain !== undefined).toBe(d.chain_recorded);
+    if (d.service === "unsigned" && d.chain_recorded) expect(r.dnssec!.detail).toMatch(/^c[ao]\.test is signed, and delegates _openauthority\..* without DNSSEC$/);
+  });
+
   it("treats an unreadable chain as proving nothing", async () => {
-    const v = vector("unsigned answer");
+    const v = vector("unsigned answer in a zone that the chain proves signed");
     const full = b(v.messages.find((m: string) => question(b(m)) === "ca.test/48"));
     const junk = full.slice(0, full.length - 10);              // the zone's DNSKEY answer, cut short
     const r = await check(v, [b(v.messages[0]), junk]);

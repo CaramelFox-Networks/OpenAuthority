@@ -1,0 +1,33 @@
+name: Monitor tests
+
+# The monitor's unit tests, when it changes. Apart from monitor.yml, which watches the live log, so that nothing here
+# can skip or delay a scheduled run.
+
+on:
+  push:
+    paths:
+      - "monitor/**"
+      - "docs/LOG_EPOCHS.md"
+      - ".github/workflows/monitor.yml"
+      - ".github/workflows/monitor-tests.yml"
+  pull_request:
+    paths:
+      - "monitor/**"
+      - "docs/LOG_EPOCHS.md"
+      - ".github/workflows/monitor.yml"
+      - ".github/workflows/monitor-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r monitor/requirements-dev.txt
+      - run: python -m coverage run --branch --include=monitor/oa_*.py,monitor/notify_discord.py -m unittest discover -s monitor -v
+      - run: python -m coverage report -m --fail-under=100

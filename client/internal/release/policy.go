@@ -12,13 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"strconv"
 	"strings"
 )
 
 // CA key and signature algorithm policy (as src/certificates/key-policy.ts; docs/CA_POLICY.md):
-// RSA of at least 3072 bits (a multiple of 8, exponent odd in [2^16+1, 2^256-1]) signing with
+// RSA of at least 3072 bits (a multiple of 8, exponent 65537) signing with
 // SHA-256/384/512 as PKCS#1 v1.5 or PSS, or ECDSA P-384 signing with SHA-384. Algorithm
 // identifiers must be exactly these encodings.
 const (
@@ -64,8 +63,9 @@ type tlv struct{ tag, start, body, end int }
 
 var errDER = errors.New("bad DER")
 
+// readTLV reads the element at i, as DER writes it: a tag in one byte, and the shortest form of length.
 func readTLV(b []byte, i int) (tlv, error) {
-	if i+2 > len(b) {
+	if i+2 > len(b) || b[i]&0x1f == 0x1f {
 		return tlv{}, errDER
 	}
 	tag, n, j := int(b[i]), int(b[i+1]), i+2
@@ -77,6 +77,9 @@ func readTLV(b []byte, i int) (tlv, error) {
 		n = 0
 		for _, x := range b[j : j+k] {
 			n = n<<8 | int(x)
+		}
+		if n < 0x80 || b[j] == 0 {
+			return tlv{}, errDER
 		}
 		j += k
 	}
@@ -92,6 +95,9 @@ func children(b []byte, el tlv) ([]tlv, error) {
 		c, err := readTLV(b, i)
 		if err != nil {
 			return nil, err
+		}
+		if c.end > el.end {
+			return nil, errDER
 		}
 		out = append(out, c)
 		i = c.end
@@ -135,8 +141,8 @@ func rsaKeyProblem(key []byte) string {
 	if bits%8 != 0 {
 		return fmt.Sprintf("RSA key sizes must be a multiple of 8 bits (this one is %d)", bits)
 	}
-	if e.Bit(0) == 0 || e.Cmp(big.NewInt(65537)) < 0 || e.BitLen() > 256 {
-		return "the RSA public exponent must be odd and between 2^16+1 and 2^256-1"
+	if e.Cmp(big.NewInt(65537)) != 0 {
+		return "the RSA public exponent must be 65537"
 	}
 	return ""
 }
@@ -251,8 +257,8 @@ func KeyPolicyProblem(der []byte) string {
 var oidKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 15}
 
 // SelfSignedProblem says why a CA certificate is not a root that signed itself, or "": issuer
-// and subject are the same name, the signature verifies with the certificate's own key, and a
-// Key Usage extension, if present, allows keyCertSign.
+// and subject are the same name, the signature verifies with the certificate's own key, a Key Usage
+// extension, if present, allows keyCertSign, and its Basic Constraints say that it is a CA.
 func SelfSignedProblem(der []byte) string {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
@@ -268,6 +274,9 @@ func SelfSignedProblem(der []byte) string {
 		if ext.Id.Equal(oidKeyUsage) && cert.KeyUsage&x509.KeyUsageCertSign == 0 {
 			return "its Key Usage does not allow keyCertSign"
 		}
+	}
+	if !cert.BasicConstraintsValid || !cert.IsCA {
+		return "its Basic Constraints don't say that it is a CA"
 	}
 	return ""
 }
@@ -285,12 +294,8 @@ func ScopeAndPurposes(der []byte) (string, []string) {
 	all4, all6 := false, false
 	for _, n := range cert.ExcludedIPRanges {
 		ones, bits := n.Mask.Size()
-		if ones == 0 && bits == 32 && n.IP.Equal(net.IPv4zero) {
-			all4 = true
-		}
-		if ones == 0 && bits == 128 && n.IP.Equal(net.IPv6zero) {
-			all6 = true
-		}
+		all4 = all4 || (ones == 0 && bits == 32) // (whatever the address: the mask leaves nothing of it)
+		all6 = all6 || (ones == 0 && bits == 128)
 	}
 	if len(cert.PermittedIPRanges) > 0 {
 		scope = "permitted"

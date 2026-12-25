@@ -23,6 +23,9 @@ describe("DNSSEC vectors (agree with the monitor)", () => {
         expect(validator.weakLinks(zone)).toEqual(v.monitor.weak_links);
       } else if (v.monitor.status === "unsigned") {
         await expect(result).rejects.toThrow(`${v.qname} type 16: unsigned`);
+      } else if (v.name.startsWith("unsigned answer in a zone")) {
+        await expect(result).rejects.toThrow(`${v.qname} type 16: unsigned`);
+        expect(await validator.signedZoneOf(v.qname)).toBe(zone);
       } else {
         await expect(result).rejects.toThrow(v.monitor.detail);
       }

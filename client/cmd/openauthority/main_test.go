@@ -2,10 +2,20 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
+	"math/big"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +72,9 @@ func (h *harness) env() env {
 			if name == "broken" {
 				return broken{}, nil
 			}
+			if name == "flaky" {
+				return &flaky, nil
+			}
 			return store.New(name, o)
 		},
 	}
@@ -75,6 +88,39 @@ func (broken) Install([]release.Certificate, []store.Cert) ([]string, error) {
 	return []string{"a note"}, errors.New("access denied")
 }
 func (broken) Remove([]store.Cert) ([]string, error) { return nil, errors.New("access denied") }
+
+// flaky is a store like those of macOS and Windows, that takes CAs out one by one, unless it is denied.
+type flakyStore struct {
+	trusted map[string]bool
+	deny    bool
+	during  func() // what happens while it installs
+}
+
+var flaky flakyStore
+
+func (*flakyStore) Name() string { return "flaky" }
+func (s *flakyStore) Install(chosen []release.Certificate, previous []store.Cert) ([]string, error) {
+	if s.during != nil {
+		s.during()
+	}
+	keep := map[string]bool{}
+	for _, c := range chosen {
+		keep[c.FingerprintSHA256] = true
+	}
+	for _, p := range previous {
+		if !keep[p.SHA256] {
+			if s.deny {
+				return nil, errors.New("authorization was denied")
+			}
+			delete(s.trusted, p.SHA256)
+		}
+	}
+	for c := range keep {
+		s.trusted[c] = true
+	}
+	return nil, nil
+}
+func (s *flakyStore) Remove([]store.Cert) ([]string, error) { return nil, nil }
 
 func (h *harness) run(args ...string) int {
 	h.out.Reset()
@@ -206,6 +252,89 @@ func TestInstallFile(t *testing.T) {
 	h.expect(2, "error:", "install", "--output", h.path("x.pem"), "--state", h.dir)
 }
 
+// A CA that couldn't be taken out stays in the state, so that the next run and uninstall try again.
+func TestRemovalThatFailsOnce(t *testing.T) {
+	h := newHarness(t)
+	state := h.path("state.json")
+	install := func(extra ...string) []string {
+		return append([]string{"install", "--system", "flaky", "--root", h.dir, "--state", state}, extra...)
+	}
+	recorded := func() int {
+		s, err := loadState(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(s.Installed.Certificates)
+	}
+	flaky.trusted = map[string]bool{}
+	h.expect(0, "Installed 2 CA(s)", install("--ip-scope", "any")...)
+	flaky.deny = true
+	h.expect(2, "authorization was denied", install("--ip-scope", "bounded")...)
+	flaky.deny = false
+	if len(flaky.trusted) != 2 || recorded() != 2 {
+		t.Fatal(flaky.trusted, recorded())
+	}
+	h.expect(0, "Installed 1 CA(s)", install("--ip-scope", "bounded")...)
+	if len(flaky.trusted) != 1 || recorded() != 1 {
+		t.Fatal(flaky.trusted, recorded())
+	}
+	// What may be in the store is on record while it changes, for a run that is stopped halfway
+	during := 0
+	flaky.during = func() { during = recorded() }
+	defer func() { flaky.during = nil }()
+	h.expect(0, "Installed 2 CA(s)", install("--ip-scope", "any")...)
+	h.expect(0, "Installed 1 CA(s)", install("--ip-scope", "bounded")...)
+	if during != 2 || recorded() != 1 {
+		t.Fatal(during, recorded())
+	}
+}
+
+// Nothing is written, or remembered, for a system that this isn't.
+func TestWrongSystem(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	h := newHarness(t)
+	state := h.path("state.json")
+	h.expect(2, "this is not a fedora system", "install", "--system", "fedora", "--root", h.path("root"), "--state", state)
+	if _, err := os.Stat(h.path("root")); !os.IsNotExist(err) {
+		t.Error("wrote something")
+	}
+	if s, _ := loadState(state); s.Installed != nil {
+		t.Error(s.Installed)
+	}
+	h.expect(2, "this is not a macos system", "install", "--system", "macos", "--state", state)
+	if s, _ := loadState(state); s.Installed != nil {
+		t.Error(s.Installed)
+	}
+	writeState(t, state, State{Installed: &Installed{Store: "fedora"}})
+	h.expect(2, "--no-update does without it", "install", "--system", "debian", "--root", h.path("root"), "--state", state)
+	h.expect(2, "--no-update does without it", "uninstall", "--root", h.path("root"), "--state", state)
+	h.expect(0, "Took 0 CA(s) out", "uninstall", "--root", h.path("root"), "--state", state, "--no-update")
+}
+
+// A server that nobody vouches for can put any name in its certificate, which Go quotes in its error.
+func TestHostileServer(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour),
+		DNSNames: []string{"\x1b[2K\r\nVerified release"}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(nil)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.StartTLS()
+	defer server.Close()
+	_, err = defaultEnv().get(strings.Replace(server.URL, "127.0.0.1", "localhost", 1))
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\r\n") {
+		t.Errorf("%+q", err)
+	}
+	// (On Windows and macOS the system verifies the certificate, and words the error)
+	if runtime.GOOS == "linux" && !strings.Contains(err.Error(), "Verified release") {
+		t.Errorf("%+q", err)
+	}
+}
+
 func TestInstallSystem(t *testing.T) {
 	h := newHarness(t)
 	root, state := h.path("root"), h.path("state.json")
@@ -250,7 +379,7 @@ func TestInstallSystem(t *testing.T) {
 	h.expect(2, "error: access denied", "uninstall", "--root", root, "--state", state)
 	h.expect(2, "error: access denied", sys("fedora")...) // taking them out of the old store fails
 	h.expect(2, "error: access denied", sys("broken")...)
-	if s, _ := loadState(state); s.Installed.Store != "broken" || len(s.Installed.Certificates) != 2 {
+	if s, _ := loadState(state); s.Installed.Store != "broken" || len(s.Installed.Certificates) != 3 {
 		t.Errorf("a failed installation is not remembered: %+v", s.Installed)
 	}
 	writeState(t, state, State{})

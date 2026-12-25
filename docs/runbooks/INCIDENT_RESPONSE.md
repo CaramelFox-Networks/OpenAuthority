@@ -76,6 +76,22 @@ The `checkpoint` step fails at `/api/health`, or the `checkpoint freshness` step
 Rekor or the timestamp authority was down. The `retry anchors` cron step tries again on every run. Act only if it lasts more than a day: check `REKOR_URL` and
 `TIMESTAMP_SERVICE_URL`, and the services' own status pages.
 
+### Checks overdue
+
+The `overdue checks` step fails at `/api/health`: a CA is more than 2 hours past its due check. Its queued check keeps
+throwing (a check that merely fails is logged and counted instead). The CA drops out of releases 48 hours after its last
+successful check, so act the same day.
+
+1. Read the error in Workers Logs (`Queued verification of CA … failed`).
+2. No such error? The queue may be paused, which `wrangler queues info` doesn't show. Look in the dashboard, or run
+   `npx wrangler queues resume-delivery openauthority-verify`, unless it is paused on purpose (a freeze).
+3. Fix and deploy. The CA is queued again every 30 minutes, and a check that failed part-way has logged nothing.
+
+Discord hears only when the step starts failing and when it recovers. While it fails, another CA can become overdue
+without a new alert: the full list is in the Worker's logs at every run (`not checked on time`).
+
+After cron or the queue was paused for longer than that, the step fails once and recovers on the next run.
+
 ### Every check failing
 
 Usually a resolver or RDAP outage. DNS queries are retried (three attempts per resolver), and a check needs two of the

@@ -50,10 +50,10 @@ def escape(text: str) -> str:
 
 
 def status_of(report: Optional[dict], code: int) -> str:
+    if code == 1 or (report or {}).get("failed", 0):   # (without a report: it stopped on what it found)
+        return "fail"
     if code == 2 or report is None:
         return "error"
-    if code == 1 or report.get("failed", 0):
-        return "fail"
     if report.get("warnings", 0):
         return "warn"
     return "pass"
@@ -79,7 +79,8 @@ def describe(cs: list[dict], new: frozenset = frozenset(), limit: int = 3800) ->
 
 def facts_fields(report: Optional[dict]) -> list[dict]:
     facts = (report or {}).get("facts", {})
-    return [{"name": name, "value": escape(str(facts[key]))[:1024], "inline": True}
+    # (short enough that these and a description fit in one message: at most 6,000 characters)
+    return [{"name": name, "value": escape(str(facts[key]))[:200], "inline": True}
             for key, name in FACTS if facts.get(key) not in (None, "")]
 
 
@@ -114,9 +115,10 @@ def plan(report: Optional[dict], code: int, memory: dict, today: str, daily_summ
         out.append(embed(f"🚨 Monitor: {len(failed)} check(s) FAILED", RED,
                          describe(failed) or "The monitor exited with a failure.", facts_fields(report)))
     elif status == "error" and previous != "error":
-        out.append(embed("🛑 Monitor could not fetch the log", GREY,
-                         "The run could not fetch the data it checks (exit 2). This says nothing about the log "
-                         "itself; see the run for the error."))
+        missing = "\n".join(f"• {escape(str(u)[:300])}" for u in (report or {}).get("unfetched", []))
+        out.append(embed("🛑 Monitor could not fetch what it checks", GREY,
+                         ("The run could not fetch the data it checks (exit 2). This says nothing about the log "
+                          "itself; see the run for the error.\n" + missing).strip()[:3800]))
     if status in ("pass", "warn") and previous in ("fail", "error"):
         out.append(embed("✅ Monitor recovered: every check passes", GREEN, fields=facts_fields(report)))
     if status != "error" and new_warnings:
@@ -137,28 +139,36 @@ def plan(report: Optional[dict], code: int, memory: dict, today: str, daily_summ
 
 def post(webhook: str, embeds: list[dict], opener: Callable = urllib.request.urlopen,
          sleep: Callable = time.sleep) -> None:
-    for i in range(0, len(embeds), 10):
-        # Discord merges embeds of one message that share a url into a single card,
-        # so only the first embed of each message links to the run.
-        chunk = [e if j == 0 else {k: v for k, v in e.items() if k != "url"}
-                 for j, e in enumerate(embeds[i:i + 10])]
-        body = json.dumps({"embeds": chunk, "allowed_mentions": {"parse": []}}).encode()
-        req = urllib.request.Request(webhook, data=body, method="POST",
-                                     headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+    # One embed for each message: Discord refuses a message whose embeds have more than 6,000 characters together
+    for e in embeds:
         try:
-            with opener(req, timeout=15):
-                pass
-        except urllib.error.HTTPError as e:
-            if e.code != 429:
+            post_one(webhook, e, opener, sleep)
+        except urllib.error.HTTPError as err:
+            if err.code != 400:
                 raise
-            # Discord says how long to wait; wait at most 5 seconds and try once more.
-            try:
-                wait = float(json.loads(e.read() or b"{}").get("retry_after", 1))
-            except (ValueError, AttributeError):
-                wait = 1.0
-            sleep(min(wait, 5))
-            with opener(req, timeout=15):
-                pass
+            # It refused what the message says. That there is something to see must arrive all the same
+            post_one(webhook, {**{k: e[k] for k in ("title", "color", "url") if k in e},
+                               "description": "The details could not be posted; see the run."}, opener, sleep)
+
+
+def post_one(webhook: str, embed: dict, opener: Callable, sleep: Callable) -> None:
+    body = json.dumps({"embeds": [embed], "allowed_mentions": {"parse": []}}).encode()
+    req = urllib.request.Request(webhook, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+    try:
+        with opener(req, timeout=15):
+            pass
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        # Discord says how long to wait; wait at most 5 seconds and try once more.
+        try:
+            wait = float(json.loads(e.read() or b"{}").get("retry_after", 1))
+        except (ValueError, AttributeError):
+            wait = 1.0
+        sleep(min(wait, 5))
+        with opener(req, timeout=15):
+            pass
 
 
 def load_json(path: Optional[str]) -> Optional[Any]:

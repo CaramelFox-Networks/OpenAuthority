@@ -15,9 +15,10 @@
 // CA in this store works everywhere and uses nothing that is being retired:
 //
 //   * RSA: at least 3072 bits (root programs: 2048), a multiple of 8, public
-//     exponent odd and between 2^16+1 and 2^256-1 (the CA/B Forum's SHOULD,
-//     made a MUST), encoded as rsaEncryption with NULL parameters. Signs with
-//     SHA-256, SHA-384 or SHA-512, as PKCS#1 v1.5 or RSASSA-PSS (MGF1 with
+//     exponent 65537 (the CA/B Forum takes others, but Cloudflare's runtime
+//     can't verify a signature with them), encoded as rsaEncryption with NULL
+//     parameters.
+//     Signs with SHA-256, SHA-384 or SHA-512, as PKCS#1 v1.5 or RSASSA-PSS (MGF1 with
 //     the same hash, salt as long as the hash).
 //   * ECDSA: P-384 only, signing with ecdsa-with-SHA384, uncompressed point.
 //     P-256 is not accepted (docs/CA_POLICY.md); P-521 is accepted by no
@@ -83,8 +84,7 @@ export const CA_KEY_POLICY =
   "signing with SHA-384";
 
 const MIN_RSA_BITS = 3072;
-const MIN_EXPONENT = 65537n;
-const MAX_EXPONENT = (1n << 256n) - 1n;
+const EXPONENT = 65537n;
 
 /** The bytes of a DER element as it was encoded. */
 const raw = (b: asn1js.AsnType) => new Uint8Array((b as asn1js.BaseBlock).valueBeforeDecodeView);
@@ -108,10 +108,7 @@ function rsaKeyProblem(subjectPublicKey: Uint8Array): string | null {
   const bits = bitLength(n.valueBlock.valueHexView);
   if (bits < MIN_RSA_BITS) return `RSA keys must be at least ${MIN_RSA_BITS} bits (this one is ${bits})`;
   if (bits % 8 !== 0) return `RSA key sizes must be a multiple of 8 bits (this one is ${bits})`;
-  const exponent = toBigInt(e.valueBlock.valueHexView);
-  if (exponent % 2n === 0n || exponent < MIN_EXPONENT || exponent > MAX_EXPONENT) {
-    return "the RSA public exponent must be odd and between 2^16+1 and 2^256-1";
-  }
+  if (toBigInt(e.valueBlock.valueHexView) !== EXPONENT) return "the RSA public exponent must be 65537";
   return null;
 }
 

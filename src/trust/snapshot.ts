@@ -68,7 +68,7 @@ export async function generateTrustStoreSnapshot(env: Env): Promise<TrustStoreSn
 }
 
 export async function verifyTrustStoreSnapshot(
-  snapshot: Pick<Release, "manifest" | "signature" | "evidence" | "signatures">,
+  snapshot: Pick<Release, "manifest" | "manifestSha256" | "signature" | "evidence" | "signatures">,
   keys?: string | ReleaseVerificationKeys
 ): Promise<{ valid: boolean; errors: string[]; certificateCount: number }> {
   if (!snapshot?.manifest || !Array.isArray(snapshot.manifest.certificates) || !Array.isArray(snapshot.evidence)) {

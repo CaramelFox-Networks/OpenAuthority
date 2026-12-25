@@ -24,6 +24,8 @@ import { MAX_NAME_CONSTRAINTS } from "./config/constants";
 import { ipRangeFromConstraintBytes, parseCIDR, rangeCovers } from "./utils/ip";
 import { validateDomainStrict } from "./utils/domain";
 import { caKeyPolicyProblem, CA_KEY_POLICY } from "./certificates/key-policy";
+import { readCertificateForm } from "./certificates/form";
+import { errorMessage } from "./utils/errors";
 import { LruCache } from "./utils/lru";
 
 // OID for Name Constraints extension
@@ -157,6 +159,18 @@ export function assertKeyPolicy(der: ArrayBuffer): void {
   }
 }
 
+/** The certificate must have a form that every X.509 parser reads alike (src/certificates/form.ts). */
+function assertCertificateForm(der: ArrayBuffer): { subject: string; issuer: string } {
+  const form = readCertificateForm(der);
+  if ("problem" in form) {
+    throw new Error(
+      `Certificate's encoding is not accepted: ${form.problem}. ` +
+      "Some X.509 software would refuse it (docs/CA_POLICY.md)."
+    );
+  }
+  return form;
+}
+
 /**
  * GeneralName CHOICE tags (RFC 5280 §4.2.1.6)
  */
@@ -210,8 +224,25 @@ function readIA5(base: asn1js.BaseBlock, kind: string): string {
       throw new Error(`${kind} name constraint must be printable ASCII (IA5String)`);
     }
   }
-  return new TextDecoder().decode(bytes);
+  const text = new TextDecoder().decode(bytes);
+  const wellFormed = kind === "rfc822Name" && text.includes("@") ? MAILBOX.test(text) : CONSTRAINT_NAME.test(text);
+  if (!wellFormed) {
+    throw new Error(`${kind} name constraint ${JSON.stringify(text)} is malformed: use "example.com" or ".example.com", without a dot at the end` +
+      (kind === "rfc822Name" ? ', or "user@example.com", without quotes' : ""));
+  }
+  return text;
 }
+
+// A name in a constraint: "example.com" or ".example.com", without a dot at the
+// end; an email constraint may also be a mailbox, without quotes. Some X.509 parsers refuse the whole certificate for any other form (Go's
+// crypto/x509, which our client uses to verify a release).
+const LABELS = String.raw`[!-\-/-?A-~]+(?:\.[!-\-/-?A-~]+)*`;
+const ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+";
+const CONSTRAINT_NAME = new RegExp(String.raw`^(?:\.?${LABELS})?$`);
+const MAILBOX = new RegExp(String.raw`^${ATOM}(?:\.${ATOM})*@${LABELS}$`);
+
+/** Whether text could be read as an IP address, which a URI constraint must not be (RFC 5280 §4.2.1.10). */
+const isIPAddress = (text: string) => /:|^[0-9.]+$/.test(text);
 
 export function parseNameConstraints(cert: x509.X509Certificate): NameConstraints {
   const constraints: NameConstraints = {
@@ -256,11 +287,14 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
   }
 
   let walkedCount = 0;
+  let lastList = -1;
 
   for (const subtrees of root.valueBlock.value) {
-    if (subtrees.idBlock.tagClass !== 3 || subtrees.idBlock.tagNumber > 1) {
+    // permittedSubtrees [0], then excludedSubtrees [1], each at most once
+    if (subtrees.idBlock.tagClass !== 3 || subtrees.idBlock.tagNumber > 1 || subtrees.idBlock.tagNumber <= lastList) {
       throw new Error("Unexpected element in Name Constraints");
     }
+    lastList = subtrees.idBlock.tagNumber;
 
     const isPermitted = subtrees.idBlock.tagNumber === 0;
     const dnsTarget = isPermitted ? constraints.permittedDNS : constraints.excludedDNS;
@@ -316,6 +350,9 @@ export function parseNameConstraints(cert: x509.X509Certificate): NameConstraint
           `Permitted ${GENERAL_NAME_TAG_NAMES[tag] ?? `GeneralName [${tag}]`} name constraints ` +
           `cannot be verified by OpenAuthority. Only dNSName, iPAddress and rfc822Name may be permitted.`
         );
+      } else if (tag === GENERAL_NAME_TAG.uniformResourceIdentifier) {
+        const host = readIA5(base, "uniformResourceIdentifier");
+        if (isIPAddress(host)) throw new Error("A URI name constraint can't be an IP address");
       }
       // Excluded subtrees of other types only narrow the CA; ignore them.
     }
@@ -481,6 +518,7 @@ async function parseCertificateUncached(certData: string | Uint8Array<ArrayBuffe
   }
 
   assertKeyPolicy(cert.rawData);
+  const names = assertCertificateForm(cert.rawData);
   await assertSelfSignedRoot(cert);
 
   // Use properly parsed Name Constraints
@@ -498,8 +536,8 @@ async function parseCertificateUncached(certData: string | Uint8Array<ArrayBuffe
   return {
     fingerprint_sha512,
     fingerprint_sha256,
-    subject: cert.subject,
-    issuer: cert.issuer,
+    subject: names.subject,
+    issuer: names.issuer,
     serialNumber: cert.serialNumber,
     notBefore: new Date(cert.notBefore),
     notAfter: new Date(cert.notAfter),
@@ -518,6 +556,9 @@ export interface CertificateProfile {
   emailConstraints: string[];
   ipScope: IpScope;
   key: KeyInfo | null;
+  /** The name constraints, or null with the reason if they don't meet the policy (assertConstraintsBoundAllNameTypes) */
+  constraints: NameConstraints | null;
+  constraintProblem: string | null;
 }
 
 const KEY_TYPES: Record<string, string> = {
@@ -579,14 +620,23 @@ export function certificateProfile(pem: string): CertificateProfile {
 function certificateProfileUncached(pem: string): CertificateProfile {
   try {
     const cert = new x509.X509Certificate(pem);
+    assertCertificateForm(cert.rawData);
     const nc = parseNameConstraints(cert);
+    let constraintProblem: string | null = null;
+    try {
+      assertConstraintsBoundAllNameTypes(nc);
+    } catch (e) {
+      constraintProblem = errorMessage(e);
+    }
     return {
+      constraints: constraintProblem === null ? nc : null,
+      constraintProblem,
       emailConstraints: nc.permittedEmail,
       ipScope: ipScope(nc),
       key: keyInfo(AsnParser.parse(cert.rawData, Asn1Certificate))
     };
-  } catch {
-    return { emailConstraints: [], ipScope: "unconstrained", key: null };
+  } catch (e) {
+    return { emailConstraints: [], ipScope: "unconstrained", key: null, constraints: null, constraintProblem: errorMessage(e) };
   }
 }
 

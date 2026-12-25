@@ -22,10 +22,10 @@ import { DNS_RESOLVERS, querySingleResolver } from "./doh";
 // DNSSEC CHAIN CAPTURE
 // ============================================================================
 //
-// When a matching TXT answer carries RRSIGs, record the DNSKEY and DS answers
-// for every name from the queried one up to the root, as they were at check
-// time. They are signed data, so any resolver will do and none is trusted:
-// a monitor validates the whole chain offline against the root trust anchor
+// When a matching TXT answer carries RRSIGs, or a zone below the TLD at or
+// above the name is signed, record the DNSKEY and DS answers for every name
+// from the queried one up to the root, as they were at check time. They are
+// signed data, so any resolver will do and none is trusted: a monitor validates the whole chain offline against the root trust anchor
 // (monitor/oa_monitor.py). Names that are not zone cuts simply return no
 // DNSKEY / DS.
 
@@ -71,7 +71,9 @@ export async function captureDnssecChain(qname: string): Promise<DnssecChainEntr
 //   * an independent resolver's answer carries signatures: one such answer
 //     must validate, or the check fails;
 //   * no answer is signed, but a zone holding the name is proven signed by
-//     the chain: the signatures were stripped, and the check fails;
+//     the chain: the signatures were stripped, and the check fails. A signed
+//     zone doesn't hold a name that it proves it delegates without DNSSEC
+//     (example.co.uk, by the signed records of co.uk);
 //   * otherwise the zone is unsigned, and resolver agreement is all there is.
 // A validated answer is "proven", or "weak" if a zone below the TLD relies on
 // an algorithm this project considers weak (src/dnssec.ts). Weak links at the
@@ -79,7 +81,7 @@ export async function captureDnssecChain(qname: string): Promise<DnssecChainEntr
 // (weak_links) and shown as warnings, but leave the answer proven.
 // Signatures only in algorithms WebCrypto lacks (Ed448) aren't checked
 // (RFC 4035 §5.2 treats them as unsigned). The chain is recorded in the
-// evidence whenever the zone is signed, so the monitor can check again.
+// evidence whenever a zone below the TLD is signed, so the monitor can check again.
 
 export async function assessDnssec(
   qname: string, results: ResolverResult[], matches: (record: string) => boolean
@@ -104,12 +106,13 @@ export async function assessDnssec(
 
   // The deepest zone holding the name whose keys validate from the root: then
   // its answers must validate too, whatever signatures they carry.
-  let zone: string | null = null;
+  let closest: { zone: string; delegated: boolean } | null = null;
   try {
-    zone = await new DnssecValidator(chainMessages, at).signedZoneOf(name);
+    closest = await new DnssecValidator(chainMessages, at).closestSignedZone(name);
   } catch {
     // an unparseable chain proves nothing either way
   }
+  const zone = closest && !closest.delegated ? closest.zone : null;
 
   if (signed.length > 0) {
     const reasons: string[] = [];
@@ -143,6 +146,10 @@ export async function assessDnssec(
       dnssec: { status: "invalid", detail: `${zone} is DNSSEC-signed, but no resolver's answer carried signatures` },
       dnssecChain: chain
     };
+  }
+  if (closest) {
+    // The chain shows why unsigned answers are right here
+    return { dnssec: { status: "unsigned", detail: `${closest.zone} is signed, and delegates ${name} without DNSSEC` }, dnssecChain: chain };
   }
   return { dnssec: { status: "unsigned" } };
 }

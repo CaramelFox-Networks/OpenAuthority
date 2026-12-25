@@ -66,12 +66,13 @@ func defaultEnv() env {
 			req.Header.Set("User-Agent", "openauthority-client/"+version)
 			resp, err := client.Do(req)
 			if err != nil {
-				return nil, err
+				// It can quote what the other side sent: the names in a certificate that nobody vouches for, say
+				return nil, errors.New(release.Printable(err.Error()))
 			}
 			defer resp.Body.Close()
 			body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 			if err != nil {
-				return nil, err
+				return nil, errors.New(release.Printable(err.Error()))
 			}
 			if resp.StatusCode != http.StatusOK {
 				return nil, fmt.Errorf("GET %s: HTTP %d", u, resp.StatusCode)
@@ -355,35 +356,52 @@ func installSystem(o options, e env, state *State, chosen []release.Certificate,
 	if err != nil {
 		return errorf("%v", err)
 	}
+	if err := store.Ready(s); err != nil {
+		return errorf("%v", err)
+	}
 	var previous []store.Cert
 	if state.Installed != nil {
 		if state.Installed.Store == s.Name() {
 			previous = state.Installed.Certificates
 		} else if old, err := e.newStore(state.Installed.Store, opts); err == nil {
 			// Installed in another store last time: take it out of there
+			if err := store.Ready(old); err != nil {
+				return errorf("%v", err)
+			}
 			notes, err := old.Remove(state.Installed.Certificates)
 			for _, n := range notes {
-				say("%s", n)
+				say("%s", release.Printable(n))
 			}
 			if err != nil {
 				return errorf("%v", err)
 			}
 		}
 	}
+	// What may be in the store is on record before the store changes: if this is stopped halfway, or fails, the next
+	// run and uninstall still know what to take out
+	installed := []store.Cert{}
+	for _, c := range chosen {
+		installed = append(installed, store.Record(c))
+	}
+	maybe := slices.Clone(installed)
+	for _, p := range previous {
+		if !slices.ContainsFunc(installed, func(c store.Cert) bool { return c.SHA256 == p.SHA256 }) {
+			maybe = append(maybe, p)
+		}
+	}
+	state.Installed = &Installed{Store: s.Name(), Certificates: maybe}
+	if err := saveState(o.statePath, *state); err != nil {
+		return errorf("%v", err)
+	}
 	notes, err := s.Install(chosen, previous)
 	for _, n := range notes {
-		say("%s", n)
-	}
-	// Remember what is in the store even if the update failed, so it can be taken out
-	installed := &Installed{Store: s.Name(), Certificates: []store.Cert{}}
-	for _, c := range chosen {
-		installed.Certificates = append(installed.Certificates, store.Record(c))
-	}
-	state.Installed = installed
-	if serr := saveState(o.statePath, *state); serr != nil && err == nil {
-		err = serr
+		say("%s", release.Printable(n))
 	}
 	if err != nil {
+		return errorf("%v", err)
+	}
+	state.Installed.Certificates = installed
+	if err := saveState(o.statePath, *state); err != nil {
 		return errorf("%v", err)
 	}
 	say("Installed %d CA(s) in the %s trust store", len(chosen), s.Name())
@@ -406,9 +424,12 @@ func uninstall(o options, e env, say func(string, ...any), errorf func(string, .
 	if err != nil {
 		return errorf("%v", err)
 	}
+	if err := store.Ready(s); err != nil {
+		return errorf("%v", err)
+	}
 	notes, err := s.Remove(state.Installed.Certificates)
 	for _, n := range notes {
-		say("%s", n)
+		say("%s", release.Printable(n))
 	}
 	if err != nil {
 		return errorf("%v", err)

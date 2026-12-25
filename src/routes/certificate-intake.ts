@@ -162,6 +162,15 @@ export async function verifyCertificateConstraints(
   return { dnsVerifications, dnsResults, ipVerifications, ipResults };
 }
 
+/** The request's form, or a 400 response if the body isn't one. */
+export async function readForm(request: Request, headers: Record<string, string>): Promise<FormData | Response> {
+  try {
+    return await request.formData();
+  } catch {
+    return new Response(JSON.stringify({ error: "Send a multipart/form-data body with the field \"certificate\"" }), { status: 400, headers });
+  }
+}
+
 /** The active or probationary CAs, not yet re-enrolled, whose certificates have this certificate's key. */
 export async function sameKeyCAs(env: Env, pem: string): Promise<CertificateAuthority[]> {
   const key = publicKeyHex(pem);

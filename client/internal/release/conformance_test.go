@@ -2,12 +2,15 @@ package release
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/caramelfox-networks/openauthority/client/internal/dnssec"
 	"github.com/caramelfox-networks/openauthority/client/internal/jcs"
 	"github.com/caramelfox-networks/openauthority/client/internal/merkle"
 )
@@ -77,12 +80,69 @@ func TestLogEntryConformance(t *testing.T) {
 	}
 }
 
+func TestCoverageVectors(t *testing.T) {
+	var v struct {
+		Certificates []struct{ Name, PEM string }
+		Cases        []struct {
+			Name, Certificate string
+			Entries           []Entry
+			Problem           *string
+		}
+	}
+	readJSON(t, "../../../conformance/coverage.json", &v)
+	ders := map[string][]byte{}
+	for _, c := range v.Certificates {
+		ders[c.Name] = der(t, c.PEM)
+	}
+	for _, c := range v.Cases {
+		want := ""
+		if c.Problem != nil {
+			want = *c.Problem
+		}
+		if got := CoverageProblem(ders[c.Certificate], c.Entries); got != want {
+			t.Errorf("%s: got %q, want %q", c.Name, got, want)
+		}
+	}
+	if len(v.Cases) < 50 {
+		t.Fatalf("only %d cases", len(v.Cases))
+	}
+}
+
+func TestEvidenceBindingVectors(t *testing.T) {
+	var v struct {
+		Entry Entry
+		Cases []struct {
+			Name        string
+			Document    dnssec.Evidence
+			Fingerprint string `json:"fingerprint_sha512"`
+			Problem     *string
+		}
+	}
+	readJSON(t, "../../../conformance/evidence-binding.json", &v)
+	for _, c := range v.Cases {
+		want := ""
+		if c.Problem != nil {
+			want = *c.Problem
+		}
+		if got := evidenceBindingProblem(&c.Document, v.Entry, c.Fingerprint); got != want {
+			t.Errorf("%s: got %q, want %q", c.Name, got, want)
+		}
+	}
+	if len(v.Cases) < 10 {
+		t.Fatalf("only %d cases", len(v.Cases))
+	}
+}
+
 type certVectors struct {
 	Certificates []struct{ Name, PEM string }
 	Profiles     []struct {
 		Name          string
 		IPScope       string   `json:"ip_scope"`
 		TrustPurposes []string `json:"trust_purposes"`
+	}
+	Subjects []struct {
+		Name, PEM string
+		Subject   *string
 	}
 	KeyPolicy []struct {
 		Name, PEM string
@@ -118,6 +178,26 @@ func TestCertificateConformance(t *testing.T) {
 		if scope != p.IPScope || !slices.Equal(purposes, p.TrustPurposes) {
 			t.Errorf("%s: got %s %v, want %s %v", p.Name, scope, purposes, p.IPScope, p.TrustPurposes)
 		}
+	}
+	for _, c := range v.Subjects {
+		d := der(t, c.PEM)
+		cert, err := x509.ParseCertificate(d)
+		if err != nil {
+			if c.Subject != nil {
+				t.Errorf("%s: %v", c.Name, err)
+			}
+			continue
+		}
+		got, err := SubjectText(cert.RawSubject)
+		if (err == nil) != (c.Subject != nil) || (err == nil && got != *c.Subject) {
+			t.Errorf("%s: got %q %v, want %v", c.Name, got, err, c.Subject)
+		}
+		if !isPlainPEM(c.PEM, d) || !isPlainPEM(strings.TrimSuffix(c.PEM, "\n"), d) || isPlainPEM(c.PEM+"\n", d) {
+			t.Errorf("%s: plain PEM", c.Name)
+		}
+	}
+	if len(v.Subjects) < 25 {
+		t.Fatalf("only %d subjects", len(v.Subjects))
 	}
 	for _, k := range v.KeyPolicy {
 		want := ""

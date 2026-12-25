@@ -11,6 +11,7 @@ package release
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -49,7 +50,7 @@ type Checkpoint struct {
 	Signatures             json.RawMessage `json:"signatures"`
 }
 
-// Rules are the eligibility rules a release was built with.
+// Rules are the eligibility rules a release says it was built with (PublishedRules, or it doesn't verify).
 type Rules struct {
 	MinSuccessfulVerifications int     `json:"minSuccessfulVerifications"`
 	ProbationaryPeriodDays     float64 `json:"probationaryPeriodDays"`
@@ -150,8 +151,14 @@ func ca(e Entry) int64 {
 	return *e.CAID
 }
 
+// timeForm is the one form of time the log uses. Parsers differ on what else they take.
+var timeForm = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$`)
+
 // ParseTime parses the ISO 8601 times the log uses.
 func ParseTime(s string) (time.Time, error) {
+	if !timeForm.MatchString(s) {
+		return time.Time{}, fmt.Errorf("%q is not a time as the log writes it", s)
+	}
 	return time.Parse(time.RFC3339Nano, s)
 }
 

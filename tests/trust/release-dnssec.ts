@@ -36,7 +36,7 @@ const release = async () => {
 
 describe("DNSSEC status in releases", () => {
   it("is proven when every domain's latest check was proven", async () => {
-    const ca = await insertCA(db, { dns: "a.example" });
+    const ca = await insertCA(db, { dns: "example.com" });
     await eligibleHistory(env, ca);
     await check(ca, "example.com", "unsigned", 1.5);
     await check(ca, "example.com", "proven");          // the latest check counts
@@ -54,7 +54,7 @@ describe("DNSSEC status in releases", () => {
 
   it("counts a weak domain as not proven, and carries every domain's weak links", async () => {
     const ca = await insertCA(db, { dns: "a.example" });
-    await eligibleHistory(env, ca);                      // example.com: checks without evidence
+    await eligibleHistory(env, ca, new Date(), { domain: "example.com" });   // example.com: checks without evidence
     const tld = [{ zone: "example", problem: "ECDSA P-256 (alg 13)" }];
     const own = [{ zone: "b.example", problem: "ECDSA P-256 (alg 13)" }, ...tld];
     await check(ca, "a.example", "proven", 1, tld);      // a weak TLD: a warning only
@@ -69,7 +69,7 @@ describe("DNSSEC status in releases", () => {
 
   it("is partial when only some domains are proven, and says why for each", async () => {
     const ca = await insertCA(db, { dns: "a.example" });
-    await eligibleHistory(env, ca);                      // example.com: checks without evidence
+    await eligibleHistory(env, ca, new Date(), { domain: "example.com" });   // example.com: checks without evidence
     await check(ca, "a.example", "proven");
     await check(ca, "b.example", "unsigned");
     await check(ca, "c.example");                        // evidence from before DNSSEC was recorded
@@ -85,7 +85,7 @@ describe("DNSSEC status in releases", () => {
 
   it("is none without proven domains, and unreadable evidence proves nothing", async () => {
     const ca = await insertCA(db, { dns: "a.example" });
-    await eligibleHistory(env, ca);
+    await eligibleHistory(env, ca, new Date(), { domain: "example.com" });
     await check(ca, "a.example", "proven");
     db.raw.exec("UPDATE verification_evidence SET content = '{not json'");
     expect((await release()).manifest.certificates[0].dnssec).toEqual({ status: "none", domains: [

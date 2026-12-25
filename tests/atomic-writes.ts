@@ -70,6 +70,17 @@ describe("upload rate limit", () => {
     expect((await checkRateLimit(env, "198.51.100.8")).allowed).toBe(true);
   });
 
+  it("counts an IPv6 client by its /64, however the address is written", async () => {
+    for (let i = 0; i < RATE_LIMIT_MAX_REQUESTS; i++) await checkRateLimit(env, `2001:db8:1:2::${i.toString(16)}`);
+    expect((await checkRateLimit(env, "2001:db8:1:2:ffff:1:2:3")).allowed).toBe(false);
+    expect((await checkRateLimit(env, "2001:DB8:1:2::9")).allowed).toBe(false);
+    expect((await checkRateLimit(env, "2001:db8:1:3::1")).allowed).toBe(true);
+    // Forms the parser doesn't read are counted as they are, not lumped together
+    for (let i = 0; i < RATE_LIMIT_MAX_REQUESTS; i++) await checkRateLimit(env, "::ffff:192.0.2.1");
+    expect((await checkRateLimit(env, "::ffff:192.0.2.1")).allowed).toBe(false);
+    expect((await checkRateLimit(env, "::ffff:192.0.2.2")).allowed).toBe(true);
+  });
+
   it("starts a new window once the old one has ended", async () => {
     const t0 = Date.parse("2026-11-28T00:00:00Z");
     for (let i = 0; i < RATE_LIMIT_MAX_REQUESTS; i++) await checkRateLimit(env, "x", t0);

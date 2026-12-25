@@ -110,21 +110,30 @@ export interface AuditEntryFields {
 /**
  * What one append attempt writes besides the log entries: statements run
  * first in the same batch (e.g. the row the entries are about), and the
- * entries themselves. Called again on every retry, so it can re-read state.
+ * entries themselves. Called again on every retry, so it can re-read state,
+ * and returns null when there is nothing (left) to write.
+ *
+ * The tree size is read before the plan runs, so a plan that re-reads a CA's
+ * row can rely on what it sees: every status change is written in the same
+ * batch as its log entry, so one made after the re-read has also taken this
+ * append's position, which then fails and plans again.
  */
-export type AppendPlan = () => Promise<{ statements: D1PreparedStatement[]; entries: AuditEntryFields[] }>;
+export type AppendPlan = () => Promise<{ statements: D1PreparedStatement[]; entries: AuditEntryFields[] } | null>;
 
 /**
  * Append entries at consecutive tree positions, together with the plan's own
  * statements, in one D1 batch: either all of it is written or none of it.
+ * Returns the entries appended: none if the plan was null.
  */
 export async function appendAuditEntries(env: Env, plan: AppendPlan): Promise<AppendedEntry[]> {
   const store = createMerkleStore(env);
   let lastError: unknown;
 
   for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt++) {
-    const { statements: own, entries: fields } = await plan();
     const start = await store.size();
+    const planned = await plan();
+    if (!planned) return [];
+    const { statements: own, entries: fields } = planned;
     const checkedAt = new Date().toISOString();
 
     const built = await Promise.all(fields.map(async (f, i) => {

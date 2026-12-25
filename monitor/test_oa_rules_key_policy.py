@@ -44,12 +44,11 @@ class KeyPolicy(unittest.TestCase):
     def test_accepts(self):
         self.assertIsNone(RU.ca_key_policy_problem(cert()))
         self.assertIsNone(RU.ca_key_policy_problem(cert(key=rsa_key(4096), version=False)))
-        self.assertIsNone(RU.ca_key_policy_problem(cert(key=rsa_key(3072, (1 << 255) + 1))))
         point = b"\4" + bytes(96)
         self.assertIsNone(RU.ca_key_policy_problem(cert(spki=P384, key=point, sig=SHA384_ECDSA)))
 
     def test_rsa_exponents(self):
-        for e in (3, 65535, 65538, 1 << 256):
+        for e in (3, 65535, 65538, 65539, (1 << 31) - 1):
             self.assertRegex(RU.ca_key_policy_problem(cert(key=rsa_key(3072, e))), "public exponent", e)
 
     def test_unparseable(self):
@@ -67,6 +66,8 @@ class KeyPolicy(unittest.TestCase):
 
     def test_curves_and_points(self):
         self.assertEqual(RU.ca_key_policy_problem(cert(spki="300906072a8648ce3d0201")),
+                         "ECDSA no named curve keys are not accepted (use P-384)")
+        self.assertEqual(RU.ca_key_policy_problem(cert(spki="300b06072a8648ce3d02010600")),
                          "ECDSA no named curve keys are not accepted (use P-384)")
         self.assertEqual(RU.ca_key_policy_problem(cert(spki="301306072a8648ce3d020106082a8648ce3d030107")),
                          "ECDSA P-256 keys are not accepted (use P-384)")

@@ -26,12 +26,16 @@ A CA is in the release for checkpoint *C* if and only if **both**:
 | # | Rule |
 |---|---|
 | 1 | Every entry for the CA has a leaf hash and nonce, and `SHA-256(0x00 ‖ JCS(entry))` equals the leaf hash. |
-| 2 | A `certificate_added` entry names the certificate's SHA-256 fingerprint (entries before November 2026 name its first 16 hex digits followed by `...`). |
-| 3 | Replaying status events in log order ends in `active`: `certificate_added` → probationary; `certificate_promoted` → active; `constraints_reevaluated` → probationary; `certificate_revoked` → revoked; `certificate_expired` → expired; `certificate_reinstated` (only from revoked) → the "Restored status" it records. Revoked and expired are not left by promotion. |
+| 2 | The CA's last `certificate_added` or `certificate_reenrolled` entry names the certificate's SHA-256 fingerprint at the end of its details (one from before December 2026 can name its first 16 hex digits followed by `...`), and no CA id was added twice. A `certificate_reenrolled` entry names the certificate that the CA it replaced had by the log, and that CA was replaced once, by this one. A re-enrolled CA was re-enrolled once, with at most its own `certificate_added` before that and none after. |
+| 3 | Replaying status events in log order ends in `active`: `certificate_added` → probationary; `certificate_promoted` → active; `constraints_reevaluated` → probationary; `certificate_revoked` → revoked; `certificate_expired` → expired; `certificate_reinstated` (only from revoked) → probationary after a new round of verification; without one, it undoes only a revocation by the policy re-evaluation, to at most the status the CA had. Revoked and expired are not left by promotion, and superseded is left only by the successor's `certificate_reenrolled`. [`PROTOCOL.md`](PROTOCOL.md) §9.1 has the exact table. |
 | 4 | At least 28 successful `dns` / `whois` checks over the CA's whole history (including the CAs it was re-enrolled from), or, if probation was restarted (rule 6), since the restart. |
-| 5 | **Every** target (`dns` domain or `whois` IP range) with a successful check after the CA's identity entry (its last `certificate_added` or `certificate_reenrolled`) last passed at most 48 hours before *C*'s timestamp, and there is at least one. Checks made before the identity entry don't count here, so a domain a re-enrollment dropped doesn't hold the CA back. |
+| 5 | **Every** target (`dns` domain or `whois` IP range) with a successful check after the CA's identity entry (its last `certificate_added` or `certificate_reenrolled`) last passed at most 48 hours before *C*'s timestamp, and there is at least one. Checks made before the identity entry, or later under the id of the CA it replaced, don't count here, so a domain a re-enrollment dropped doesn't hold the CA back. One that a correction of the constraints removed does, until the CA re-enrolls. |
 | 6 | At least 7 days between `certificate_added` and *C*'s timestamp, or, if probation was restarted, between the latest restart and *C*'s timestamp. Two entries restart it, as the status replay (rule 3) reaches them: a `certificate_reinstated` entry whose details start with "Certificate reinstated after a new round of verification" (a CA revoked for failed checks that passed them all again when its certificate was uploaded), and a `certificate_reenrolled` entry that carries on a probationary status (a reissue of a CA that hasn't finished probation). A reinstatement by the policy re-evaluation, or a re-enrollment of an active CA, doesn't restart it. |
 | 7 | The certificate's `notAfter` is after *C*'s timestamp. |
+| 8 | Every DNS name and IP range the certificate permits has passed a check after the CA's identity entry, logged under the same CA id, and its Name Constraints are present, critical and well formed, limit DNS names, and permit nothing but DNS names, IP ranges, and email constraints within those DNS names ([`PROTOCOL.md`](PROTOCOL.md) §9.2). |
+
+The numbers in rules 4, 5 and 6 are fixed. A release states them (`rules`), but the client, the monitor and
+`verifyRelease()` use the published values and reject a release that states others.
 
 The release also requires that the stored PEM hashes to the CA's recorded fingerprints, and that the evidence rows are
 the leaves of the signed tree. CAs the database lists as active but that fail are recorded, with the reason, in the
@@ -92,7 +96,8 @@ never eligible. The evidence of a re-enrolled CA includes its predecessors' entr
 ```
 
 `evidence_sha256` is `SHA-256(JCS(evidence document))`. The PEM bundle (`format=pem`) is the certificates sorted by
-fingerprint, each as `# Subject: …\n# Fingerprint: …\n<PEM>`, joined by a blank line. Every export response carries
+fingerprint, each as `# Subject: …\n# Fingerprint: …\n# Trust: … (never code signing)\n<PEM>`, joined by a blank line
+([`PROTOCOL.md`](PROTOCOL.md) §10.5). Every export response carries
 `X-Release-Id`, `X-Manifest-SHA256`, `X-Checkpoint-Id`, `X-Tree-Size` and `X-Tree-Root` headers.
 
 ## Release format 5
@@ -142,11 +147,17 @@ Both can be checked against the certificate in the evidence; `verifyRelease()` a
    transition ([`LOG_KEYS.md`](LOG_KEYS.md)).
 2. Verify the checkpoint: its signature or signatures over `JCS{version, treeSize, rootHash, timestamp, previousSTH}` and
    `checkpoint_hash = SHA-256(JCS{tree_size, root_hash, timestamp, previous_checkpoint_hash})`. Find it in Rekor.
-3. For each certificate, check `evidence_sha256`, that the PEM's DER hashes to both fingerprints, and that its key and
-   signature algorithm meet [`CA_POLICY.md`](CA_POLICY.md).
+3. For each certificate, check `evidence_sha256`, that the PEM is one plain block whose DER hashes to both fingerprints,
+   that `subject`, `not_after`, `ip_scope` and `trust_purposes` are what the certificate says, that it signed itself, and
+   that its key and signature algorithm meet [`CA_POLICY.md`](CA_POLICY.md).
 4. For each evidence entry, recompute its leaf hash and verify its inclusion proof (RFC 9162 §2.1.3.2) against the
    checkpoint root.
-5. Re-check rules 2, 3, 5, 6 and 7 from the evidence.
+5. Check that `rules` are the published ones, that no entry is dated after the checkpoint, and rules 2, 3, 5, 6, 7 and
+   8 from the evidence.
+6. Check the release's age before you rely on it.
+
+[`PROTOCOL.md`](PROTOCOL.md) §11.1 has every step in full. These steps hold for the entries the release shows. An
+operator could leave out a revocation, and only the monitor, which has the whole log, would see it.
 
 `POST /api/transparency/verify-snapshot` performs steps 1–5 on a submitted snapshot, and `verifyRelease()` in
 `src/trust/release.ts` does the same in code. Rule 4 needs the whole log; the monitor checks it, and also checks the

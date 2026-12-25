@@ -6,18 +6,23 @@ package dnssec
 
 import (
 	"encoding/base64"
-	"encoding/json"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/caramelfox-networks/openauthority/client/internal/jcs"
 )
 
 // Evidence is a DNS check's evidence document (docs/VERIFICATION_EVIDENCE.md), as far as it
 // matters here.
 type Evidence struct {
+	Type           string `json:"type"`
+	Domain         string `json:"domain"`
 	ExpectedRecord string `json:"expected_record"`
 	CapturedAt     string `json:"captured_at"`
 	Responses      []struct {
 		OK       bool   `json:"ok"`
+		URL      string `json:"url"`
 		Query    string `json:"query"`
 		Response string `json:"response"`
 	} `json:"responses"`
@@ -29,55 +34,94 @@ type Evidence struct {
 	} `json:"dnssec"`
 }
 
-// Legacy is evidence from before weak links were recorded, which counted a weak zone as proven.
-func (e *Evidence) Legacy() bool { return e.DNSSEC == nil || e.DNSSEC.WeakLinks == nil }
+// weakLinksSince is when every new evidence document had come to record weak links.
+var weakLinksSince = time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+
+// Legacy is evidence from before weak links were recorded, which counted a weak zone as proven. Newer
+// evidence that leaves them out gets no such benefit.
+func (e *Evidence) Legacy() bool {
+	at, err := time.Parse(time.RFC3339Nano, e.CapturedAt)
+	return err == nil && at.Before(weakLinksSince) && (e.DNSSEC == nil || e.DNSSEC.WeakLinks == nil)
+}
 
 // ParseEvidence reads an evidence document.
 func ParseEvidence(raw []byte) (*Evidence, error) {
+	v, err := jcs.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
 	var e Evidence
-	if err := json.Unmarshal(raw, &e); err != nil {
+	if err := jcs.Into(v, &e); err != nil {
 		return nil, err
 	}
 	return &e, nil
 }
 
+// independentHosts are the resolvers whose answers count, by the host in their URL. The operator's own is only
+// a witness.
+var independentHosts = map[string]bool{"cloudflare-dns.com": true, "dns.google": true, "dns.quad9.net": true}
+
+// serviceSignedZoneOf is signedZoneOf by what the service can check of a chain.
+func serviceSignedZoneOf(name string, chain [][]byte, at time.Time, anchors []Anchor) string {
+	v, err := NewValidator(chain, at.Unix(), anchors)
+	if err != nil {
+		return ""
+	}
+	v.service = true
+	return v.signedZoneOf(name)
+}
+
 // Assess validates a successful DNS check's evidence (as src/verification/dnssec-check.ts). The
 // status is "proven", "weak" (a zone below the TLD uses a weak algorithm; weak links at the TLD or
-// root leave it proven), "unsigned", "no-chain" or "invalid"; the links are the validated chain's
-// weak links.
+// root leave it proven), "unsigned", "unsupported" (signed only with an algorithm the service can't
+// check, below no zone that is proven signed: no better than unsigned), "no-chain" or "invalid"; the
+// links are the validated chain's weak links. It is decided, as the service does, from the independent
+// resolvers' answers for the name that the check passed at: the first of _openauthority.<domain> and <domain>
+// for which two of them returned the record.
 func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakLink) {
-	want := strings.ToLower(strings.Join(strings.Fields(e.ExpectedRecord), ""))
+	domain := lowerName(e.Domain)
+	want := lowerASCII(noSpace(e.ExpectedRecord))
 	type answer struct {
 		query string
 		raw   []byte
 	}
-	var signed []answer
+	var answers, signed []answer
+	agree := map[string]map[string]bool{"_openauthority." + domain: {}, domain: {}}
 	for _, r := range e.Responses {
-		if !r.OK || r.Response == "" {
+		u, err := url.Parse(r.URL)
+		if !r.OK || err != nil || !independentHosts[lowerName(u.Hostname())] {
 			continue
 		}
 		raw, err := base64.StdEncoding.DecodeString(r.Response)
-		if err != nil {
+		// The record is looked for at these two names. Signed or not, an answer about another is no evidence
+		q := strings.TrimSuffix(lowerName(r.Query), ".")
+		if err != nil || agree[q] == nil {
 			continue
 		}
-		rrs, err := Records(raw)
-		if err != nil {
+		answers = append(answers, answer{q, raw})
+		if answersWith(raw, q, want) {
+			agree[q][lowerName(u.Hostname())] = true
+		}
+	}
+	name := "_openauthority." + domain
+	agreed := len(agree[name]) >= 2
+	if !agreed && len(agree[domain]) >= 2 {
+		name, agreed = domain, true
+	}
+	for _, a := range answers {
+		rrs, err := Records(a.raw)
+		if err != nil || (agreed && a.query != name) {
 			continue
 		}
-		q := strings.TrimSuffix(strings.ToLower(r.Query), ".")
-		hasRecord, hasSig := false, false
+		hasRecord, hasSig := answersWith(a.raw, a.query, want), false
 		for _, rr := range rrs {
-			hasRecord = hasRecord || (rr.Type == TypeTXT && rr.Name == q && TXTText(rr.RData) == want)
-			hasSig = hasSig || (rr.Type == TypeRRSIG && rr.Name == q)
+			hasSig = hasSig || (rr.Type == TypeRRSIG && rr.Name == a.query)
 		}
 		if hasRecord && hasSig {
-			signed = append(signed, answer{q, raw})
+			signed = append(signed, a)
 		}
 	}
-	if len(signed) == 0 {
-		return "unsigned", "", nil
-	}
-	if len(e.DNSSECChain) == 0 {
+	if len(signed) > 0 && len(e.DNSSECChain) == 0 {
 		return "no-chain", "signed answer, but no DNSKEY/DS chain was recorded", nil
 	}
 	at, err := time.Parse(time.RFC3339Nano, e.CapturedAt)
@@ -91,10 +135,18 @@ func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakL
 			chain = append(chain, m)
 		}
 	}
+	if len(signed) == 0 {
+		// Unsigned, unless the evidence itself proves that a zone holding the name is signed
+		if zone := serviceSignedZoneOf(name, chain, at, anchors); err == nil && zone != "" {
+			return "invalid", zone + " is DNSSEC-signed, but no answer carried signatures", nil
+		}
+		return "unsigned", "", nil
+	}
 	if err != nil {
 		return "invalid", "evidence time or chain is unreadable", nil
 	}
 	var reasons []string
+	checkable := false
 	for _, s := range signed {
 		v, err := NewValidator(append([][]byte{s.raw}, chain...), at.Unix(), anchors)
 		var zone string
@@ -103,6 +155,7 @@ func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakL
 			zone, err = v.Validate(s.query, TypeTXT)
 		}
 		if err != nil {
+			checkable = checkable || v == nil || v.hasSupportedSignature(s.query, TypeTXT)
 			reasons = append(reasons, err.Error())
 			continue
 		}
@@ -117,6 +170,9 @@ func Assess(e *Evidence, anchors []Anchor) (status, detail string, links []WeakL
 			return "weak", s.query + " signed by " + dot(zone) + ", with weak algorithms in its own zones: " + WeakText(own), links
 		}
 		return "proven", s.query + " signed by " + dot(zone), links
+	}
+	if !checkable && serviceSignedZoneOf(signed[0].query, chain, at, anchors) == "" {
+		return "unsupported", "signed only with algorithms the service can't check, and no zone of its name is proven signed", nil
 	}
 	return "invalid", reasons[0], nil
 }

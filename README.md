@@ -18,7 +18,8 @@ OpenAuthority explores an alternative trust distribution model where certificate
 This project is intentionally experimental and research-oriented.
 
 A live instance runs at [openauthority.dev](https://openauthority.dev). The design is described in the
-[whitepaper](<OpenAuthority Whitepaper.pdf>).
+[whitepaper](<OpenAuthority Whitepaper.pdf>) ([LaTeX source](docs/whitepaper/openauthority.tex)), and
+every format and rule in the [protocol specification](docs/PROTOCOL.md).
 
 ---
 
@@ -87,7 +88,10 @@ To be accepted, a CA must:
 - publish `openauthority-ca-sha512=<SHA-512 fingerprint>` as a TXT record at `_openauthority.<domain>` (or at
   `<domain>`) for each permitted domain;
 - for each permitted IP range, carry the same fingerprint in the remarks of an RDAP registration covering the range;
-- keep any rfc822Name (email) constraints within its permitted DNS names.
+- keep any rfc822Name (email) constraints within its permitted DNS names;
+- write constraint names as `example.com` or `.example.com`, without a dot at the end, spaces or empty labels, and
+  otherwise be well-formed DER (some X.509 parsers refuse the whole certificate if not;
+  [`docs/CA_POLICY.md`](docs/CA_POLICY.md)).
 
 A new CA is probationary for 7 days (checked every 6 hours) and needs 28 successful checks before it is exported;
 active CAs are checked every 24 hours. A CA drops out of exports if any of its domains or IP ranges last passed a check
@@ -181,7 +185,7 @@ sudo openauthority install          # Windows: openauthority.exe install, from a
 
    It answers `ok`, `outcome` (`new`, `reenrollment`, `reinstatement` or `rejected`), `dnsRecords`, and `checks`: one per check, each
    `pass`, `fail` or `warn` (e.g. a zone without DNSSEC), with a `message` and, unless it passed, a `fix`. It allows
-   30 requests an hour per address, separately from uploads.
+   30 requests an hour per address (an IPv6 /64 counts as one), separately from uploads.
 5. Upload the certificate (PEM or DER). Every domain and range is checked at once, and the upload is refused if any
    check fails:
 
@@ -221,6 +225,8 @@ exports) can reissue its root excluding them. The new certificate must:
   old exclusion kept (adding exclusions or narrowing names is fine; anything new needs a fresh enrollment);
 - pass the same checks as an enrollment, so publish the TXT record for the **new** fingerprint first (keep the old
   one until the re-enrollment is done).
+
+A CA can be re-enrolled 32 times; after that it needs a new key and a fresh enrollment.
 
 Upload it the same way as a new CA (the website's upload form, or `/api/upload`). A certificate with the key of a CA
 already in the store is recognized as a reissue and re-enrolls that CA (the response has `reenrolled: true` and
@@ -270,7 +276,7 @@ against the schemas.
 | `GET /feeds/domain/<domain>.atom\|.json` | Enrollments and status changes of the CAs whose permitted names reach a domain (Atom or JSON Feed) |
 | `GET /feeds/trust-store.atom\|.json` | CAs added to and removed from the trust store, release by release |
 | `GET /health` | Service status, and each cron step's last run, last success and failures in a row |
-| `POST /transparency/verify-snapshot` | Verifies a submitted release |
+| `POST /transparency/verify-snapshot` | Verifies a submitted release (60 requests an hour per address) |
 | `POST /precheck` | Runs every upload check on a certificate (multipart field `certificate`) and reports each one, storing nothing |
 | `POST /upload` | Submits a CA (multipart field `certificate`); a reissue of a CA in the store re-enrolls it, and the certificate of a CA revoked for failed checks is re-verified (200) |
 | `POST /reenroll` | Replaces a CA's certificate with a narrower one, same key (fields `certificate`, `ca_id`) |
@@ -431,7 +437,7 @@ DNSSEC-proven (existing CAs are unaffected). To sign the Apple profile, set `MOB
 and `MOBILECONFIG_SIGNING_CERT` (PEM: the signing certificate, then any intermediates) as secrets; RSA and ECDSA
 P-256/P-384 keys are supported, and devices show the profile as verified when the chain leads to a root they trust. A
 cron step that starts failing, or recovers, is also posted, and so are log
-entries left without a checkpoint for over 2 hours. The transparency monitor posts its own alerts; see
+entries left without a checkpoint for over 2 hours and CAs whose check is over 2 hours late. The transparency monitor posts its own alerts; see
 `monitor/README.md`.
 
 Create the database schema (new installs):

@@ -66,6 +66,18 @@ describe("promotion", () => {
     expect(status(ca.id)).toBe("active");
   });
 
+  it("promotes only together with its log entry, and once when two runs overlap", async () => {
+    const ca = await candidate({});
+    const promotions = () => db.raw.prepare("SELECT COUNT(*) AS n FROM verification_log WHERE check_type = 'certificate_promoted'").get() as any;
+    db.raw.exec("CREATE TRIGGER full BEFORE INSERT ON verification_log BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+    await expect(promoteEligibleCertificates(env)).rejects.toThrow(/disk full/);
+    expect(status(ca.id)).toBe("probationary");
+    db.raw.exec("DROP TRIGGER full");
+    await Promise.all([promoteEligibleCertificates(env), promoteEligibleCertificates(env)]);
+    expect(status(ca.id)).toBe("active");
+    expect(promotions().n).toBe(1);
+  });
+
   it("measures probation from the log: a reissue while probationary starts it over", async () => {
     // CA 1 enrolled 8 days ago, still probationary, re-enrolled as CA 2 yesterday: CA 2 starts over
     const old = await insertCA(db, { status: "probationary" });
@@ -75,7 +87,7 @@ describe("promotion", () => {
     db.raw.prepare("UPDATE certificate_authorities SET successful_verification_count = 30, created_at = ? WHERE id = ?")
       .run(new Date(Date.now() - 8 * 86400_000).toISOString(), next.id);
     await appendAt(env, { caId: old.id, checkType: "certificate_superseded", target: old.subject,
-      details: `Superseded by CA ${next.id}`, checkedAt: new Date(Date.now() - 86400_000) });
+      details: `Superseded by CA ${next.id} (Fingerprint: ${next.fingerprint_sha256})`, checkedAt: new Date(Date.now() - 86400_000) });
     await appendAt(env, { caId: next.id, checkType: "certificate_reenrolled", target: next.subject,
       details: `Re-enrolled from CA ${old.id} (fingerprint sha256 ${old.fingerprint_sha256}). Fingerprint: ${next.fingerprint_sha256}`,
       checkedAt: new Date(Date.now() - 86400_000) });

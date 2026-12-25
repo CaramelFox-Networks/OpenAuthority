@@ -10,12 +10,14 @@
    {
     "resolver": "Cloudflare",
     "query": "_openauthority.caramelfox.net",
+    "url": "https://cloudflare-dns.com/dns-query",
     "ok": true,
     "response": "FTOBoAABAAIAAAABDl9vcGVuYXV0aG9yaXR5CmNhcmFtZWxmb3gDbmV0AAAQAAHADAAQAAEAAAEsAJmYb3BlbmF1dGhvcml0eS1jYS1zaGE1MTI9YzNlODQyNWFhY2E4ZWQxYTE3ZThjMmI1YjhiNmRmYzE1ZDU0ZGE5N2I0YWNiZGE5YTEwNDI0NjY4YTI3OWJmMGUyOWNjNTg0N2I4ZDJjY2M1MWMxODlkYTIyZmNjNDA0ZGVhZmQ1YzIxZTYwNmE3NzNjODZiOWE4YjFjOTY2YmHADAAuAAEAAAEsAGIAEA8DAAABLGsx3uprClHqGmYKY2FyYW1lbGZveANuZXQAQ88PNcTOsfAjHAeASXIoLOzAwJeomTlTfhgRMhaMJHUXe32o05DrVdwzjzPYlv+9AXMPVYzE6J6NLWnm7eOjBAAAKQTQAACAAAAA"
    },
    {
     "resolver": "Google",
     "query": "_openauthority.caramelfox.net",
+    "url": "https://dns.google/dns-query",
     "ok": true,
     "response": "VAyBoAABAAIAAAABDl9vcGVuYXV0aG9yaXR5CmNhcmFtZWxmb3gDbmV0AAAQAAHADAAQAAEAAAEsAJmYb3BlbmF1dGhvcml0eS1jYS1zaGE1MTI9YzNlODQyNWFhY2E4ZWQxYTE3ZThjMmI1YjhiNmRmYzE1ZDU0ZGE5N2I0YWNiZGE5YTEwNDI0NjY4YTI3OWJmMGUyOWNjNTg0N2I4ZDJjY2M1MWMxODlkYTIyZmNjNDA0ZGVhZmQ1YzIxZTYwNmE3NzNjODZiOWE4YjFjOTY2YmHADAAuAAEAAAEsAGIAEA8DAAABLGsx3uprClHqGmYKY2FyYW1lbGZveANuZXQAQ88PNcTOsfAjHAeASXIoLOzAwJeomTlTfhgRMhaMJHUXe32o05DrVdwzjzPYlv+9AXMPVYzE6J6NLWnm7eOjBAAAKQIAAACAAAAA"
    }
@@ -76,12 +78,14 @@
    {
     "resolver": "Cloudflare",
     "query": "_openauthority.winterfox.tech",
+    "url": "https://cloudflare-dns.com/dns-query",
     "ok": true,
     "response": "bhSBoAABAAIAAAABDl9vcGVuYXV0aG9yaXR5CXdpbnRlcmZveAR0ZWNoAAAQAAHADAAQAAEAAAEsAJmYb3BlbmF1dGhvcml0eS1jYS1zaGE1MTI9MGQzOTRjOGU3ZTJkZTFmNzJlNjNlMWE2MmI2ZjQxMGIzZWRlNjcxNzY3OWNjOTIzMzMwNDgxYWU2OWEwZGUwMWZiYWQzZmRlMDMxMWYwZjg3MTIyMWQzYTVlNzBiNjllNTlmNTkwYjQ0OWRhNDc1NTdlN2IwMDg4NGRiNGY4MzjADAAuAAEAAAEsAGIAEA0DAAABLGsM6HZrCilWhskJd2ludGVyZm94BHRlY2gA1iCvXO98viFmjwdNGPokOR7hDB+sR4o9o6eB1Y/ovP1IzKTdN1zBR/KlBTPtXg29OpHuEf2eokNenjKySVfKkwAAKQTQAACAAAAA"
    },
    {
     "resolver": "Google",
     "query": "_openauthority.winterfox.tech",
+    "url": "https://dns.google/dns-query",
     "ok": true,
     "response": "D7uBoAABAAIAAAABDl9vcGVuYXV0aG9yaXR5CXdpbnRlcmZveAR0ZWNoAAAQAAHADAAQAAEAAAEsAJmYb3BlbmF1dGhvcml0eS1jYS1zaGE1MTI9MGQzOTRjOGU3ZTJkZTFmNzJlNjNlMWE2MmI2ZjQxMGIzZWRlNjcxNzY3OWNjOTIzMzMwNDgxYWU2OWEwZGUwMWZiYWQzZmRlMDMxMWYwZjg3MTIyMWQzYTVlNzBiNjllNTlmNTkwYjQ0OWRhNDc1NTdlN2IwMDg4NGRiNGY4MzjADAAuAAEAAAEsAGIAEA0DAAABLGsM6HZrCilWhskJd2ludGVyZm94BHRlY2gAhTDXaCxen0vg/yE2ZbihlQ8eDzumjCDpjsPzK97OC15htUGPPrHfAkrPpNrQtFAtcGR7PskfpBlW9cqPr/cYewAAKQIAAACAAAAA"
    }

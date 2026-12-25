@@ -132,14 +132,13 @@ export async function domainFeed(env: Env, domain: string): Promise<Feed> {
 
   let items: FeedItem[] = [];
   if (matching.size > 0) {
-    const ids = [...matching.keys()];
     const { results } = await env.DB.prepare(`
       SELECT id, ca_id, check_type, details, checked_at, tree_position FROM verification_log
-      WHERE ca_id IN (${ids.map(() => "?").join(", ")})
+      WHERE ca_id IN (SELECT value FROM json_each(?))
         AND check_type IN (${STATUS_EVENTS.map(() => "?").join(", ")})
         AND leaf_hash IS NOT NULL
       ORDER BY tree_position DESC LIMIT ${FEED_ITEMS}
-    `).bind(...ids, ...STATUS_EVENTS).all<{ id: number; ca_id: number; check_type: string; details: string; checked_at: string; tree_position: number }>();
+    `).bind(JSON.stringify([...matching.keys()]), ...STATUS_EVENTS).all<{ id: number; ca_id: number; check_type: string; details: string; checked_at: string; tree_position: number }>();
     items = results.map(e => {
       const ca = matching.get(e.ca_id)!;
       return {

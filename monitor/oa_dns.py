@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -25,6 +26,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from oa_http import FetchError
+
+
+_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def lower(name: str) -> str:
+    """A DNS name in lower case: the ASCII letters only (RFC 4343). Its other octets stand as Latin-1."""
+    return name.translate(_LOWER)
 
 
 def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
@@ -49,7 +58,7 @@ def _dns_name(data: bytes, off: int, depth: int = 0) -> tuple[str, int]:
             break
         if n & 0xC0 or off + 1 + n > len(data):
             raise ValueError("bad name")
-        labels.append(data[off + 1:off + 1 + n].decode("ascii", "replace"))
+        labels.append(data[off + 1:off + 1 + n].decode("latin-1"))
         off += 1 + n
     return ".".join(l for l in labels if l), (end if end is not None else off)
 
@@ -63,7 +72,7 @@ def parse_dns_txt(data: bytes) -> dict:
     off, questions = 12, []
     for _ in range(qd):
         name, off = _dns_name(data, off)
-        questions.append(name.lower())
+        questions.append(lower(name))
         off += 4
     txt, sigs = [], 0
     for _ in range(an):
@@ -108,8 +117,16 @@ ROOT_TRUST_ANCHORS = (
     (38696, 8, 2, "683d2d0acb8c9b712a1948b27f741219298d0a450d612c483af444a4c0fb2b16"),
 )
 
-T_TXT, T_OPT, T_DS, T_RRSIG, T_DNSKEY = 16, 41, 43, 46, 48
+T_NS, T_SOA, T_TXT, T_DNAME, T_OPT, T_DS, T_RRSIG, T_NSEC, T_DNSKEY, T_NSEC3 = 2, 6, 16, 39, 41, 43, 46, 47, 48, 50
+# The signature algorithms checked here, and those that the service can check: all of them but Ed448
+ALGORITHMS = frozenset({5, 7, 8, 10, 13, 14, 15, 16})
+SERVICE_ALGORITHMS = ALGORITHMS - {16}
+DS_DIGESTS = frozenset({1, 2, 4})
 DNSKEY_ZONE, DNSKEY_REVOKE = 0x0100, 0x0080
+# NSEC3 records with more hash iterations than this prove nothing here (RFC 9276 §3.2 has them at 0)
+NSEC3_MAX_ITERATIONS = 100
+# The label a CA's record stands at, below the domain that the check is for
+RECORD_LABEL = "_openauthority"
 
 
 class DnssecError(Exception):
@@ -147,7 +164,7 @@ def dns_rrs(data: bytes) -> list[RR]:
         if off + 10 + rdlen > len(data):
             raise ValueError("truncated RDATA")
         if rtype != T_OPT:
-            out.append(RR(name.lower().rstrip("."), rtype, rclass, ttl, data[off + 10:off + 10 + rdlen], data, off + 10))
+            out.append(RR(lower(name), rtype, rclass, ttl, data[off + 10:off + 10 + rdlen], data, off + 10))
         off += 10 + rdlen
     return out
 
@@ -155,8 +172,8 @@ def dns_rrs(data: bytes) -> list[RR]:
 def name_wire(name: str) -> bytes:
     """Canonical (RFC 4034 §6.2) wire form: lower case, uncompressed."""
     out = b""
-    for label in [l for l in name.lower().split(".") if l]:
-        out += bytes([len(label)]) + label.encode("ascii")
+    for label in [l for l in lower(name).split(".") if l]:
+        out += bytes([len(label)]) + label.encode("latin-1")
     return out + b"\x00"
 
 
@@ -187,7 +204,7 @@ def parse_rrsig(rr: RR) -> RRSIG:
     if len(d) < 19:
         raise ValueError("short RRSIG")
     signer, end = _dns_name(rr.msg, rr.rdata_off + 18)
-    signer = signer.lower().rstrip(".")
+    signer = lower(signer)
     sig = rr.msg[end:rr.rdata_off + len(d)]
     return RRSIG((d[0] << 8) | d[1], d[2], d[3], int.from_bytes(d[4:8], "big"), int.from_bytes(d[8:12], "big"),
                  int.from_bytes(d[12:16], "big"), (d[16] << 8) | d[17], signer, sig, d[:18] + name_wire(signer))
@@ -220,6 +237,9 @@ def verify_dnssec_signature(algorithm: int, key: bytes, sig: bytes, data: bytes)
             else:
                 elen, rest = key[0], key[1:]
             e, n = int.from_bytes(rest[:elen], "big"), int.from_bytes(rest[elen:], "big")
+            # What the service and the client take too: crypto libraries differ on keys beyond this
+            if not (512 <= n.bit_length() <= 4096 and 3 <= e < 2**31 and e & n & 1):
+                return False
             h = {5: hashes.SHA1(), 7: hashes.SHA1(), 8: hashes.SHA256(), 10: hashes.SHA512()}[algorithm]
             rsa.RSAPublicNumbers(e, n).public_key().verify(sig, data, padding.PKCS1v15(), h)
             return True
@@ -270,6 +290,8 @@ def dnskey_weakness(rdata: bytes) -> Optional[str]:
         return "ECDSA P-256 (alg 13)"
     if alg in (8, 10):
         key = rdata[4:]
+        if len(key) < 3:
+            return f"RSA key of 0 bits (alg {alg})"
         elen, off = ((key[1] << 8) | key[2], 3) if key[0] == 0 else (key[0], 1)
         bits = int.from_bytes(key[off + elen:], "big").bit_length()
         return f"RSA key of {bits} bits (alg {alg})" if bits < MIN_DNSSEC_RSA_BITS else None
@@ -285,19 +307,92 @@ def weak_text(links: list[dict]) -> str:
     return "; ".join(f"{w['zone']}: {w['problem']}" for w in links)
 
 
-class DnssecValidator:
-    """Validates RRsets from a set of DNS responses against the root trust anchor, as of time `at`."""
+def bitmap_types(data: bytes) -> set[int]:
+    """The record types in an NSEC or NSEC3 type bitmap (RFC 4034 §4.1.2)."""
+    types, i, last = set(), 0, -1
+    while i < len(data):
+        if i + 2 > len(data) or data[i] <= last or not 1 <= data[i + 1] <= 32 or i + 2 + data[i + 1] > len(data):
+            raise ValueError("bad type bitmap")
+        last = data[i]
+        for j, octet in enumerate(data[i + 2:i + 2 + data[i + 1]]):
+            types |= {last * 256 + j * 8 + bit for bit in range(8) if octet & (0x80 >> bit)}
+        i += 2 + data[i + 1]
+    return types
 
-    def __init__(self, messages: list[bytes], at: int, anchors=None):
-        self.at, self.anchors = at, ROOT_TRUST_ANCHORS if anchors is None else anchors
+
+def nsec_types(rdata: bytes) -> set[int]:
+    """The types at an NSEC record's owner; the next owner's name, before them, is never compressed."""
+    i = 0
+    while i < len(rdata) and 0 < rdata[i] < 64:
+        i += 1 + rdata[i]
+    if i >= len(rdata) or rdata[i] != 0:
+        raise ValueError("bad NSEC")
+    return bitmap_types(rdata[i + 1:])
+
+
+@dataclass
+class NSEC3:
+    owner: str              # its hash, as the first label has it
+    next: str               # the next hash, in the same form
+    opt_out: bool
+    iterations: int
+    salt: bytes
+    types: set[int]
+
+
+def parse_nsec3(owner: str, rdata: bytes) -> NSEC3:
+    """An NSEC3 record that a validator has to know: SHA-1, and no flag but opt-out (RFC 5155 §8.1, §8.2)."""
+    if len(rdata) < 5 or rdata[0] != 1 or rdata[1] > 1:
+        raise ValueError("unknown NSEC3")
+    end = 5 + rdata[4]
+    if len(rdata) < end + 21 or rdata[end] != 20 or not re.fullmatch("[0-9a-v]{32}", owner):
+        raise ValueError("bad NSEC3")
+    return NSEC3(owner, base32hex(rdata[end + 1:end + 21]), rdata[1] == 1, (rdata[2] << 8) | rdata[3], rdata[5:end],
+                 bitmap_types(rdata[end + 21:]))
+
+
+def base32hex(digest: bytes) -> str:
+    return base64.b32hexencode(digest).decode().lower()
+
+
+def nsec3_hash(name: str, salt: bytes, iterations: int) -> str:
+    """RFC 5155 §5."""
+    digest = hashlib.sha1(name_wire(name) + salt).digest()
+    for _ in range(iterations):
+        digest = hashlib.sha1(digest + salt).digest()
+    return base32hex(digest)
+
+
+def _covers(record: NSEC3, h: str) -> bool:
+    """Whether a hash lies between a record's own and the next, which for the last record is the first one's."""
+    if record.owner < record.next:
+        return record.owner < h < record.next
+    return h > record.owner or h < record.next
+
+
+class DnssecValidator:
+    """Validates RRsets from a set of DNS responses against the root trust anchor, as of time `at`, by
+    signatures of `algorithms`."""
+
+    def __init__(self, messages: list[bytes], at: int, anchors=None, algorithms=ALGORITHMS):
+        self.at, self.anchors, self.algorithms = at, ROOT_TRUST_ANCHORS if anchors is None else anchors, algorithms
         self.pool: dict[tuple[str, int], dict] = {}
+        # NSEC and NSEC3 records, message by message: a zone can have changed its chain of them between two answers
+        self.denials: list[tuple[str, int, dict]] = []
         for m in messages:
+            denials: dict[tuple[str, int], dict] = {}
             for rr in dns_rrs(m):
-                if rr.rtype == T_RRSIG:
-                    sig = parse_rrsig(rr)
-                    self._set(rr.name, sig.covered, rr.rclass)["sigs"].append(sig)
-                else:
-                    self._set(rr.name, rr.rtype, rr.rclass)["rdatas"].add(rr.rdata)
+                sig = parse_rrsig(rr) if rr.rtype == T_RRSIG else None
+                rtype = sig.covered if sig else rr.rtype
+                sets = [self._set(rr.name, rtype, rr.rclass)]
+                if rtype in (T_NSEC, T_NSEC3) and rr.rclass == 1:
+                    sets.append(denials.setdefault((rr.name, rtype), {"class": 1, "rdatas": set(), "sigs": []}))
+                for s in sets:
+                    if sig:
+                        s["sigs"].append(sig)
+                    else:
+                        s["rdatas"].add(rr.rdata)
+            self.denials += [(name, rtype, s) for (name, rtype), s in denials.items() if len(s["rdatas"]) == 1]
         self._keys: dict[str, list[bytes]] = {}
         self._ds_types: dict[str, set[int]] = {}
         self._parent: dict[str, str] = {}
@@ -308,9 +403,9 @@ class DnssecValidator:
     def rrset(self, name: str, rtype: int) -> dict:
         return self.pool.get((name, rtype), {"class": 1, "rdatas": set(), "sigs": []})
 
-    def _verify(self, name: str, rtype: int, keys: list[bytes], signer_zone: Optional[str]) -> str:
-        """Check the RRset with one of `keys`; returns the signer, or raises with the reason."""
-        rs = self.rrset(name, rtype)
+    def _verify(self, name: str, rtype: int, keys: list[bytes], signer_zone: Optional[str], rs: Optional[dict] = None) -> str:
+        """Check the RRset (or `rs`) with one of `keys`; returns the signer, or raises with the reason."""
+        rs = rs or self.rrset(name, rtype)
         if not rs["rdatas"]:
             raise DnssecError(f"no {rtype} records for {name or '.'}")
         reasons = []
@@ -323,7 +418,7 @@ class DnssecValidator:
                 reasons.append("signature not valid at the check time"); continue
             data = rrset_signed_data(sig, name, rtype, rs["class"], list(rs["rdatas"]))
             for k in keys or self.zone_keys(sig.signer):
-                if k[3] == sig.algorithm and key_tag(k) == sig.key_tag and \
+                if k[3] == sig.algorithm and sig.algorithm in self.algorithms and key_tag(k) == sig.key_tag and \
                         verify_dnssec_signature(sig.algorithm, k[4:], sig.signature, data):
                     return sig.signer
             reasons.append(f"no key of {sig.signer or '.'} verifies the signature (alg {sig.algorithm})")
@@ -353,7 +448,7 @@ class DnssecValidator:
                 raise DnssecError(f"no DS for {zone} in the chain")
             parent = self._verify_ds(zone, depth)
             trusted = []
-            for d in ds["rdatas"]:
+            for d in [d for d in ds["rdatas"] if len(d) >= 4]:
                 tag, alg, dtype, digest = (d[0] << 8) | d[1], d[2], d[3], d[4:].hex()
                 match = [k for k in dnskeys if key_tag(k) == tag and k[3] == alg and ds_digest(zone, k, dtype) == digest]
                 trusted += match
@@ -381,6 +476,82 @@ class DnssecValidator:
             out += [{"zone": zone or ".", "problem": p} for p in sorted(problems)]
             zone = self._parent.get(zone)
         return out
+
+    def has_supported_signature(self, name: str, rtype: int) -> bool:
+        """Whether any signature over the RRset uses an algorithm that the service can check."""
+        return any(s.algorithm in SERVICE_ALGORITHMS for s in self.rrset(name, rtype)["sigs"])
+
+    def signed_zone_of(self, name: str) -> Optional[str]:
+        """The deepest zone below the TLD that holds `name` and is proven signed, or None: also if that zone proves
+        that it delegates the name without DNSSEC, as co.uk does for most domains below it."""
+        labels = _labels(lower(name))
+        for i in range(len(labels) - 1):
+            zone = ".".join(labels[i:])
+            try:
+                self.zone_keys(zone)
+            except DnssecError:
+                continue
+            return None if self._delegates_unsigned(zone, labels[:i]) else zone
+        return None
+
+    def _delegates_unsigned(self, zone: str, below: list[str]) -> bool:
+        """Whether a zone that is proven signed proves that the name `below` it is not in it, nor in a signed zone
+        that it delegates: a name on the way down is delegated without a DS record (RFC 4035 §5.2, RFC 5155 §8.9)
+        or with none that can be used. `below` are the name's labels that the zone's own name lacks."""
+        records = self._nsec3_records(zone)
+        above = zone
+        for i in range(len(below) - 1, -1, -1):
+            name = ".".join(below[i:] + [zone])
+            ds = self.rrset(name, T_DS)["rdatas"]
+            if ds and self._signed_by(zone, name, T_DS, self.rrset(name, T_DS)):
+                return not any(len(d) > 4 and d[2] in self.algorithms and d[3] in DS_DIGESTS for d in ds)
+            for types in self._types_at(zone, name, records):
+                if T_NS in types and T_DS not in types and T_SOA not in types:
+                    return True
+            # Opt-out: the zone leaves unsigned delegations out of its NSEC3 records, so one can be where they have
+            # nothing. That is no proof for the record's own label: whoever can forge an answer could always claim it
+            if below[i] != RECORD_LABEL and any(
+                    (T_NS not in types or T_SOA in types) and T_DNAME not in types for types in self._types_at(zone, above, records)):
+                h = nsec3_hash(name, records[0][0].salt, records[0][0].iterations) if records else ""
+                if any(r.opt_out and _covers(r, h) and self._signed_by(zone, f"{r.owner}.{zone}", T_NSEC3, s) for r, s in records):
+                    return True
+            above = name
+        return False
+
+    def _nsec3_records(self, zone: str) -> list[tuple[NSEC3, dict]]:
+        """The zone's NSEC3 records, not yet verified. They must share their salt and iterations, or none count."""
+        out = []
+        for name, rtype, s in self.denials:
+            label, _, parent = name.partition(".")
+            if rtype == T_NSEC3 and parent == zone:
+                try:
+                    out.append((parse_nsec3(label, next(iter(s["rdatas"]))), s))
+                except ValueError:
+                    continue
+        parameters = {(r.salt, r.iterations) for r, _ in out}
+        return out if len(parameters) == 1 and out[0][0].iterations <= NSEC3_MAX_ITERATIONS else []
+
+    def _types_at(self, zone: str, name: str, records: list[tuple[NSEC3, dict]]) -> list[set[int]]:
+        """The types that `name` has by each verified NSEC or NSEC3 record of the zone that is about it."""
+        out = []
+        for owner, rtype, s in self.denials:
+            if rtype == T_NSEC and owner == name and self._signed_by(zone, owner, rtype, s):
+                try:
+                    out.append(nsec_types(next(iter(s["rdatas"]))))
+                except ValueError:
+                    continue
+        if records:
+            h = nsec3_hash(name, records[0][0].salt, records[0][0].iterations)
+            out += [r.types for r, s in records if r.owner == h and self._signed_by(zone, f"{h}.{zone}", T_NSEC3, s)]
+        return out
+
+    def _signed_by(self, zone: str, name: str, rtype: int, s: dict) -> bool:
+        """Whether the zone signed this RRset under its own name, not as the expansion of a wildcard."""
+        exact = [sig for sig in s["sigs"] if sig.labels == len(_labels(name))]
+        try:
+            return self._verify(name, rtype, self.zone_keys(zone), zone, {**s, "sigs": exact}) == zone
+        except DnssecError:
+            return False
 
     def _verify_ds(self, zone: str, depth: int) -> str:
         """A DS RRset is signed by an ancestor zone (the parent side of the cut)."""
@@ -414,9 +585,16 @@ class LiveDns:
         last: Exception = FetchError("no resolvers")
         for url in self.resolvers:
             try:
-                return self.http.get(f"{url}?dns={q}")
+                answer = self.http.get(f"{url}?dns={q}")
+                # A lookup that failed (SERVFAIL, say) says nothing, least of all that the zone is unsigned
+                if len(answer) < 12 or answer[3] & 0x0F not in (0, 3):
+                    raise FetchError(f"{url}: no answer for {name or '.'}")
+                dns_rrs(answer)
+                return answer
             except FetchError as e:
                 last = e
+            except (ValueError, IndexError):
+                last = FetchError(f"{url}: an answer for {name or '.'} that can't be read")
         raise last
 
     def chain(self, name: str) -> list[bytes]:
@@ -431,13 +609,4 @@ class LiveDns:
 
 def zone_signed_now(dns: LiveDns, domain: str, now: int) -> Optional[str]:
     """The DNSSEC-signed zone holding `domain` today (below its TLD), or None if there is none."""
-    v = DnssecValidator(dns.chain(domain), now)
-    labels = _labels(domain.lower())
-    for i in range(len(labels) - 1):
-        zone = ".".join(labels[i:])
-        try:
-            v.zone_keys(zone)
-            return zone
-        except DnssecError:
-            continue
-    return None
+    return DnssecValidator(dns.chain(domain), now).signed_zone_of(domain)

@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createTestD1 } from "../helpers/d1";
 import { makeCA, V4_ALL, V6_ALL } from "../helpers/certs";
 import { parseCertificate } from "../../src/certificate";
-import { reevaluateStoredConstraints, REEVALUATION_REVOCATION_PREFIX } from "../../src/jobs/reevaluate-constraints";
+import { reevaluateStoredConstraints } from "../../src/jobs/reevaluate-constraints";
+import { REEVALUATION_REVOCATION_PREFIX } from "../../src/trust/log-eligibility";
 import { createAuditLogEntry } from "../../src/services";
 import { verifyCertificateEligibility } from "../../src/trust";
 import { createCheckpoint } from "../../src/merkle/checkpoints";
@@ -246,7 +247,8 @@ async function policyRevoked(id: number, opts: { promoted?: boolean; reason?: st
     env, id, "certificate_revoked", "CN=Test", false,
     opts.reason ??
       `${REEVALUATION_REVOCATION_PREFIX}Certificate permits no IP addresses but does not exclude them, ` +
-      `so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees.`
+      `so it would be trusted for every IP address. Add 0.0.0.0/0 and ::/0 to excludedSubtrees. ` +
+      `Previous status: ${opts.promoted ?? true ? "active" : "probationary"}.`
   );
 }
 
@@ -275,7 +277,7 @@ describe("reinstating policy-revoked CAs", () => {
       { email: ".caramelfox.net" }, { email: "caramelfox.net" }
     ], []), { status: "revoked", storedDNS: [".caramelfox.net", "caramelfox.net"] });
     await policyRevoked(id, {
-      reason: `${REEVALUATION_REVOCATION_PREFIX}Permitted rfc822Name name constraints cannot be verified by OpenAuthority.`
+      reason: `${REEVALUATION_REVOCATION_PREFIX}Permitted rfc822Name name constraints cannot be verified by OpenAuthority. Previous status: active.`
     });
 
     await reevaluateStoredConstraints(env);
@@ -288,6 +290,16 @@ describe("reinstating policy-revoked CAs", () => {
 
     await reevaluateStoredConstraints(env);
     expect(getCA(db, id).status).toBe("probationary");
+  });
+
+  it("takes the earlier status from the revocation's entry", async () => {
+    // Promoted before, but back in probation when it was revoked; and an older entry, which doesn't say
+    for (const [serialNumber, end] of [["02", " Previous status: probationary."], ["03", ""]]) {
+      const id = await insertCA(db, await makeCA([{ dns: "example.com" }], [], { serialNumber }), { status: "revoked" });
+      await policyRevoked(id, { reason: `${REEVALUATION_REVOCATION_PREFIX}Old rule.${end}` });
+      await reevaluateStoredConstraints(env);
+      expect(getCA(db, id).status).toBe("probationary");
+    }
   });
 
   it("restores to probation, with corrected constraints, if stored constraints were wrong", async () => {
@@ -381,7 +393,7 @@ describe("reinstating policy-revoked CAs", () => {
     }
     await appendAt(env, { caId: id, checkType: "certificate_promoted", target: "CN=Test", checkedAt: new Date(now - HOUR), details: "promoted" });
     await appendAt(env, { caId: id, checkType: "certificate_revoked", target: "CN=Test", success: false,
-      checkedAt: new Date(now - HOUR / 2), details: `${REEVALUATION_REVOCATION_PREFIX}old rule` });
+      checkedAt: new Date(now - HOUR / 2), details: `${REEVALUATION_REVOCATION_PREFIX}old rule Previous status: active.` });
     await createCheckpoint(env);
 
     const ca = () => getCA(db, id);
@@ -405,52 +417,43 @@ describe("stored data and concurrent runs", () => {
     expect(JSON.parse(getCA(db, id).name_constraints_dns)).toEqual(["example.com"]);
   });
 
-  /** A database where every status UPDATE reports `changes` (as if another run got there first when 0). */
-  function withUpdateResult(meta: { changes: number } | undefined) {
-    const real = env.DB;
-    return {
-      ...env,
-      DB: {
-        ...real,
-        prepare(sql: string) {
-          const stmt = real.prepare(sql);
-          if (!/^\s*UPDATE certificate_authorities/.test(sql)) return stmt;
-          const wrap = (s: any): any => ({ ...s, bind: (...p: unknown[]) => wrap(s.bind(...p)),
-            run: async () => { await s.run(); return { success: true, meta }; } });
-          return wrap(stmt);
-        }
-      }
-    };
-  }
-
-  it("does not log a change another run already made", async () => {
+  it("logs each change once when two runs overlap", async () => {
     const revokeId = await insertCA(db, await nonCompliant());
-    const pem = await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], []);
-    const fixId = await insertCA(db, pem, { storedIP: [] });
-    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
-    expect(result.revoked.map(r => r.id)).toEqual([revokeId]);
-    expect(result.reprobated.map(r => r.id)).toEqual([fixId]);
-    expect(auditTypes(db, revokeId)).toEqual([]);
-    expect(auditTypes(db, fixId)).toEqual([]);
-  });
-
-  it("logs changes when the database doesn't report a row count", async () => {
-    const id = await insertCA(db, await nonCompliant());
     const fixId = await insertCA(db, await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [], { serialNumber: "02" }), { storedIP: [] });
     const backId = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "03" }), { status: "revoked" });
     await policyRevoked(backId);
-    await reevaluateStoredConstraints(withUpdateResult(undefined));
-    expect(auditTypes(db, id)).toEqual(["certificate_revoked"]);
+    const [a, b] = await Promise.all([reevaluateStoredConstraints(env), reevaluateStoredConstraints(env)]);
+    // Both runs saw the CA to revoke, so the second one did have a change to skip
+    expect([a, b].map(r => r.revoked.map(x => x.id))).toEqual([[revokeId], [revokeId]]);
+    expect(auditTypes(db, revokeId)).toEqual(["certificate_revoked"]);
     expect(auditTypes(db, fixId)).toEqual(["constraints_reevaluated"]);
-    expect(auditTypes(db, backId).at(-1)).toBe("certificate_reinstated");
+    expect(auditTypes(db, backId)).toEqual(["certificate_added", "certificate_promoted", "certificate_revoked", "certificate_reinstated"]);
   });
 
-  it("does not log a reinstatement another run already made", async () => {
-    const pem = await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL]);
-    const id = await insertCA(db, pem, { status: "revoked" });
-    await policyRevoked(id);
-    const result = await reevaluateStoredConstraints(withUpdateResult({ changes: 0 }));
-    expect(result.reinstated.map(r => r.id)).toEqual([id]);
-    expect(auditTypes(db, id)).toEqual(["certificate_added", "certificate_promoted", "certificate_revoked"]);
+  it("changes no CA whose log entry can't be written, and does it on the next run", async () => {
+    const revokeId = await insertCA(db, await nonCompliant());
+    db.raw.exec("CREATE TRIGGER full BEFORE INSERT ON verification_log BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+    await expect(reevaluateStoredConstraints(env)).rejects.toThrow(/disk full/);
+    expect(getCA(db, revokeId).status).toBe("active");
+    db.raw.exec("DROP TRIGGER full");
+    await reevaluateStoredConstraints(env);
+    expect(getCA(db, revokeId).status).toBe("revoked");
+    expect(auditTypes(db, revokeId)).toEqual(["certificate_revoked"]);
+
+    const failsThenWorks = async (type: string, id: number, status: string) => {
+      db.raw.exec(`CREATE TRIGGER full BEFORE INSERT ON verification_log WHEN NEW.check_type = '${type}' BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+      await expect(reevaluateStoredConstraints(env)).rejects.toThrow(/disk full/);
+      expect(getCA(db, id).status).toBe(status);
+      db.raw.exec("DROP TRIGGER full");
+      await reevaluateStoredConstraints(env);
+      expect(auditTypes(db, id).filter(t => t === type)).toHaveLength(1);
+    };
+    const fixId = await insertCA(db, await makeCA([{ dns: "example.com" }, { ip: [192, 0, 2, 0, 255, 255, 255, 0] }], [], { serialNumber: "02" }), { storedIP: [] });
+    await failsThenWorks("constraints_reevaluated", fixId, "active");
+    expect(getCA(db, fixId).status).toBe("probationary");
+    const backId = await insertCA(db, await makeCA([{ dns: "example.com" }], [V4_ALL, V6_ALL], { serialNumber: "03" }), { status: "revoked" });
+    await policyRevoked(backId);
+    await failsThenWorks("certificate_reinstated", backId, "revoked");
+    expect(getCA(db, backId).status).toBe("active");
   });
 });

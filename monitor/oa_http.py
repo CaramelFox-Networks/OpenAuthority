@@ -14,6 +14,7 @@ Part of the OpenAuthority monitor (oa_monitor.py); shares no code with the servi
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -22,7 +23,16 @@ from typing import Any
 
 
 class FetchError(Exception):
-    pass
+    """What was asked for could not be fetched. `status` is the server's last HTTP status, or None without one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def refused(self) -> bool:
+        """The server answered that there is no such thing (4xx), as opposed to being unreachable or overloaded."""
+        return self.status is not None and 400 <= self.status < 500 and self.status != 429
 
 
 class HttpTransport:
@@ -32,7 +42,7 @@ class HttpTransport:
         self.timeout, self.retries, self.delay = timeout, retries, delay
 
     def _do(self, req: urllib.request.Request) -> bytes:
-        last: Exception | None = None
+        last = FetchError(f"{req.full_url}: not tried")
         for attempt in range(self.retries):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -42,12 +52,12 @@ class HttpTransport:
                 return data
             except urllib.error.HTTPError as e:
                 if 400 <= e.code < 500 and e.code != 429:
-                    raise FetchError(f"{req.full_url}: HTTP {e.code}") from e
-                last = e
-            except (urllib.error.URLError, TimeoutError, OSError) as e:
-                last = e
+                    raise FetchError(f"{req.full_url}: HTTP {e.code}", e.code) from e
+                last = FetchError(f"{req.full_url}: HTTP {e.code}", e.code)
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
+                last = FetchError(f"{req.full_url}: {e}")
             time.sleep(2 ** attempt)
-        raise FetchError(f"{req.full_url}: {last}")
+        raise last
 
     def get(self, url: str) -> bytes:
         return self._do(urllib.request.Request(url, headers={"User-Agent": "openauthority-monitor/1"}))

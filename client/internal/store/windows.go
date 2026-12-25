@@ -8,6 +8,7 @@ package store
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"unsafe"
 
@@ -97,18 +98,20 @@ func find(store windows.Handle, sha1hex string) *windows.CertContext {
 
 func (w *windowsStore) removeAll(store windows.Handle, previous []Cert, keep map[string]bool) ([]string, error) {
 	var notes []string
+	var errs []error
 	for _, p := range previous {
 		if keep[p.SHA256] {
 			continue
 		}
 		if ctx := find(store, p.SHA1); ctx != nil {
 			if err := windows.CertDeleteCertificateFromStore(ctx); err != nil { // frees ctx
-				return notes, fmt.Errorf("removing %s: %w", p.Subject, err)
+				errs = append(errs, fmt.Errorf("removing %s: %w", p.Subject, err))
+				continue
 			}
 		}
 		notes = append(notes, "Removed "+p.Subject)
 	}
-	return notes, nil
+	return notes, errors.Join(errs...)
 }
 
 func (w *windowsStore) Install(certs []release.Certificate, previous []Cert) ([]string, error) {
@@ -117,14 +120,14 @@ func (w *windowsStore) Install(certs []release.Certificate, previous []Cert) ([]
 		return nil, err
 	}
 	defer windows.CertCloseStore(store, 0)
+	// One CA that can't be taken out, or put in, doesn't hold up the others
 	notes, err := w.removeAll(store, previous, fingerprints(certs))
-	if err != nil {
-		return notes, err
-	}
+	errs := []error{err}
 	for _, c := range certs {
 		ctx, err := windows.CertCreateCertificateContext(encoding, &c.DER[0], uint32(len(c.DER)))
 		if err != nil {
-			return notes, fmt.Errorf("CA %d: %w", c.CAID, err)
+			errs = append(errs, fmt.Errorf("CA %d: %w", c.CAID, err))
+			continue
 		}
 		err = setProperty(ctx, certEnhKeyUsagePropID, trustfmt.EKUSequence(c.TrustPurposes))
 		if err == nil {
@@ -135,10 +138,10 @@ func (w *windowsStore) Install(certs []release.Certificate, previous []Cert) ([]
 		}
 		windows.CertFreeCertificateContext(ctx)
 		if err != nil {
-			return notes, fmt.Errorf("CA %d: %w", c.CAID, err)
+			errs = append(errs, fmt.Errorf("CA %d: %w", c.CAID, err))
 		}
 	}
-	return notes, nil
+	return notes, errors.Join(errs...)
 }
 
 func (w *windowsStore) Remove(previous []Cert) ([]string, error) {

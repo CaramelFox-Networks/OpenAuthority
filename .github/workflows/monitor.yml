@@ -4,7 +4,8 @@ name: Transparency monitor
 # Rekor / RFC 3161 anchor, and the static tlog mirror (docs/TLOG_MIRROR.md).
 # A failing run means the log is not what it claims to be, so it fails loudly
 # (GitHub notifies the repository owner) and, with the DISCORD_WEBHOOK_URL
-# secret set, posts the result to Discord.
+# secret set, posts the result to Discord. The monitor's own tests are in
+# monitor-tests.yml: a failing test must not stop the log being watched.
 
 # Hourly. GitHub runs scheduled workflows on a best-effort basis: runs start late or are skipped when it is busy
 # (the old 6-hourly schedule ran about 1.5 times a day), so the monitor warns when it finds the last passing run more
@@ -19,16 +20,6 @@ on:
         description: "Check every inclusion proof and re-verify every anchor"
         type: boolean
         default: false
-  push:
-    paths:
-      - "monitor/**"
-      - "docs/LOG_EPOCHS.md"
-      - ".github/workflows/monitor.yml"
-  pull_request:
-    paths:
-      - "monitor/**"
-      - "docs/LOG_EPOCHS.md"
-      - ".github/workflows/monitor.yml"
 
 permissions:
   contents: read
@@ -38,20 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - run: pip install -r monitor/requirements-dev.txt
-      - run: python -m coverage run --branch --include=monitor/oa_*.py,monitor/notify_discord.py -m unittest discover -s monitor -v
-      - run: python -m coverage report -m --fail-under=100
-
   monitor:
-    needs: test
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,13 +50,13 @@ jobs:
           key: monitor-state-${{ github.run_id }}
           restore-keys: monitor-state-
 
-      # The exit code (0 pass, 1 a check failed, 2 could not fetch) is kept for
+      # The exit code (0 pass, 1 a check failed, 2 could not fetch, 124 out of time) is kept for
       # the Discord step; the last step fails the job with it.
       - name: Run monitor
         id: run
         run: |
           set +e
-          python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
+          timeout 45m python monitor/oa_monitor.py --state monitor-state.json --report monitor-report.json \
             --mirror https://tlog.openauthority.dev \
             ${{ inputs.full && '--full' || '' }} | tee monitor-output.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"

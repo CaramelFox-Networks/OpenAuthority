@@ -15,7 +15,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
-	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -24,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -32,11 +32,16 @@ import (
 
 // Record types.
 const (
+	typeNS     = 2
+	typeSOA    = 6
 	TypeTXT    = 16
+	typeDNAME  = 39
 	TypeOPT    = 41
 	TypeDS     = 43
 	TypeRRSIG  = 46
+	typeNSEC   = 47
 	TypeDNSKEY = 48
+	typeNSEC3  = 50
 
 	flagZone   = 0x0100
 	flagRevoke = 0x0080
@@ -150,11 +155,31 @@ func Records(data []byte) ([]RR, error) {
 			return nil, errMessage
 		}
 		if rtype != TypeOPT {
-			out = append(out, RR{strings.TrimSuffix(strings.ToLower(name), "."), rtype, class, data[off+10 : off+10+rdlen], data, off + 10})
+			out = append(out, RR{lowerName(name), rtype, class, data[off+10 : off+10+rdlen], data, off + 10})
 		}
 		off += 10 + rdlen
 	}
 	return out, nil
+}
+
+// noSpace takes out ASCII white space, and no other: the service compares records this way.
+func noSpace(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c == ' ' || (c >= '\t' && c <= '\r') {
+			return -1
+		}
+		return c
+	}, s)
+}
+
+// lowerASCII puts the letters A to Z in lower case, and no others: strings.ToLower makes an i of U+0130.
+func lowerASCII(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c + 'a' - 'A'
+		}
+		return c
+	}, s)
 }
 
 // TXTText is a TXT record's strings joined, without white space, in lower case.
@@ -163,13 +188,50 @@ func TXTText(rdata []byte) string {
 	for i := 0; i < len(rdata); i += 1 + int(rdata[i]) {
 		b = append(b, rdata[i+1:min(i+1+int(rdata[i]), len(rdata))]...)
 	}
-	return strings.ToLower(strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "�")), ""))
+	return lowerASCII(noSpace(strings.ToValidUTF8(string(b), "�")))
+}
+
+// answersWith is whether a DNS message is a response to a question about name with this TXT record, whatever
+// name that is at (as when name is an alias).
+func answersWith(data []byte, name, record string) bool {
+	if len(data) < 12 || data[2]&0x80 == 0 || be16(data[4:]) != 1 {
+		return false
+	}
+	q, off, err := readName(data, 12, 0)
+	if err != nil || lowerName(q) != name {
+		return false
+	}
+	off += 4
+	found := false
+	for range be16(data[6:]) {
+		if _, off, err = readName(data, off, 0); err != nil || off+10 > len(data) {
+			return false
+		}
+		rtype, end := be16(data[off:]), off+10+be16(data[off+8:])
+		if end > len(data) {
+			return false
+		}
+		found = found || (rtype == TypeTXT && TXTText(data[off+10:end]) == record)
+		off = end
+	}
+	return found
+}
+
+// lowerName is a DNS name with the letters A to Z in lower case, and every other octet as it is (RFC 4343).
+func lowerName(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // NameWire is a name's canonical (RFC 4034 §6.2) wire form: lower case, uncompressed.
 func NameWire(name string) []byte {
 	var out []byte
-	for _, l := range labels(strings.ToLower(name)) {
+	for _, l := range labels(lowerName(name)) {
 		out = append(out, byte(len(l)))
 		out = append(out, l...)
 	}
@@ -206,10 +268,11 @@ func parseRRSIG(rr RR) (rrsig, error) {
 		return rrsig{}, errMessage
 	}
 	signer, end, err := readName(rr.msg, rr.rdataOff+18, 0)
-	if err != nil || end > rr.rdataOff+len(d) {
+	if err != nil {
 		return rrsig{}, errMessage
 	}
-	signer = strings.TrimSuffix(strings.ToLower(signer), ".")
+	end = min(end, rr.rdataOff+len(d)) // a name that runs past the record leaves it no signature
+	signer = lowerName(signer)
 	return rrsig{
 		covered: be16(d), algorithm: int(d[2]), labels: int(d[3]), originalTTL: binary.BigEndian.Uint32(d[4:]),
 		expiration: binary.BigEndian.Uint32(d[8:]), inception: binary.BigEndian.Uint32(d[12:]), keyTag: be16(d[16:]),
@@ -251,6 +314,34 @@ func DSDigest(owner string, rdata []byte, digestType int) string {
 // serialLE is a <= b in RFC 1982 serial arithmetic (32 bit), as RRSIG times are.
 func serialLE(a, b uint32) bool { return b-a < 1<<31 }
 
+// verifyRSA checks an RSASSA-PKCS1-v1_5 signature (RFC 8017 §8.2.2). crypto/rsa refuses keys under 1024 bits, which
+// the service and the monitor take, as weak ones. All three take these keys and no others.
+func verifyRSA(algorithm int, e, n *big.Int, sig, data []byte) bool {
+	if n.BitLen() < 512 || n.BitLen() > 4096 || e.BitLen() < 2 || e.BitLen() > 31 || e.Bit(0) == 0 || n.Bit(0) == 0 {
+		return false
+	}
+	var digestInfo []byte // of the hash, in DER, up to the digest itself
+	switch algorithm {
+	case 8:
+		h := sha256.Sum256(data)
+		digestInfo = append([]byte("\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"), h[:]...)
+	case 10:
+		h := sha512.Sum512(data)
+		digestInfo = append([]byte("\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40"), h[:]...)
+	default:
+		h := sha1.Sum(data) // #nosec G401 -- algorithms 5 and 7 are SHA-1 (reported as a weak link)
+		digestInfo = append([]byte("\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14"), h[:]...)
+	}
+	size := (n.BitLen() + 7) / 8
+	s := new(big.Int).SetBytes(sig)
+	if len(sig) != size || size < len(digestInfo)+11 || s.Cmp(n) >= 0 {
+		return false
+	}
+	want := append([]byte{0, 1}, bytes.Repeat([]byte{0xff}, size-len(digestInfo)-3)...)
+	want = append(append(want, 0), digestInfo...)
+	return bytes.Equal(s.Exp(s, e, n).FillBytes(make([]byte, size)), want)
+}
+
 // VerifySignature checks a DNSSEC signature with the RFC 8624 algorithms: RSA (5, 7, 8, 10),
 // ECDSA (13, 14), EdDSA (15, 16).
 func VerifySignature(algorithm int, key, sig, data []byte) bool {
@@ -263,15 +354,10 @@ func VerifySignature(algorithm int, key, sig, data []byte) bool {
 		if key[0] == 0 {
 			elen, rest = be16(key[1:]), key[3:]
 		}
-		if elen > len(rest) || elen > 4 {
+		if elen > len(rest) {
 			return false
 		}
-		e := new(big.Int).SetBytes(rest[:elen])
-		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(rest[elen:]), E: int(e.Int64())}
-		hash := map[int]crypto.Hash{5: crypto.SHA1, 7: crypto.SHA1, 8: crypto.SHA256, 10: crypto.SHA512}[algorithm]
-		h := hash.New()
-		h.Write(data)
-		return rsa.VerifyPKCS1v15(pub, hash, h.Sum(nil), sig) == nil
+		return verifyRSA(algorithm, new(big.Int).SetBytes(rest[:elen]), new(big.Int).SetBytes(rest[elen:]), sig, data)
 	case 13, 14:
 		curve, hash, size := elliptic.P256(), crypto.SHA256, 32
 		if algorithm == 14 {
@@ -382,7 +468,9 @@ type setKey struct {
 type Validator struct {
 	at      uint32
 	anchors []Anchor
+	service bool // use only the algorithms that the service can check
 	pool    map[setKey]*rrset
+	denials []denial
 	keys    map[string][][]byte
 	dsTypes map[string]map[int]bool
 	parent  map[string]string
@@ -397,35 +485,44 @@ func NewValidator(messages [][]byte, at int64, anchors []Anchor) (*Validator, er
 		if err != nil {
 			return nil, err
 		}
+		denials := map[setKey]*rrset{}
 		for _, rr := range rrs {
+			k := setKey{rr.Name, rr.Type}
+			var sig *rrsig
 			if rr.Type == TypeRRSIG {
-				sig, err := parseRRSIG(rr)
+				s, err := parseRRSIG(rr)
 				if err != nil {
 					return nil, err
 				}
-				s := v.set(rr.Name, sig.covered, rr.Class)
-				s.sigs = append(s.sigs, sig)
-			} else {
-				s := v.set(rr.Name, rr.Type, rr.Class)
-				dup := false
-				for _, d := range s.rdatas {
-					dup = dup || bytes.Equal(d, rr.RData)
-				}
-				if !dup {
-					s.rdatas = append(s.rdatas, rr.RData)
-				}
+				k.rtype, sig = s.covered, &s
+			}
+			addTo(v.pool, k, rr, sig)
+			if (k.rtype == typeNSEC || k.rtype == typeNSEC3) && rr.Class == 1 {
+				addTo(denials, k, rr, sig)
+			}
+		}
+		for k, s := range denials {
+			if len(s.rdatas) == 1 {
+				v.denials = append(v.denials, denial{k, s})
 			}
 		}
 	}
 	return v, nil
 }
 
-func (v *Validator) set(name string, rtype, class int) *rrset {
-	k := setKey{name, rtype}
-	if v.pool[k] == nil {
-		v.pool[k] = &rrset{class: class}
+// addTo adds a record to its RRset in pool, or a signature to the RRset it covers.
+func addTo(pool map[setKey]*rrset, k setKey, rr RR, sig *rrsig) {
+	s := pool[k]
+	if s == nil {
+		s = &rrset{class: rr.Class}
+		pool[k] = s
 	}
-	return v.pool[k]
+	switch {
+	case sig != nil:
+		s.sigs = append(s.sigs, *sig)
+	case !slices.ContainsFunc(s.rdatas, func(d []byte) bool { return bytes.Equal(d, rr.RData) }):
+		s.rdatas = append(s.rdatas, rr.RData)
+	}
 }
 
 func (v *Validator) rrset(name string, rtype int) *rrset {
@@ -445,7 +542,10 @@ func dot(zone string) string {
 // verify checks an RRset with one of keys (or the signer's own zone keys), signed by signerZone
 // if given; it returns the signer.
 func (v *Validator) verify(name string, rtype int, keys [][]byte, signerZone *string, depth int) (string, error) {
-	rs := v.rrset(name, rtype)
+	return v.verifySet(v.rrset(name, rtype), name, rtype, keys, signerZone, depth)
+}
+
+func (v *Validator) verifySet(rs *rrset, name string, rtype int, keys [][]byte, signerZone *string, depth int) (string, error) {
 	if len(rs.rdatas) == 0 {
 		return "", fail("no %d records for %s", rtype, dot(name))
 	}
@@ -471,7 +571,7 @@ func (v *Validator) verify(name string, rtype int, keys [][]byte, signerZone *st
 			}
 		}
 		for _, k := range candidates {
-			if int(k[3]) == sig.algorithm && KeyTag(k) == sig.keyTag && VerifySignature(sig.algorithm, k[4:], sig.signature, data) {
+			if int(k[3]) == sig.algorithm && (!v.service || supported[sig.algorithm]) && KeyTag(k) == sig.keyTag && VerifySignature(sig.algorithm, k[4:], sig.signature, data) {
 				return sig.signer, nil
 			}
 		}
@@ -539,7 +639,7 @@ func (v *Validator) zoneKeys(zone string, depth int) ([][]byte, error) {
 		}
 		hasParent = true
 		for _, d := range ds.rdatas {
-			if len(d) < 4 {
+			if len(d) <= 4 {
 				continue
 			}
 			tag, alg, dtype, digest := be16(d), int(d[2]), int(d[3]), hex.EncodeToString(d[4:])
@@ -590,6 +690,35 @@ func (v *Validator) verifyDS(zone string, depth int) (string, error) {
 		return "", err
 	}
 	return v.verify(zone, TypeDS, keys, &signers[0], depth)
+}
+
+// supported are the algorithms the service can check: all of RFC 8624's but Ed448.
+var supported = map[int]bool{5: true, 7: true, 8: true, 10: true, 13: true, 14: true, 15: true}
+
+// hasSupportedSignature is whether any signature over the RRset uses one of them.
+func (v *Validator) hasSupportedSignature(name string, rtype int) bool {
+	for _, s := range v.rrset(name, rtype).sigs {
+		if supported[s.algorithm] {
+			return true
+		}
+	}
+	return false
+}
+
+// signedZoneOf is the deepest zone below the TLD that holds name and is proven signed, or "": also if that zone
+// proves that it delegates the name without DNSSEC, as co.uk does for most domains below it.
+func (v *Validator) signedZoneOf(name string) string {
+	l := labels(name)
+	for i := 0; i < len(l)-1; i++ {
+		zone := strings.Join(l[i:], ".")
+		if keys, err := v.zoneKeys(zone, 0); err == nil {
+			if v.delegatesUnsigned(zone, keys, l[:i]) {
+				return ""
+			}
+			return zone
+		}
+	}
+	return ""
 }
 
 // WeakLinks are the weak links of the chain that validated signer, from it up to the root.

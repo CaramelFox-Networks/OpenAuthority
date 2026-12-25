@@ -34,7 +34,7 @@ type Cert struct {
 // Record is what a store remembers about a certificate it installed.
 func Record(c release.Certificate) Cert {
 	h := sha1.Sum(c.DER) // #nosec G401 -- an identifier the OS stores use, not a security check
-	return Cert{SHA256: c.FingerprintSHA256, SHA1: hex.EncodeToString(h[:]), Subject: c.Subject, PEM: strings.TrimSpace(c.PEM) + "\n"}
+	return Cert{SHA256: c.FingerprintSHA256, SHA1: hex.EncodeToString(h[:]), Subject: release.Printable(c.Subject), PEM: strings.TrimSpace(c.PEM) + "\n"}
 }
 
 // Store is an operating system trust store.
@@ -93,10 +93,11 @@ func run(r Runner, name string, args ...string) error {
 
 // Options configure the stores.
 type Options struct {
-	Root     string        // the filesystem root (Linux), "/" by default
-	NoUpdate bool          // don't run the system's trust store update (Linux)
-	Run      Runner        // how commands run (by default ExecWithin(Timeout))
-	Timeout  time.Duration // how long a command may run, DefaultTimeout by default
+	Root     string                            // the filesystem root (Linux), "/" by default
+	NoUpdate bool                              // don't run the system's trust store update (Linux)
+	Run      Runner                            // how commands run (by default ExecWithin(Timeout))
+	LookPath func(file string) (string, error) // finds a command (by default exec.LookPath)
+	Timeout  time.Duration                     // how long a command may run, DefaultTimeout by default
 }
 
 // Names are the stores --system takes.
@@ -113,6 +114,9 @@ func New(name string, o Options) (Store, error) {
 	if o.Run == nil {
 		o.Run = ExecWithin(o.Timeout)
 	}
+	if o.LookPath == nil {
+		o.LookPath = exec.LookPath
+	}
 	if name == "auto" {
 		var err error
 		if name, err = Detect(runtime.GOOS, o.Root); err != nil {
@@ -123,7 +127,7 @@ func New(name string, o Options) (Store, error) {
 	case "fedora", "arch", "debian":
 		return &linux{system: linuxSystems[name], name: name, o: o}, nil
 	case "macos":
-		return &macOS{run: o.Run, keychain: SystemKeychain}, nil
+		return &macOS{run: o.Run, lookPath: o.LookPath, keychain: SystemKeychain}, nil
 	case "windows":
 		return newWindows()
 	}

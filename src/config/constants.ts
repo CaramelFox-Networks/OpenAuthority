@@ -22,6 +22,8 @@ export const DEFAULT_PAGE_SIZE = 10;
 export const MAX_CERT_SIZE = 64 * 1024;
 export const RATE_LIMIT_WINDOW_SECONDS = 3600;
 export const RATE_LIMIT_MAX_REQUESTS = 5;
+// POST /api/transparency/verify-snapshot, counted separately from uploads
+export const VERIFY_MAX_REQUESTS = 60;
 export const MAX_CONSECUTIVE_FAILURES = 3;
 export const VALID_EXPORT_FORMATS = ["pem", "bundle", "zip", "mobileconfig", "json", "openssl", "p11-kit"] as const;
 
@@ -51,6 +53,8 @@ export const MAX_SNAPSHOT_SIZE = 100_000_000;
 export const MAX_RECURSION_DEPTH = 100;
 // Each permitted name is verified on upload and on every cron check.
 export const MAX_NAME_CONSTRAINTS = 32;
+/** How often one CA can re-enroll: each adds a CA to the history that every check of it reads. */
+export const MAX_REENROLLMENTS = 32;
 
 // ============================================================
 // DNS VALIDATION CONSTANTS (RFC 1035)

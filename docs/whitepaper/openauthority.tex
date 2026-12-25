@@ -1,0 +1,878 @@
+% OpenAuthority whitepaper. Copyright (C) 2026 CaramelFox Networks LLC. SPDX-License-Identifier: AGPL-3.0-or-later
+%
+% Build (TeX Live with latex-extra, fonts-recommended and pictures), from this directory:
+%
+%   SOURCE_DATE_EPOCH=1798070400 FORCE_SOURCE_DATE=1 latexmk -pdf openauthority.tex
+%   cp openauthority.pdf "../../OpenAuthority Whitepaper.pdf"
+%
+% The normative text is docs/PROTOCOL.md. When a rule or a number changes there, change it here too:
+% the parameters are collected in the appendix "Parameters".
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{needspace}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathpazo}
+\renewcommand{\ttdefault}{lmtt}
+\usepackage[a4paper,margin=27mm,top=26mm,bottom=28mm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{multicol}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage[font=small,labelfont=bf,skip=6pt]{caption}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{fancyvrb}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,noabbrev,capitalise]{cleveref}
+
+\newcommand{\paperversion}{2.0}
+\newcommand{\paperdate}{24 December 2026}
+
+\definecolor{ink}{HTML}{1F2933}
+\definecolor{accent}{HTML}{1D4E89}
+\definecolor{accentlight}{HTML}{E6EEF7}
+\definecolor{warn}{HTML}{B4501E}
+\definecolor{warnlight}{HTML}{FAEBE2}
+\definecolor{rulegrey}{HTML}{9AA5B1}
+
+\hypersetup{
+  colorlinks=true, linkcolor=accent, citecolor=accent, urlcolor=accent,
+  pdftitle={OpenAuthority: Continuously Verified, Name-Constrained Trust Anchors},
+  pdfauthor={Francis G. Booth, CaramelFox Networks LLC},
+  pdfsubject={Whitepaper, version \paperversion},
+  pdfkeywords={PKI, name constraints, transparency log, DNSSEC, trust store}
+}
+
+\titleformat{\section}{\Large\bfseries\color{ink}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{ink}}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{2.2ex plus .6ex}{1ex}
+\titlespacing*{\subsection}{0pt}{1.7ex plus .4ex}{.6ex}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{.55em plus .1em}
+\setlist{itemsep=.25em,topsep=.2em,parsep=0pt}
+\renewcommand{\arraystretch}{1.18}
+\setlength{\emergencystretch}{2em}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{ink}OpenAuthority}
+\fancyhead[R]{\small\color{ink}Whitepaper, version \paperversion}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{.4pt}
+\setlength{\headheight}{14pt}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+\makeatletter
+\renewcommand*\l@section[2]{\addpenalty\@secpenalty{\parindent0pt\leftskip0pt\rightskip1.5em\parfillskip-1.5em\setlength{\@tempdima}{1.6em}%
+  \advance\leftskip\@tempdima\hskip-\leftskip #1\nobreak\hfil\nobreak\hb@xt@1.5em{\hss #2}\par}}
+\makeatother
+\newcommand{\cat}{\mathbin{\|}}
+\newcommand{\T}{\mathcal{T}}
+
+\theoremstyle{definition}
+\newtheorem{property}{Property}
+\crefname{property}{Property}{Properties}
+
+\tikzset{
+  box/.style={draw=accent, fill=accentlight, rounded corners=2pt, align=center, font=\small, inner sep=5pt, minimum height=9mm},
+  plain/.style={draw=rulegrey, fill=white, rounded corners=2pt, align=center, font=\small, inner sep=5pt, minimum height=9mm},
+  bad/.style={draw=warn, fill=warnlight, rounded corners=2pt, align=center, font=\small, inner sep=5pt, minimum height=9mm},
+  flow/.style={-{Stealth[length=2.2mm]}, draw=ink, semithick},
+  lab/.style={font=\footnotesize, align=center, text=ink}
+}
+
+\begin{document}
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} OpenAuthority\par}
+  \vspace{.5em}
+  {\Large\color{ink} Continuously Verified, Name-Constrained Trust Anchors\\[.15em] in a Publicly Verifiable Trust Store\par}
+  \vspace{1.3em}
+  {\large Francis G. Booth\par}
+  \vspace{.15em}
+  {CaramelFox Networks LLC\par}
+  \vspace{.7em}
+  {\small Whitepaper, version \paperversion{} \quad\textbullet\quad \paperdate\par}
+\end{center}
+\vspace{.6em}
+
+\begin{abstract}
+\noindent
+A certificate authority in a conventional trust store may, as a rule, issue for any name, and it stays trusted until
+someone decides to remove it. OpenAuthority is an experiment in the opposite default. It admits only root certificates whose critical X.509 Name Constraints limit them to listed DNS names or IP ranges. It checks, every day, that the zone of each name still publishes the fingerprint of that exact certificate. When the proof stops arriving, the root leaves the next release of the trust store, with no decision by anyone. Every check and every change of status is a leaf of an
+RFC~6962 Merkle tree whose signed checkpoints are recorded in two services the operator does not run. The trust store is computed from that log by published rules, so an operator who releases a root that the log does not support is exposed to anyone who compares the two. This paper describes the design, states what it guarantees
+and under which assumptions, and reports on seven months of operation at \url{https://openauthority.dev}: 498 log
+entries, 477 checkpoints, one key transition to hybrid post-quantum signatures, and one log reset. Trusted roots dropped out by themselves on three occasions, once the operator's own. All three were caused by outages and not by an owner withdrawing consent, so they show what the mechanism costs as much as that it works.
+\end{abstract}
+
+\vspace{.2em}
+\noindent\fcolorbox{warn}{warnlight}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\small
+\textbf{Status.} OpenAuthority is research software. Neither the design nor the code has had an independent security audit.
+Do not base production trust decisions on it without your own evaluation.}}
+
+\vspace{.4em}
+{\small\setlength{\parskip}{0pt}\setcounter{tocdepth}{1}\setlength{\columnsep}{2.2em}%
+\begin{multicols}{2}[{\normalsize\bfseries\color{ink}Contents}]\makeatletter\@starttoc{toc}\makeatother\end{multicols}}
+
+\newpage
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+The trust store on an ordinary computer holds more than a hundred root certificates. With few exceptions, each of them can vouch for
+any name on the Internet. Two properties of this arrangement matter here.
+
+\textbf{Authority is unscoped.} A root that exists to serve one organization, one country or one product line can still
+issue for every domain. The strength of the whole system is therefore that of its weakest member. The 2011 compromise of
+DigiNotar, a Dutch authority, produced a valid certificate for \code{*.google.com} that was used against
+users in Iran~\cite{diginotar}. Nothing about DigiNotar's role required it to be able to do that.
+
+\textbf{Authority is static.} A root is trusted because it once met the conditions for inclusion. If those conditions
+stop holding, trust persists until somebody notices, decides, and ships an update.
+
+Large public authorities compensate with audits, root program policies and Certificate Transparency~\cite{rfc6962}. A
+\emph{private} authority, such as one run by a company, a university, a community network or a homelab, has none of that. Its
+root is typically installed by hand on every machine, unconstrained, and forgotten. Consider a company that runs a
+private root for \code{corp.example}. It sells a division along with \code{division.example}, which the same root
+also covers. Years later the root's key leaks. Whoever holds it can now impersonate a business that has not
+belonged to the company for years, to every machine on which the root was ever installed.
+
+\subsection{The idea}
+
+OpenAuthority treats inclusion in a trust store as a claim that has to keep being true:
+
+\begin{quote}
+A root is trusted for a set of names only while the DNS of those names, today, says so. That statement is public, and so is everything that follows from it.
+\end{quote}
+
+Three mechanisms implement it, and the contribution is in how they are combined:
+
+\begin{enumerate}
+  \item \textbf{Scope.} Only name-constrained roots are admitted. The constraint is in the certificate, where the relying party's own X.509 validation can enforce it, without depending on OpenAuthority being online, honest or uncompromised. Most software does; some does not (\cref{sec:limits}).
+  \item \textbf{Freshness.} Each permitted name is re-verified on a schedule against DNS (or, for IP ranges, against the
+  registry's RDAP data). A root whose proofs go stale drops out by rule. No one has to revoke anything.
+  \item \textbf{Derivation.} Checks and status changes go into an append-only transparency log. The trust store is then
+  \emph{computed} from a signed prefix of the log by published rules. Every release carries the evidence for each root
+  in it, so a relying party can check it offline, and a monitor can recompute it from scratch.
+\end{enumerate}
+
+\subsection{What it is not}
+
+OpenAuthority does not issue certificates, does not replace the Web PKI, and has no arrangement with any browser or
+operating system vendor. It does not see or log the certificates its member roots issue. It cannot revoke a
+certificate; it controls only the contents of a trust store that people choose to install. \Cref{sec:limits} sets out the limits.
+
+%=====================================================================
+\section{Background and related work}\label{sec:related}
+%=====================================================================
+
+\textbf{Name Constraints.} RFC~5280~\cite{rfc5280} lets a CA certificate list the subtrees of names it may issue for,
+and those it may not. Kasten, Wustrow and Halderman~\cite{cage} observed that most authorities sign for only a small
+set of top-level domains, and proposed inferring restrictions from past behavior. OpenAuthority
+requires the restriction to be explicit and in the root certificate. A subtlety shapes the admission rules in
+\cref{sec:admission}: Name Constraints restrict only the \emph{types} of name they mention. A root constrained to \code{example.com} that says nothing about IP addresses may issue for every IP address. A second subtlety concerns relying parties. RFC~5280 does not oblige software to apply constraints found in the trust anchor itself, and RFC~5937~\cite{rfc5937} describes doing so as an addition. Most current software does it, but not all.
+
+\textbf{Certificate Transparency} (CT)~\cite{rfc6962,rfc9162} makes issued certificates public so that
+misissuance can be found. It says nothing about whether an authority should have been able to issue in the first
+place. OpenAuthority borrows CT's data structure and applies it one level up, to the \emph{trust decisions about
+authorities}. The two are complementary.
+
+\textbf{CAA and DANE} also let domain owners speak through DNS. A CAA record~\cite{rfc8659} tells authorities who may
+issue, and is honored by the issuer, not checked by the relying party. DANE~\cite{rfc6698} lets a domain pin keys or authorities,
+but needs DNSSEC and a client that looks up the record for every connection. OpenAuthority has a similar statement at its core
+(``this root may speak for my domain'') but evaluates it centrally, on a schedule, and hands ordinary clients an
+ordinary trust store.
+
+\textbf{Domain validation from several vantage points.} Birge-Lee et~al.~\cite{bamboozling} showed that BGP hijacks can
+defeat single-vantage domain validation. This informs the use of several resolvers and of a long probation, and the
+residual risk is discussed in \cref{sec:security}.
+
+\textbf{Transparency for other objects.} CONIKS~\cite{coniks} applies verifiable logs to user keys, and Sigstore~\cite{sigstore} to
+software signatures. OpenAuthority is a user of the latter: its checkpoints are entries in Sigstore's Rekor log.
+
+%=====================================================================
+\section{Parties, adversaries and assumptions}\label{sec:model}
+%=====================================================================
+
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=.35em]
+  \item[Authority (CA)] holds a root key and wants its root in the trust store. The certificate itself says which names it is for.
+  \item[Name owner] controls the DNS zone of a permitted name, or the registration of an IP range. Often, but
+  not necessarily, the same party as the authority.
+  \item[Operator] runs the service: performs the checks, keeps the log, holds the signing keys and publishes releases.
+  \item[Relying party] installs releases and validates certificates with its usual software.
+  \item[Monitor] anyone who replays the log. The operator runs one, but the design draws its value from those run by others.
+\end{description}
+
+The adversaries considered are: an authority that is malicious or whose key is stolen; an outsider who tries to
+enroll a root for names they do not control, or to impersonate an enrolled authority; someone who can tamper with one DNS
+resolver, or briefly with a zone; and the \emph{operator itself}, or whoever has taken over its infrastructure and keys. The last
+is the case most designs exclude and the one the log exists for.
+
+The design relies on these assumptions:
+
+\begin{enumerate}[label=\textbf{A\arabic*},ref=A\arabic*,leftmargin=2.6em]
+  \item\label{a:nc} Relying parties' software enforces critical Name Constraints, including those in the root certificate itself.
+  \item\label{a:dns} Control of a DNS zone is an adequate proxy for authority over its names. It is evidence of operational
+  control, not of legal ownership.
+  \item\label{a:res} For zones without DNSSEC: at most one of the three independent resolvers lies at a time, and the operator records
+  honestly what they said.
+  \item\label{a:crypto} SHA-256 is collision resistant, and Ed25519 and ML-DSA-65 are not \emph{both} broken.
+  \item\label{a:mon} At least one party other than the operator runs a monitor and speaks up when it fails.
+  \item\label{a:anchor} Rekor and the time-stamping authority do not collude with the operator, and Rekor returns all entries made under the log's key.
+\end{enumerate}
+
+Out of scope are an adversary who controls a zone's authoritative servers for long periods, attacks on registrars and registries,
+and availability: an adversary able to stop the service can stop the trust store from being updated.
+
+%=====================================================================
+\section{Design overview}\label{sec:overview}
+%=====================================================================
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=9mm and 9mm]
+  \node[plain] (ca) {Root certificate\\\footnotesize critical Name Constraints};
+  \node[box,right=of ca] (adm) {Admission\\\footnotesize \cref{sec:admission}};
+  \node[box,right=of adm] (ver) {Scheduled checks\\\footnotesize \cref{sec:checks}};
+  \node[plain,right=of ver] (dns) {DNS resolvers,\\RDAP registries};
+  \node[box,below=13mm of ver] (log) {Merkle log\\\footnotesize \cref{sec:log}};
+  \node[box,left=of log] (cp) {Signed checkpoint\\\footnotesize about hourly};
+  \node[plain,left=of cp] (anc) {Rekor,\\RFC 3161 authority};
+  \node[box,below=13mm of cp] (rel) {Release\\\footnotesize \cref{sec:release}};
+  \node[plain,left=of rel] (rp) {Relying party\\\footnotesize verifies, then installs};
+  \node[plain,right=of rel] (mon) {Monitors\\\footnotesize replay everything};
+  \draw[flow] (ca)--(adm);
+  \draw[flow] (adm)--(ver);
+  \draw[flow,{Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}] (ver)--(dns);
+  \draw[flow] (ver)--node[lab,right]{every result}(log);
+  \draw[flow] (adm)|-node[lab,pos=.25,left]{enrollment}($(log.north west)!.5!(log.north)+(0,4.5mm)$)-|($(log.north west)!.5!(log.north)$);
+  \draw[flow] (log)--(cp);
+  \draw[flow] (cp)--(anc);
+  \draw[flow] (cp)--node[lab,left]{fixed rules}(rel);
+  \draw[flow] (rel)--(rp);
+  \draw[flow] (rel)--(mon);
+  \draw[flow] (log)--(mon);
+\end{tikzpicture}
+\caption{The path from a root certificate to a trust store. Shaded steps are run by the operator; the others are outside its
+control. Nothing reaches a release except through the log.}
+\label{fig:overview}
+\end{figure}
+
+\Cref{fig:overview} shows the whole path. An authority submits a root certificate. If the certificate is acceptable and
+every name in it can be verified, the root is enrolled \emph{on probation}. From then on it is checked on a schedule. Every
+enrollment, check and status change is appended to the log. When there is anything new, the operator signs a checkpoint over the log, usually within 90 minutes, and has it recorded by two outside services. From each checkpoint, and from nothing
+later, it derives a \emph{release}: the trust store as of that moment, with its evidence.
+
+The normative description of every format and rule is the protocol specification~\cite{protocol}. This paper explains
+and justifies; where the two differ, the specification is right.
+
+%=====================================================================
+\section{Admission}\label{sec:admission}
+%=====================================================================
+
+A submitted certificate must be a root whose scope can be both \emph{verified} by OpenAuthority and \emph{enforced} by relying
+parties.
+
+\textbf{Every name it is good for must be checkable.} The Name Constraints extension must be present and critical, and
+permit at least one DNS name, or else at least one IP range with all DNS names explicitly excluded. Permitted
+email constraints must lie within a permitted DNS name, so that they inherit its verification. Permitted names
+of any other type are refused, because nothing could verify them. At most 32 constraints are accepted, permitted and excluded together.
+
+\textbf{What it does not mention must not become a loophole.} A root that neither permits nor excludes IP addresses can issue for
+all of them. Such roots are admitted but labeled \code{unconstrained}, and the default exports leave them out.
+In the same spirit, a root is marked as trusted for TLS, and for S/MIME only if it has permitted email constraints. No
+root is ever marked as trusted for code signing.
+
+\textbf{It must be self-signed with its own key.} This is not a formality. A root's public key appears in every chain it
+serves, so anyone can put it in a new certificate. Without proof of possession, an attacker who controls one name inside a CA's
+namespace could submit a certificate carrying that CA's public key and pass it off as a reissue. A
+self-signature can be made only by the holder of the private key.
+
+\textbf{Its algorithms must be strong.} Accepted are RSA keys of at least 3072 bits with SHA-256, SHA-384 or SHA-512,
+and ECDSA P-384 with SHA-384. RSA-2048 is refused because it offers only 112-bit security. The policy also applies to roots already enrolled, which are
+re-evaluated hourly. It is a floor and not a long-term answer: NIST's transition report deprecates RSA and elliptic-curve signatures after 2030 and disallows them after
+2035~\cite{ir8547}, within the lifetime of a root made today. Relying parties' software does not yet widely accept post-quantum roots, and neither does this policy.
+
+\textbf{Reissue may only narrow.} An authority can replace its root with one that has the same key and equal or
+narrower constraints, and an active root then keeps its standing. Anything broader is a new enrollment with a new key.
+In the log, the old root becomes \emph{superseded} and the new one names it as its predecessor, so its history stays connected.
+
+%=====================================================================
+\section{Continuous verification}\label{sec:checks}
+%=====================================================================
+
+\subsection{DNS names}
+
+For each permitted DNS name, whoever controls the zone publishes the SHA-512 fingerprint of the root certificate:
+
+\begin{Verbatim}[fontsize=\small,xleftmargin=1.2em]
+_openauthority.example.com.  IN TXT  "openauthority-ca-sha512=<128 hex digits>"
+\end{Verbatim}
+
+The record names one certificate, not an organization or a key. A new certificate therefore always needs a new statement by the name owner, and removing the record withdraws consent. The record speaks for the whole subtree below the name; the controllers of zones delegated further down are not asked.
+
+A check asks three independent public resolvers (Cloudflare, Google and Quad9) over HTTPS~\cite{rfc8484}. It passes only if
+at least two return the record. The operator also queries a resolver of its own and records the answer, but that answer never
+counts: the operator cannot vote. Failures that look transient are retried twice before they are final.
+
+\subsection{DNSSEC: from testimony to proof}\label{sec:dnssec}
+
+What a resolver says over HTTPS is not signed in a way that can be shown to others. For an unsigned zone, the stored
+responses are therefore the operator's \emph{testimony}, detailed and checkable for consistency, but testimony. DNSSEC~\cite{rfc4033}
+changes this. When the zone is signed, the check also collects the chain of keys from the zone up to the DNS root, and the
+answer must validate, or the check fails. Because the chain is stored, anyone can validate it later against
+the root's published keys. An unsigned answer below a signed zone fails too, unless that zone proves, with its own signed records, that it delegates the name without DNSSEC, as \code{co.uk} does for most names below it. Directly below a top-level domain, the proof is neither required nor recorded. A signed answer that validates shows that the zone published the record at some time within the signatures' validity period. Neither the operator nor any resolver could have invented it, though either could replay it until the signatures expire.
+
+Not every valid chain is a strong one. A zone below the top-level domain that is signed with a weak algorithm (SHA-1, RSA under 2048
+bits, or, by project policy, ECDSA P-256) still passes but is not reported as \emph{proven}. Weak links at the root or at a
+top-level domain, which the name owner cannot fix, are reported without changing the status.
+
+\subsection{IP ranges}
+
+For a permitted IP range, the registry that IANA lists for it~\cite{rfc9224} is asked over RDAP~\cite{rfc9083}. The check passes if the
+returned registration covers the whole range and one of its remarks holds the fingerprint. RDAP responses are not
+signed, so these checks are always testimony. No enrolled root has permitted an IP range so far.
+
+\subsection{Schedule and evidence}
+
+A root on probation is checked every 6 hours, and an active one every 24. Since 29 November 2026, the raw responses of each check are stored as an evidence document, and the document's SHA-256 is part of the log entry. The evidence can be withheld later, but not changed. Earlier entries record only the result.
+
+%=====================================================================
+\section{The log}\label{sec:log}
+%=====================================================================
+
+\subsection{Entries and tree}
+
+A log entry records the root concerned, the kind of event, its target, whether it succeeded, details, a time, a
+random nonce, and its own position. It is serialized as canonical JSON~\cite{rfc8785}. With $H$ for SHA-256, the leaf for entry
+$e_i$ and the tree over $n$ leaves are those of RFC~6962:
+\[
+  \ell_i = H(\mathtt{0x00}\cat \mathrm{JCS}(e_i)),\qquad
+  \mathrm{MTH}(D_n) = H\bigl(\mathtt{0x01}\cat \mathrm{MTH}(D_{0:k})\cat \mathrm{MTH}(D_{k:n})\bigr),
+\]
+where $k$ is the largest power of two smaller than $n$. Because an entry includes its position, it cannot be moved without
+changing its hash. A path of at most $\lceil\log_2 n\rceil$ hashes proves that an entry is in the tree, and a proof of similar size
+shows that one tree extends another.
+
+\subsection{Checkpoints}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  leaf/.style={draw=rulegrey,fill=white,minimum width=9mm,minimum height=6mm,font=\footnotesize,inner sep=1pt},
+  nd/.style={draw=accent,fill=accentlight,circle,minimum size=5.5mm,inner sep=0pt,font=\footnotesize},
+  cp/.style={box,minimum width=33mm,font=\footnotesize}]
+  \foreach \i in {0,...,5} \node[leaf] (l\i) at (\i*1.25,0) {$e_{\i}$};
+  \node[nd] (a) at (.625,.95) {}; \node[nd] (b) at (3.125,.95) {}; \node[nd] (c) at (5.625,.95) {};
+  \node[nd] (d) at (1.875,1.85) {};
+  \node[nd] (r) at (3.75,2.75) {};
+  \foreach \x/\y in {l0/a,l1/a,l2/b,l3/b,l4/c,l5/c,a/d,b/d,d/r,c/r} \draw[draw=ink] (\x)--(\y);
+  \node[cp] (c2) at (9.6,2.75) {checkpoint 2\\size 6, root, time,\\hash of checkpoint 1};
+  \node[cp] (c1) at (9.6,.75) {checkpoint 1\\size 4, root, time,\\\code{GENESIS}};
+  \draw[flow,draw=accent] (c2.west)--(r);
+  \draw[flow,draw=accent] (c1.west)--($(c1.west)+(-.5,0)$) |- (d);
+  \draw[flow] (c2)--(c1);
+  \node[plain,font=\footnotesize] (x) at (13.4,1.75) {Rekor\\RFC 3161};
+  \draw[flow] (c2.east)-|(x.north); \draw[flow] (c1.east)-|(x.south);
+\end{tikzpicture}
+\caption{Checkpoints commit to a prefix of the log and to the checkpoint before. The root over the first four entries is
+an inner node of the later tree, which is why a short proof can show that nothing in between was changed.}
+\label{fig:chain}
+\end{figure}
+
+A checkpoint is a signed statement of the tree's size and root, the time, and the hash of the previous checkpoint
+(\cref{fig:chain}). One is made after 100 new entries or one hour, whichever comes first, examined every 30 minutes. Before signing,
+the operator's software proves to itself that the stored tree extends the previous checkpoint; if not, it signs nothing and raises an alarm.
+Checkpoints have been the only tree heads signed since 29 November 2026, so there is no legitimate signed statement about the log from after that date that is not public. Before it, the service also signed a tree head whenever one was requested.
+
+Each checkpoint's hash is then recorded in Sigstore's Rekor log~\cite{sigstore}, signed with the log's P-256 key, and time-stamped by an
+independent authority under RFC~3161~\cite{rfc3161}. The anchors establish that a checkpoint existed no later than a given time. They also work in the other
+direction: a monitor asks Rekor for every entry under the log's key and treats any that is not a published checkpoint, or
+listed as belonging to a retired log, as evidence of a fork or a stolen key.
+
+The log is also published as static files in the C2SP \code{tlog-tiles} format~\cite{tlogtiles}, which standard log tooling can follow
+without using the service's API.
+
+\subsection{Signing keys and post-quantum signatures}
+
+The log began with a single ECDSA P-256 key. A log is meant to be believed for decades, and its signatures should survive
+the failure of one algorithm. Since checkpoint 427, on 8 December 2026, every checkpoint and release has carried two
+signatures, Ed25519~\cite{rfc8032} and ML-DSA-65~\cite{fips204}, and a verifier accepts it only if \emph{both} are valid. A forger
+must break an elliptic-curve scheme and a lattice scheme.
+
+The changeover is itself in the log. The transition checkpoint is signed with the old key and with both new ones, so
+the old key vouches for the new. Since it commits to everything before it, the new signatures also protect the older history. After it, a
+checkpoint with only a P-256 signature is invalid even if that signature verifies, so a later break of P-256 cannot be used to extend
+or replace the log. Verifiers pin the keys and the transition; they do not learn them from the log. The Rekor anchors are still signed with
+P-256, because the public Rekor log does not accept ML-DSA keys yet. That limits what an anchor says about \emph{who}, not about \emph{when}.
+
+%=====================================================================
+\section{From log to trust store}\label{sec:release}
+%=====================================================================
+
+\subsection{Status}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=12mm and 27mm]
+  \node[plain] (p) {Probationary\\\footnotesize checked every 6\,h};
+  \node[box,right=of p] (a) {Active\\\footnotesize checked every 24\,h};
+  \node[plain,right=20mm of a] (s) {Superseded};
+  \node[bad,below=16mm of p] (r) {Revoked};
+  \node[bad,below=16mm of a] (e) {Expired};
+  \draw[flow] ($(p.west)+(-13mm,0)$)--node[lab,above]{enrolled}(p);
+  \draw[flow] ([yshift=2mm]p.east)--node[lab,above]{7 days and\\28 passed checks}([yshift=2mm]a.west);
+  \draw[flow] ([yshift=-2mm]a.west)--node[lab,below]{constraints\\corrected}([yshift=-2mm]p.east);
+  \draw[flow] (a)--node[lab,above]{reissued}(s);
+  \draw[flow] ([xshift=-3mm]p.south)--node[lab,left]{3 failures in a row,\\or policy}([xshift=-3mm]r.north);
+  \draw[flow] ([xshift=3mm]r.north)--node[lab,right,pos=.45]{verified\\again}([xshift=3mm]p.south);
+  \draw[flow] ([xshift=-4mm]a.south)--(r.north east);
+  \draw[flow] ([xshift=3mm]a.south)--node[lab,right]{\code{notAfter}}([xshift=3mm]e.north);
+\end{tikzpicture}
+\caption{Status of a root, as replayed from its log entries. Only active roots can be in a release. Omitted: a probationary
+root can also expire or be reissued (its successor starts probation over), and a root revoked by a policy that is later
+relaxed returns to its earlier status.}
+\label{fig:status}
+\end{figure}
+
+A root's status is not stored in the log. It is what remains after its events are replayed in order (\cref{fig:status}). A new root spends at least 7 days on probation and must pass 28 checks. For a root with one name, at one check every 6 hours, that is 7 days without a gap. (The service counts rounds of checks. The published rule counts log entries, one per name, and so asks less of a root with many names.) The delay is deliberate. An attacker who hijacks a route or a resolver for an hour can pass a check, but the record must stay visible for a week, in public, before the root gets into a release. A root that is revoked for failed checks and later verified again starts probation over.
+
+\subsection{Eligibility}\label{sec:rules}
+
+Let $C$ be a checkpoint over the first $n$ entries, made at time $\T$, and let $\mathrm{hist}_C(a)$ be the entries among them about root $a$ and
+the roots it was reissued from. Root $a$ is \emph{eligible} at $C$ if and only if all of these hold for $\mathrm{hist}_C(a)$:
+
+\begin{enumerate}[label=\textbf{R\arabic*},ref=R\arabic*,leftmargin=2.6em]
+  \item\label{r:integrity} every entry reproduces its leaf hash;
+  \item\label{r:identity} the entry that enrolled or last reissued $a$ names the fingerprint of $a$'s certificate, and each root in $\mathrm{hist}_C(a)$ before $a$ was replaced exactly once;
+  \item\label{r:status} replaying the status events ends in \emph{active};
+  \item\label{r:count} at least 28 checks succeeded, counted since probation last restarted, if it did;
+  \item\label{r:fresh} at least one name has passed a check since $a$ was enrolled or last reissued, and for \emph{every} name that has, the latest success is at most 48 hours before $\T$;
+  \item\label{r:probation} at least 7 days have passed between the start (or restart) of probation and $\T$;
+  \item\label{r:valid} the certificate expires after $\T$;
+  \item\label{r:names} every DNS name and IP range the certificate permits has passed a check since $a$ was enrolled or last reissued, and its constraints limit DNS names and permit no type of name that cannot be checked.
+\end{enumerate}
+
+The numbers are fixed. A release states them, but a verifier uses its own and rejects a release that states others. The rules look only at the log prefix, the certificate and $\T$. They do not consult the operator's database, a clock, or
+the network. A release for $C$ contains only eligible roots. The operator's software may leave out an eligible one. It lists, with the reason, any root that its own database has as active but that fails a check. A root its database does not have as active is left out without a note, and a monitor reports it as missing.
+
+\subsection{What a release contains}
+
+A release has a manifest (the checkpoint, the rule parameters, the list of roots with their scope and DNSSEC status, and the hash of the resulting
+PEM bundle), hybrid signatures over it, and, for each root, the certificate and the log entries that justify it, each with its
+inclusion proof. Its time is the checkpoint's time, so the same checkpoint and the same roots give the same manifest, byte for byte.
+
+\subsection{How trust decays}\label{sec:decay}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=3.6cm,y=1cm]
+  \draw[flow] (-.12,0)--(3.45,0) node[lab,right]{time};
+  \foreach \x/\t in {0/0\,h,1/24\,h,2/48\,h,3/72\,h} {\draw[ink] (\x,.09)--(\x,-.09); \node[lab,below] at (\x,-.1) {\t};}
+  \fill[accent] (0,0) circle (2.6pt);
+  \foreach \x in {1,2,3} \fill[warn] (\x,0) circle (2.6pt);
+  \node[lab,above] at (0,.12) {last check\\that passes};
+  \node[lab,above] at (1,.12) {first\\failure};
+  \node[lab,above] at (2,.12) {second failure;\\proof is stale};
+  \node[lab,above] at (3,.12) {third failure:\\revoked};
+  \draw[draw=accent,fill=accentlight] (0,-1.15) rectangle (2.06,-.75);
+  \node[lab] at (1.03,-.95) {in releases};
+  \draw[draw=warn,fill=warnlight] (2.06,-1.15) rectangle (3.35,-.75);
+  \node[lab] at (2.7,-.95) {not in releases};
+\end{tikzpicture}
+\caption{An active root whose DNS record is removed. It leaves with the first checkpoint after its last proof is
+48 hours old, a day before it is formally revoked. No one has to act.}
+\label{fig:decay}
+\end{figure}
+
+\Cref{fig:decay} follows an active root whose record disappears. The staleness rule \ref{r:fresh} acts first, and it is the one that
+matters: it needs no revocation, no working notification and no cooperation from the authority. Revocation after the third
+consecutive failure makes the state permanent and requires a fresh probation to undo.
+
+The 48-hour limit is a compromise. It tolerates one missed daily check, so a short DNS outage does not empty the trust store. The cost is
+that a relying party who refreshes daily may trust a root for about three days after the last time its names' owner vouched for it.
+\Cref{sec:experience} shows both sides of this in practice.
+
+%=====================================================================
+\section{Verification}\label{sec:verify}
+%=====================================================================
+
+Verification comes in two strengths, because relying parties and auditors have different resources.
+
+\textbf{Offline, from the release.} A relying party with the pinned keys checks the manifest and checkpoint signatures; each certificate's fingerprint, self-signature and algorithms, and that its subject, expiry date, IP scope and trust purposes are given correctly; that each supplied log entry is in the checkpointed tree and is not dated after it; and rules
+\ref{r:integrity}--\ref{r:status} and \ref{r:fresh}--\ref{r:names}. Rule \ref{r:count} needs every check, not just the latest, so it is left to monitors. The
+client does all this before it touches the system's trust store, and changes nothing if any check fails. When it installs into the system's trust store, or is given a state file, it also remembers the last checkpoint it saw and demands proof that the log has only grown since.
+
+A release can omit an entry, though. An operator who left out a revocation from the evidence would produce a release that
+passes offline. That is what the second kind is for.
+
+\textbf{Completely, from the log.} A monitor downloads every entry, recomputes every root, checks the chain, the signatures and
+all anchors, checks that every entry is dated between the two checkpoints around it, re-evaluates all eight rules for every root, and compares the result, and the evidence, with the release. It re-decides passed DNS checks from their stored raw responses, after checking that each response is for the name, certificate and time in its entry, and validates the DNSSEC chains itself: all new checks and a sample of older ones on each run, or all of them on request. Given a state file, it remembers what it saw, so a log that is rewritten after a visit is caught at the next.
+
+\begin{table}[!t]
+\small
+\caption{What a dishonest operator can attempt, and what exposes it.}
+\label{tab:operator}
+\begin{tabularx}{\linewidth}{@{}P{50mm}P{43mm}L@{}}
+\toprule
+Attempt & Offline check & Monitor\\
+\midrule
+Add a root that was never enrolled or checked & caught & caught\\
+Give a root another subject, scope or expiry date & caught & caught\\
+Release a root that permits a name nobody checked & caught & caught\\
+State weaker rules in a release & caught & caught\\
+Hide a root's revocation from a release & not caught & caught, if the monitor sees that release\\
+Alter, delete or back-date old entries & caught if this client saw a later checkpoint & caught: the roots no longer match anchored checkpoints\\
+Sign a second, secret history & caught only if it contradicts a checkpoint this client saw & caught if its checkpoints reach Rekor; otherwise only if victims compare notes (\cref{sec:limits})\\
+Date a check ahead, to keep it fresh & caught & caught\\
+Pass off a signed answer about another name as a check & caught when DNSSEC proof is required & caught\\
+Forge a signed answer for a signed zone & caught when DNSSEC proof is required & caught: the chain does not validate\\
+Invent an unsigned answer for a signed zone & root left out when DNSSEC proof is required & a warning only\\
+Invent an answer for an unsigned zone & not caught & \textbf{not caught}; the name owner can notice it in the log\\
+Replay a signed answer after the record is removed & not caught, or until the signatures expire when DNSSEC proof is required & \textbf{not caught} until the signatures expire\\
+Leave an eligible root out & not caught & reported as a warning\\
+Replace the signing keys & caught: pinned & caught: pinned\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\Cref{tab:operator} summarizes the difference. The rules exist in three implementations that share no code: the service
+(TypeScript), the monitor (Python) and the client (Go). A common set of test vectors, including 81 eligibility cases and 85 certificates for rule \ref{r:names}, keeps
+them in agreement. A disagreement on any of those cases fails the build. A disagreement on a case the vectors do not cover would go unnoticed, and three implementations of one
+specification can share its mistakes.
+
+\subsection{Gaps found while writing this paper}\label{sec:gaps}
+
+Writing this paper meant comparing its claims with the code. That turned up places where a dishonest operator could have got more past the
+verifiers than we had claimed. We then attacked the corrected code, four times, and found more each time. All of them are closed in the monitor and the service, and in the client as far as a release alone can show them, without any change to the log or the release format, and the whole log and the current release pass the stricter checks. \textbf{Client 3.2.0 and earlier do not make them.}
+
+\begin{itemize}
+  \item \textbf{Names.} No verifier compared the names a certificate permits with the names that were checked, so a root that also permitted a name with no passed check would not have been reported. This is now rule \ref{r:names}.
+  \item \textbf{Parameters.} Every verifier applied the numbers stated in the release it was judging. They now insist on 28 checks, 7 days and 48 hours.
+  \item \textbf{Subject of a signed answer.} The DNSSEC signatures on a stored answer were validated, but not that the answer was about the name being checked. The stored answer must now be for the name and the certificate of its log entry.
+  \item \textbf{Time.} Signatures were validated as of a time the stored answer states about itself, and nothing compared it with the log. An expired answer could so have been presented as new. The two times must now agree to within an hour. The entry's own time must in turn lie between the checkpoints around it, whose times are recorded elsewhere, give or take five minutes. A checkpoint dated ahead would have kept its release fresh, and is now refused.
+  \item \textbf{Identity.} The monitor looked up the certificates of a release by their number, so one that was never logged could be listed under the number of a genuine root. It now judges each certificate by its own fingerprint. An entry names a certificate by its fingerprint, which was looked for anywhere in the entry's text. That text also holds the certificate's subject, which its owner chooses, so a subject could name a second certificate that was never shown. Only the fingerprint at the end now counts.
+  \item \textbf{Reissue.} A reissue must name the certificate that the replaced root had by the log, or it could take over another root's history. A root can be replaced only once. A second successor would have had the history without the revocation of the first. Nor can a reissue be repeated, which would have undone a revocation of the new root itself. After a reissue, checks made for the replaced certificate no longer count for the new one.
+  \item \textbf{Return.} By the rules as we had written them, one log entry could bring back a replaced root, or make a revoked one active at once. A replaced root now stays replaced. A revoked one needs a new week of checks, unless only a policy revoked it.
+  \item \textbf{Reading.} The client's JSON library also accepts a key in another case. A release could so contain a failed check, hashed correctly, that the client read as a passed one. Keys must now match exactly and occur once.
+  \item \textbf{Labels.} No verifier compared the subject and expiry date in a release with the certificate. The subject matters most: it stands in a comment above each certificate in the exported bundle, and a line break in it could have added a certificate that nobody checked, without the operator's help. Such names are now refused at every stage, and both values must be the certificate's own. No enrolled root has such a name.
+  \item \textbf{Omission.} A monitor judged each root by the log, but did not say when a release's evidence left out an entry, such as a revocation. It now compares the two. The client still cannot see this.
+  \item \textbf{Silence.} A check logged without a stored answer was passed over, and a certificate or answer that the monitor could not handle ended its run without a report. Both are now failures that it reports.
+  \item \textbf{Blocking the monitor.} Anyone can copy a published signature into Rekor, and the monitor fetched every copy on every run. One signed answer from the operator's own resolver, which is not supposed to count, could make a genuine check fail for good. Such copies are now remembered and limited per run, and only the independent resolvers' answers decide.
+\end{itemize}
+
+What remains is a matter of evidence and not of checking. For an unsigned zone and for an IP range, the stored response is the operator's word. The client reads stored answers only when the user requires DNSSEC proof.
+
+One risk is of another kind. The client used to refuse a whole release if it could not parse one certificate in it, so a root that the service could read and the client could not would have blocked everyone's updates. We found many such certificates, because the service's parser is more lenient than the client's. The client now leaves out only that certificate, with a warning. The service accepts only strictly encoded certificates, whose names, dates and extensions have a form that all three implementations read alike. We compared the parsers on hundreds of thousands of altered certificates, but that is a test and not a proof.
+
+\needspace{12\baselineskip}
+%=====================================================================
+\section{Security analysis}\label{sec:security}
+%=====================================================================
+
+\subsection{Properties}
+
+\begin{property}[Containment]\label{p:contain}
+Under \ref{a:nc}, a certificate issued under a released root is accepted for a DNS name only if the name lies in a subtree the root's certificate permits. If the root is eligible, the log records a passed check of the top of each such subtree. If those records are true, then under \ref{a:dns} and \ref{a:res} the controller of each approved the root.
+\end{property}
+
+For a DNSSEC-signed zone the record can be verified; for an unsigned one it is the operator's testimony (\cref{sec:dnssec}). The first part holds whatever happens to the authority's key, to OpenAuthority, or to its operator after installation. Compromise of a member root exposes its
+own names and no others. The property is only as good as \ref{a:nc}, which is false for some current software (\cref{sec:limits}). It extends to IP addresses only for roots not labeled
+\code{unconstrained}, which is why those are left out by default.
+
+\begin{property}[Decay]\label{p:decay}
+Let $x$ be a DNS name or IP range that the certificate of root $a$ permits. If the log contains no successful check of $x$ later than time $t$, then $a$ is not eligible at any checkpoint made after $t+48\,\mathrm{h}$.
+\end{property}
+
+\begin{proof}
+At a checkpoint with time $\T > t + 48\,\mathrm{h}$, the latest success for $x$ since $a$ was enrolled or last reissued, if there is one, is no later than $t$, which is more than 48 hours before $\T$. This violates \ref{r:fresh}. If there is none, $a$ violates \ref{r:names}.
+\end{proof}
+
+If the checker fails or a notification is lost, the root leaves the next release, and nobody has to act. Two qualifications apply. The property concerns what the log says. A monitor holds each entry's time to the anchored checkpoints around it, but the operator can still log a check that did not happen; for DNSSEC-signed zones, the
+validity periods of the signatures bound for how long that works. And it concerns releases, not installations. If the operator stops publishing, or someone keeps a client from reaching the service, the client refuses releases older than 48 hours but leaves in place what it installed before. In that case trust persists until someone removes it.
+
+\begin{property}[No unsupported inclusion]\label{p:support}
+Under \ref{a:crypto} and \ref{a:mon}, a release containing a root that is not eligible at its checkpoint is detected by any monitor that sees the release and the log.
+\end{property}
+
+Eligibility is a function of public inputs, so a monitor computes the same set and compares. The converse is deliberately weaker: the operator \emph{can}
+withhold an eligible root, and a monitor will report the omission without being able to tell caution from censorship.
+
+\begin{property}[Durable history]\label{p:history}
+Under \ref{a:crypto} and \ref{a:anchor}, once a checkpoint is anchored, the entries it covers cannot be changed, removed or reordered without a monitor that
+compares the log with the anchors detecting it.
+\end{property}
+
+\subsection{Remaining attacks}
+
+\textbf{Taking over a zone.} Whoever controls a zone can enroll a root for it, by design. An attacker who hijacks the route to its name servers~\cite{bamboozling} has to hold it through a week of checks. One who can \emph{edit} the zone once needs less: a single planted TXT record keeps passing until the owner finds it, and DNSSEC signs it like any other. The week of probation is the owner's chance to notice. Enrollment is public from the first hour, and domain owners can subscribe to a feed of enrollments that touch their domain. For the same reason, a record that its owner has forgotten still counts as consent. Note that three resolvers protect against a lying \emph{resolver}. They do not protect against
+a hijack that affects all three alike; DNSSEC does.
+
+\textbf{Stealing a member root's key.} The thief can issue within the root's names until it leaves relying parties' trust stores. The name
+owner can start that by deleting one DNS record, without needing the authority's cooperation.
+
+\textbf{Stealing the log's keys.} A thief can sign a false checkpoint or release. If it is shown to the public, monitors see a fork. If it is shown only to one
+victim, the victim's client notices only if it is inconsistent with what it saw before. Hybrid signatures do not help here, as both
+keys are held by the same service.
+
+\textbf{Forcing a root out.} Whoever can keep a zone from resolving for two days, for example by flooding its name servers, removes every root that depends on it from
+releases. A third failed daily check revokes the root and costs it another week of probation. This follows from treating silence as withdrawal, and nothing in the design prevents it.
+
+\textbf{Exhausting the service.} Submissions are parsed defensively, with limits on size, depth, number of names and request rate. This
+protects availability and is not a guarantee.
+
+%=====================================================================
+\section{Implementation and experience}\label{sec:experience}
+%=====================================================================
+
+\subsection{Implementation}
+
+The service runs on Cloudflare Workers with a D1 (SQLite) database. A status change and its log entry are written in one transaction, so
+neither can exist without the other. Scheduled jobs run every 30 minutes, and each root is checked in its own
+invocation. The client is a single static binary for Linux, macOS and Windows with reproducible builds. The monitor runs hourly from the
+project's public repository. All of it is free software under the GNU AGPL.
+
+\subsection{The log so far}
+
+These figures were taken from the public API on 24 December 2026, at checkpoint 477. Anyone can reproduce them.
+
+\begin{table}[H]
+\small
+\centering
+\caption{The log at checkpoint 477, 203.9 days after its first checkpoint.}
+\label{tab:numbers}
+\begin{tabular}{@{}lr@{\hskip 2.5em}lr@{}}
+\toprule
+Entries & 498 & Roots ever enrolled & 4\\
+\quad of which checks & 483 & Roots in the current release & 2\\
+\quad failed checks & 9 & \quad of which in the default export & 1\\
+\quad status events & 15 & Release with all evidence, as served & 57\,kB\\
+Checkpoints & 477 & Checkpoints in Rekor and time-stamped & 477\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This is a small deployment, and one of the roots belongs to the operator. The numbers show that the machinery works, not that it scales or that anyone needs it.
+On scale, the arithmetic is favorable: an active root adds one entry per name per day, so 1,000 roots with two names each would add 730,000 entries a year,
+against a present limit of 10 million.
+
+\subsection{Trust decaying in practice}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.0615cm,y=.82cm]
+  \tikzset{on/.style={draw=accent,fill=accent!55},off/.style={draw=warn,fill=warn!60},prob/.style={draw=rulegrey,fill=black!10}}
+  \foreach \d/\m in {0/Jun,27.3/Jul,58.3/Aug,89.3/Sep,119.3/Oct,150.3/Nov,180.3/Dec} {
+    \draw[rulegrey,very thin] (\d,-.55)--(\d,3.35); \node[lab,below] at (\d,-.55) {\m};}
+  % CA 1 -> 3 (operator)
+  \node[lab,left] at (-2,2.8) {roots 1, 3};
+  \draw[prob] (0,2.6) rectangle (7.1,3); \draw[on] (7.1,2.6) rectangle (177.4,3); \draw[off] (177.4,2.6) rectangle (178,3);
+  \draw[on] (178,2.6) rectangle (192.9,3); \draw[off] (192.9,2.6) rectangle (193.9,3); \draw[on] (193.9,2.6) rectangle (203.9,3);
+  % CA 2
+  \node[lab,left] at (-2,1.5) {root 2};
+  \draw[prob] (0,1.3) rectangle (7.1,1.7); \draw[on] (7.1,1.3) rectangle (177.5,1.7); \draw[off] (177.5,1.3) rectangle (178.1,1.7);
+  \draw[on] (178.1,1.3) rectangle (203.9,1.7);
+  \draw[warn,thick] (47.4,1.22)--(47.4,1.78); \draw[warn,thick] (74.9,1.22)--(74.9,1.78);
+  % CA 4
+  \node[lab,left] at (-2,.2) {root 4};
+  \draw[prob] (182,0) rectangle (187.5,.4); \draw[off] (187.5,0) rectangle (187.8,.4); \draw[prob] (187.8,0) rectangle (192.05,.4);
+  \draw[off] (192.05,0) rectangle (203.9,.4);
+  \node[lab] at (177.7,3.3) {a}; \node[lab] at (193.4,3.3) {b}; \node[lab] at (47.4,2.02) {c}; \node[lab] at (74.9,2.02) {c};
+  \node[lab] at (187.65,.67) {d}; \node[lab] at (197.9,.67) {d};
+  \begin{scope}[shift={(20,-1.75)}]
+    \draw[on] (0,0) rectangle (6,.3); \node[lab,right] at (6,.15) {eligible};
+    \draw[prob] (42,0) rectangle (48,.3); \node[lab,right] at (48,.15) {on probation};
+    \draw[off] (97,0) rectangle (103,.3); \node[lab,right] at (103,.15) {revoked or stale};
+  \end{scope}
+\end{tikzpicture}
+\caption{Eligibility of each root, June to December 2026, from replaying rules \ref{r:integrity}--\ref{r:names} at all 477
+checkpoints with the monitor's code. Root 3 is the reissue of root 1. The rules are today's; earlier releases were made under earlier versions of them.
+Letters are explained in the text.}
+\label{fig:history}
+\end{figure}
+
+\Cref{fig:history} replays the present rules over the whole log. Every orange mark is a period in which a root was not eligible.
+
+\textbf{(a) Policy.} On 28 November a new admission rule was applied to roots already enrolled, and revoked both active ones. One had an email constraint, which was then not allowed. The
+other neither permitted nor excluded IP addresses. The operator decided that this was too strict and relaxed the rule the same day, and both were reinstated about 14 hours later. Email constraints are now allowed within a permitted domain. Roots that do not mention IP addresses are admitted but labeled, and the default export leaves them out, which is why it holds one root and not two. The revocations and their reversal are permanently in the log.
+
+\textbf{(b) An outage at the operator's own domain.} On 12 and 13 December, the daily check of \code{caramelfox.net} failed. All
+three independent resolvers returned errors or timed out, after three attempts each. Another root's domain, checked two and a half hours later on
+both days, passed. By the second failure the last success was 48 hours old. The operator's own root was not eligible at the next checkpoint, 30 minutes
+later, and stayed out for a day, until a check passed. One more failure would have revoked it. No one intervened, and the rules made no exception for
+the operator.
+
+\textbf{(c) Missed checks.} Twice, in July and August, the service ran no checks at all, for 62 and 52 hours. The last success of every root passed 48 hours. Only root 2 shows a mark, because
+the next checkpoint fell in the seconds between root 1's new check and root 2's. The log shows the gaps but not their cause, and the service did not yet record failed jobs. The fault was the
+service's and not the name owners', but decay cannot tell the two apart.
+
+\textbf{(d) A root that has not made it.} Root 4 was revoked during probation, after three consecutive failures on 7 and 8 December. It was verified again the same
+morning, started over, and was revoked again on 12 December after another three failures. It has never been in a release. Its domain is served by the operator's name servers, so the second
+revocation belongs to the outage in (b), and the first probably had a similar cause. Resolver errors were not yet retried on 7 December; they have been since the following day.
+
+No name owner has yet withdrawn a record. Every time a trusted root dropped out so far, it was a false alarm. The log therefore shows that decay works and what it costs, but not yet the case it was built for.
+
+\subsection{The log was reset once}
+
+The current log is the second. The first ran for eleven days, from 23 May to 3 June 2026, and hashed inner nodes over the hexadecimal \emph{text} of the child
+hashes, not over their bytes. Its leaves were right and its roots were wrong, so no standard verifier could check it, and it could not be repaired without rewriting what had been
+signed. The reset was not announced at the time. It was documented on 28 November: the reason, the dates and the identifiers of all 71 of its anchored checkpoints are published~\cite{epochs}, and monitors accept those, and no others, as belonging to a retired log. Any future reset must be announced in advance.
+
+The lesson is that a transparency log should be checked against someone else's implementation before its first real entry. The fix came with tests against RFC~6962, and the test vectors that all three implementations now share include its reference tree.
+
+%=====================================================================
+\section{Limitations and open problems}\label{sec:limits}
+%=====================================================================
+
+\begin{description}[style=nextline,leftmargin=1.2em,itemsep=.45em]
+  \item[Name Constraints depend on the relying party.] A client that ignores them gives a member root unlimited authority. Many verifiers apply them, including those in the root itself: in our tests OpenSSL~3.0, NSS and
+  Go~1.27 did, and Apple's published source and Chromium's tests say the same of macOS and Windows. \textbf{Java does not.} OpenJDK~21 accepted a certificate for \code{www.google.com} under a
+  root in its trust store that is constrained to \code{example.com}. OpenAuthority roots should not be installed in a Java trust store. Chromium's tests from 2023 record the same gap in Android's verifier, and
+  other software may have it too.
+  \item[Removal is not revocation.] Certificates issued under a removed root remain valid wherever the old trust store is still installed.
+  Relying parties must refresh, ideally daily and automatically.
+  \item[One operator.] A single party runs the checks, the log and the keys. The design makes much of that party's misbehavior visible, but not impossible. The monitor described here is also the operator's own, so whether assumption \ref{a:mon} holds today is not established.
+  \item[Split views.] An operator could show one victim a separate history, signed with the real keys and kept out of Rekor. The remedy is known: independent witnesses that
+  countersign checkpoints after checking consistency, and clients that require their signatures. The log already publishes its
+  checkpoints in the format witnesses use, but none countersign it yet. Releases have the same problem without any fork: they are signed but not anchored, so an operator could give one victim a release for a genuine checkpoint that leaves out a revocation. Witnesses would not see it. Recording the hash of each release in the log or in Rekor would close that gap. Together, these are the most important missing pieces.
+  \item[Unsigned zones rest on testimony.] For a zone without DNSSEC, a dishonest operator can invent a passed check. Clients can choose to accept only
+  roots whose every domain is DNSSEC-proven, at the cost of excluding most of the DNS.
+  \item[Issuance is invisible.] The log shows which roots are trusted, not what they sign. Misissuance inside a root's own names is
+  the name owner's problem to find.
+  \item[Shared fate.] The service, the client's distribution and the operator's monitor depend on a few providers, and Rekor is a single public instance.
+  \item[No audit, no proof.] The arguments in \cref{sec:security} are informal. There is no machine-checked model and no outside review.
+  \item[Demand is unproven.] The mechanism works for a handful of roots. Whether operators of private authorities want it is not known.
+\end{description}
+
+Beyond witnesses, the questions most worth pursuing are whether several operators could check names independently and need a quorum to include a
+root, how to keep the log's keys in hardware when no common platform offers hybrid signatures, and how short the freshness window can be before ordinary
+outages do more harm than stale trust.
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+
+Trust stores usually answer the question ``was this authority acceptable when it was added?''. OpenAuthority asks ``do the owners of
+these names stand behind this authority today, and who can check that?''. The first half of the answer comes from constraints that most relying parties already enforce, and from proofs that expire. The second comes from making the trust store a computed result with public inputs.
+
+None of the parts is new. What seven months of operation suggest is that they fit together: roots enter slowly, drop out when their proofs lapse, and leave a record in either case, including when the root is the operator's and when the mistake is too. The design still has one operator, no witnesses and few users, and it should be judged as an experiment. Its source, its specification and its entire history are public, so that it can
+be.
+
+%=====================================================================
+\begin{thebibliography}{99}\small\setlength{\itemsep}{.15em}
+\bibitem{diginotar} H.~Hoogstraaten et~al. \emph{Black Tulip: Report of the investigation into the DigiNotar Certificate Authority breach}. Fox-IT, August 2012.
+\bibitem{cage} J.~Kasten, E.~Wustrow, J.~A.~Halderman. CAge: Taming Certificate Authorities by Inferring Restricted Scopes. \emph{Financial Cryptography and Data Security}, 2013.
+\bibitem{bamboozling} H.~Birge-Lee, Y.~Sun, A.~Edmundson, J.~Rexford, P.~Mittal. Bamboozling Certificate Authorities with BGP. \emph{USENIX Security Symposium}, 2018.
+\bibitem{coniks} M.~S.~Melara, A.~Blankstein, J.~Bonneau, E.~W.~Felten, M.~J.~Freedman. CONIKS: Bringing Key Transparency to End Users. \emph{USENIX Security Symposium}, 2015.
+\bibitem{sigstore} Z.~Newman, J.~S.~Meyers, S.~Torres-Arias. Sigstore: Software Signing for Everybody. \emph{ACM CCS}, 2022.
+\bibitem{rfc5280} D.~Cooper et~al. \emph{Internet X.509 Public Key Infrastructure Certificate and CRL Profile}. RFC~5280, 2008.
+\bibitem{rfc5937} S.~Ashmore, C.~Wallace. \emph{Using Trust Anchor Constraints during Certification Path Processing}. RFC~5937, 2010.
+\bibitem{rfc6962} B.~Laurie, A.~Langley, E.~Kasper. \emph{Certificate Transparency}. RFC~6962, 2013.
+\bibitem{rfc9162} B.~Laurie, E.~Messeri, R.~Stradling. \emph{Certificate Transparency Version 2.0}. RFC~9162, 2021.
+\bibitem{rfc3161} C.~Adams, P.~Cain, D.~Pinkas, R.~Zuccherato. \emph{Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP)}. RFC~3161, 2001.
+\bibitem{rfc4033} R.~Arends et~al. \emph{DNS Security Introduction and Requirements}. RFC~4033, 2005.
+\bibitem{rfc6698} P.~Hoffman, J.~Schlyter. \emph{The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA}. RFC~6698, 2012.
+\bibitem{rfc8032} S.~Josefsson, I.~Liusvaara. \emph{Edwards-Curve Digital Signature Algorithm (EdDSA)}. RFC~8032, 2017.
+\bibitem{rfc8484} P.~Hoffman, P.~McManus. \emph{DNS Queries over HTTPS (DoH)}. RFC~8484, 2018.
+\bibitem{rfc8659} P.~Hallam-Baker, R.~Stradling, J.~Hoffman-Andrews. \emph{DNS Certification Authority Authorization (CAA) Resource Record}. RFC~8659, 2019.
+\bibitem{rfc8785} A.~Rundgren, B.~Jordan, S.~Erdtman. \emph{JSON Canonicalization Scheme (JCS)}. RFC~8785, 2020.
+\bibitem{rfc9083} S.~Hollenbeck, A.~Newton. \emph{JSON Responses for the Registration Data Access Protocol (RDAP)}. RFC~9083, 2021.
+\bibitem{rfc9224} M.~Blanchet. \emph{Finding the Authoritative Registration Data Access Protocol (RDAP) Service}. RFC~9224, 2022.
+\bibitem{fips204} National Institute of Standards and Technology. \emph{Module-Lattice-Based Digital Signature Standard}. FIPS~204, 2024.
+\bibitem{ir8547} D.~Moody et~al. \emph{Transition to Post-Quantum Cryptography Standards}. NIST IR~8547, October 2026.
+\bibitem{tlogtiles} C2SP. \emph{Tiled Transparency Logs}. \url{https://c2sp.org/tlog-tiles}.
+\bibitem{protocol} \emph{OpenAuthority protocol specification}. \code{docs/PROTOCOL.md} in the project repository, \url{https://github.com/CaramelFox-Networks/OpenAuthority}.
+\bibitem{epochs} \emph{Transparency log epochs}. \code{docs/LOG\_EPOCHS.md}, same repository.
+\end{thebibliography}
+
+%=====================================================================
+\appendix
+\section{Parameters}\label{app:params}
+%=====================================================================
+
+\begin{table}[H]
+\small
+\begin{tabularx}{\linewidth}{@{}P{62mm}L@{}}
+\toprule
+Parameter & Value\\
+\midrule
+Accepted root keys & RSA $\geq$ 3072 bits (SHA-256/384/512; PKCS\#1 v1.5 or PSS); ECDSA P-384 with SHA-384\\
+Name constraints per root & at most 32, permitted and excluded together\\
+Independent resolvers, quorum & Cloudflare, Google, Quad9; 2 of 3\\
+Attempts per resolver & at most 3\\
+Check interval & 6\,h on probation, 24\,h when active\\
+Probation & 7 days and 28 successful checks\\
+Freshness limit & 48\,h for every name\\
+Revocation & after 3 consecutive failed checks\\
+Checkpoint & after 100 entries or 1\,h, examined every 30\,min\\
+Checkpoint and release signatures & Ed25519 and ML-DSA-65, both required (P-256 before checkpoint 427)\\
+Anchors & Rekor (\code{hashedrekord}, P-256); RFC 3161\\
+Maximum log size & 10\,000\,000 entries\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Trying it}
+%=====================================================================
+
+Verify the current release without installing anything, with the client from the project's releases page:
+
+\begin{Verbatim}[fontsize=\small,xleftmargin=1.2em]
+openauthority verify
+\end{Verbatim}
+
+Replay the whole log as an independent monitor:
+
+\begin{Verbatim}[fontsize=\small,xleftmargin=1.2em]
+git clone https://github.com/CaramelFox-Networks/OpenAuthority
+cd OpenAuthority && pip install -r monitor/requirements.txt
+python3 monitor/oa_monitor.py --full
+\end{Verbatim}
+
+Check whether a root certificate would be accepted, and get the DNS records to publish, without submitting it:
+
+\begin{Verbatim}[fontsize=\small,xleftmargin=1.2em]
+curl -F certificate=@ca.pem https://openauthority.dev/api/precheck
+\end{Verbatim}
+
+\needspace{22\baselineskip}
+\section{Changes since version 1.0}
+%=====================================================================
+
+Version 1.0 (May 2026) described an earlier design, before the present log began. This version is a complete rewrite. Where the two differ, version 1.0 no longer applies:
+
+\begin{table}[H]
+\small
+\begin{tabularx}{\linewidth}{@{}P{30mm}LL@{}}
+\toprule
+ & Version 1.0 & Now\\
+\midrule
+TXT record & \code{openauthority=sha512:}\ldots & \code{openauthority-ca-sha512=}\ldots\\
+Root keys & RSA from 2048 bits, P-256, P-384 & RSA from 3072 bits, P-384\\
+After a failed check & 72-hour grace period & out of releases when the last success is 48\,h old; revoked after 3 failures\\
+DNSSEC & future work & validated, and recorded as evidence\\
+IP ranges, email & not covered & verified by RDAP; tied to a verified domain\\
+Log structure & hash chain and Merkle tree & RFC 6962 tree with chained checkpoints\\
+Signatures & not specified & hybrid Ed25519 and ML-DSA-65\\
+Releases & signed exports & derived from the log, with evidence and proofs\\
+Client & future work & available for Linux, macOS and Windows\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\vfill
+{\footnotesize Copyright \textcopyright{} 2026 CaramelFox Networks LLC. Licensed under the GNU Affero General Public License, version 3 or later.
+``OpenAuthority'' and ``CaramelFox'' are trademarks or service marks of CaramelFox Networks LLC; the license does not grant rights to use them.}
+
+\end{document}

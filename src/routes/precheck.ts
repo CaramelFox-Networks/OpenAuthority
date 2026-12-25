@@ -21,8 +21,8 @@ import { checkRateLimit, safeDNSLookup, validateDomainStrict } from "../utils";
 import { constraintBroadenings, parseCertificate } from "../certificate";
 import { extractBaseDomain, verifyDNSTXT, verifyWHOIS, TXT_RECORD_PREFIX } from "../verification";
 import { ensureSchema } from "../db/schema";
-import { loadCertificate, sameKeyCAs } from "./certificate-intake";
-import { adoptionRefusal } from "./reenroll";
+import { loadCertificate, readForm, sameKeyCAs } from "./certificate-intake";
+import { adoptionRefusal, unreadableCertificate } from "./reenroll";
 import { reverifyRefusal } from "./reverify";
 import { isOwnZone } from "../dnssec";
 import { weakText } from "../verification/dnssec-check";
@@ -115,7 +115,14 @@ async function trustStoreCheck(env: Env, parsed: ParsedCertificate): Promise<{
   }
   if (sameKey.length === 1) {
     const old = sameKey[0];
-    const broadenings = constraintBroadenings((await parseCertificate(old.pem_data)).nameConstraints, parsed.nameConstraints);
+    let prev: ParsedCertificate;
+    try {
+      prev = await parseCertificate(old.pem_data);
+    } catch (e) {
+      return { result: { check: "trust-store", status: "fail", message: unreadableCertificate(old.id, e),
+                         fix: "Issue a CA certificate with a new key that meets the policy, and upload that." } };
+    }
+    const broadenings = constraintBroadenings(prev.nameConstraints, parsed.nameConstraints);
     if (broadenings.length > 0) {
       return { result: { check: "trust-store", status: "fail",
                          message: `This certificate has the key of CA ${old.id}, so it would replace that CA's certificate, ` +
@@ -248,14 +255,8 @@ export async function handlePrecheck(request: Request, env: Env, corsHeaders: Re
       status: 429, headers: { ...headers, "Retry-After": String(RATE_LIMIT_WINDOW_SECONDS), "X-RateLimit-Remaining": "0" }
     });
   }
-  let formData: FormData;
-  try {
-    formData = await request.formData();
-  } catch {
-    return new Response(JSON.stringify({ error: "Send a multipart/form-data body with the field \"certificate\"" }), {
-      status: 400, headers
-    });
-  }
+  const formData = await readForm(request, headers);
+  if (formData instanceof Response) return formData;
   const report = await precheckCertificate(env, formData);
   return new Response(JSON.stringify(report, null, 2), {
     headers: { ...headers, "X-RateLimit-Remaining": String(limit.remaining), "Cache-Control": "no-store" }

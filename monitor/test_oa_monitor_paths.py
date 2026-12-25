@@ -9,7 +9,9 @@ deployment from test_oa_monitor.py.
 """
 
 import base64
+import copy
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -130,6 +132,23 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(self.evaluate(self.entries(*self.good()[:3]))[1], "1 successful checks")
         self.assertEqual(self.evaluate(self.entries(*self.good()), as_of_days=30)[1], "last check of dns example.com too old")
         self.assertEqual(self.evaluate(self.entries(*self.good()), not_after=iso(T0))[1], "expired")
+        for at in ("2026-06-03", "2026-06-03T24:00:00Z", "2026-02-30T00:00:00Z", "2026-06-03T00:00:00+01:00", None):
+            e = self.entries(*self.good())
+            e[1]["checked_at"] = at
+            self.assertEqual(self.evaluate(e)[1], "entry without a readable time")
+
+    def test_a_reenrollment_from_a_certificate_the_log_does_not_name(self):
+        old = "cd" * 32
+        for first, named, ok in ((f"Fingerprint: {old}", old, True), (f"Fingerprint: {old[:16]}...", old, True),
+                                 (f"Fingerprint: {old}", "ef" * 32, False)):   # (the entries are of June 2026)
+            e = self.entries(("certificate_added", 0, first), ("certificate_promoted", 8, ""), ("dns", 17, "ok"),
+                             ("certificate_superseded", 18, "Superseded by CA 2 (Fingerprint: x)"),
+                             ("certificate_reenrolled", 18, f"Re-enrolled from CA 1 (fingerprint sha256 {named}). "
+                                                            f"Fingerprint: {self.FP}"), ("dns", 19, "ok"))
+            for x in e:
+                x["ca_id"] = 1 if x["tree_position"] < 4 else 2
+            self.assertEqual(self.evaluate(e), (True, "") if ok else (
+                False, "re-enrolled from another certificate than CA 1 had"), named)
 
     def test_freshness_per_target(self):
         e = self.entries(*self.good(), ("dns", 19, "ok"))
@@ -138,14 +157,21 @@ class Eligibility(unittest.TestCase):
         e[-1]["checked_at"] = iso(T0 + timedelta(days=17))
         self.assertEqual(self.evaluate(e)[1], "last check of dns second.example too old")
         # only targets checked after the identity entry count
-        e = self.entries(*self.good(), ("certificate_reenrolled", 19, f"Fingerprint: {self.FP}"))
+        e = self.entries(*self.good(), ("certificate_superseded", 19, "Superseded by CA 2 (Fingerprint: x)"),
+                         ("certificate_reenrolled", 19, f"Re-enrolled from CA 1 (fingerprint sha256 {self.FP}). Fingerprint: {self.FP}"))
+        for x in e:
+            x["ca_id"] = 2 if x is e[-1] else 1
         self.assertEqual(self.evaluate(e)[1], "no successful check since certificate_reenrolled")
+        e[-1]["details"] = f"Re-enrolled. Fingerprint: {self.FP}"
+        self.assertEqual(self.evaluate(e)[1], "a re-enrollment that doesn't name the CA it replaced")
 
     def test_status_replay(self):
         g = self.good()
         self.assertEqual(RU.replay_status(self.entries(*g, ("constraints_reevaluated", 19, ""))), "probationary")
         self.assertEqual(RU.replay_status(self.entries(*g, ("certificate_expired", 19, ""))), "expired")
-        revoked = (*g, ("certificate_revoked", 19, ""))
+        self.assertEqual(RU.replay_status(self.entries(*g, ("certificate_revoked", 19, None), (
+            "certificate_reinstated", 19, "Restored status: active"))), "revoked")
+        revoked = (*g, ("certificate_revoked", 19, RU.POLICY_REVOCATION_PREFIX))
         self.assertEqual(RU.replay_status(self.entries(*revoked)), "revoked")
         self.assertEqual(RU.replay_status(self.entries(*revoked, ("constraints_reevaluated", 19, ""))), "revoked")
         self.assertEqual(RU.replay_status(self.entries(*revoked, ("certificate_reinstated", 19, "Restored status: active"))),
@@ -188,25 +214,50 @@ class Transport(unittest.TestCase):
 
     def test_client_errors_are_final(self):
         calls = self.urlopen(self.http_error(404))
-        with self.assertRaisesRegex(NET.FetchError, "HTTP 404"):
+        with self.assertRaisesRegex(NET.FetchError, "HTTP 404") as e:
             NET.HttpTransport().get("https://x/a")
+        self.assertTrue(e.exception.refused)
         self.assertEqual(len(calls), 1)
 
     def test_server_errors_rate_limits_and_network_errors_are_retried(self):
         calls = self.urlopen(self.http_error(503), self.http_error(429), urllib.error.URLError("reset"), b"ok")
         self.assertEqual(NET.HttpTransport(retries=4).get("https://x/a"), b"ok")
         self.assertEqual(len(calls), 4)
+        for code in (503, 429):
+            self.urlopen(self.http_error(code))
+            with self.assertRaisesRegex(NET.FetchError, f"https://x/a: HTTP {code}$") as e:
+                NET.HttpTransport(retries=2).get("https://x/a")
+            self.assertEqual((e.exception.status, e.exception.refused), (code, False))
         self.urlopen(TimeoutError("slow"))
-        with self.assertRaisesRegex(NET.FetchError, "slow"):
+        with self.assertRaisesRegex(NET.FetchError, "slow") as e:
+            NET.HttpTransport(retries=2).get("https://x/a")
+        self.assertFalse(e.exception.refused)
+        with self.assertRaisesRegex(NET.FetchError, "not tried"):
+            NET.HttpTransport(retries=0).get("https://x/a")
+        self.urlopen(http.client.IncompleteRead(b"half"))     # the connection ended before the body did
+        with self.assertRaisesRegex(NET.FetchError, "IncompleteRead"):
             NET.HttpTransport(retries=2).get("https://x/a")
 
 
 class Snapshotting(unittest.TestCase):
     def test_paginates_checkpoints_and_certificates(self):
         dep = Deployment(n_entries=105, checkpoint_every=1)   # 105 checkpoints: two pages of 100
-        override(dep, "/certificates", lambda url, body: {"certificates": [], "pagination": {"totalPages": 2}})
+        override(dep, "/certificates", lambda url, body: {"certificates": [{"id": 99}], "pagination": {"totalPages": 2}})
         rep, _ = run(dep)
         self.assertEqual(failed(rep), [], rep.text())
+
+    def test_no_release_yet_over_the_real_transport(self):
+        # The API answers 503 until there is one, which the transport asks for again
+        busy = lambda url, timeout: (_ for _ in ()).throw(urllib.error.HTTPError(url, 503, "err", {}, None))
+        with mock.patch.object(NET.time, "sleep"), mock.patch.object(NET.urllib.request, "urlopen", busy):
+            self.assertIsNone(M.OpenAuthorityAPI(API, NET.HttpTransport()).release())
+            with self.assertRaises(NET.FetchError):
+                M.OpenAuthorityAPI(API, NET.HttpTransport()).checkpoints()
+
+    def test_an_empty_page_is_the_last(self):
+        body = {"checkpoints": [], "certificates": [], "pagination": {"totalPages": 10 ** 9}}
+        api = M.OpenAuthorityAPI(API, mock.Mock(get=lambda url: json.dumps(body).encode()))
+        self.assertEqual((api.checkpoints(), api.certificates()), ([], []))
 
     def test_gives_up_on_a_log_that_keeps_changing(self):
         dep = Deployment()
@@ -218,7 +269,7 @@ class Snapshotting(unittest.TestCase):
         dep = Deployment()
         dep.release_ca_ids = []
         real = dep.route
-        dep.route = lambda url: (_ for _ in ()).throw(NET.FetchError(f"{url}: HTTP 500")) \
+        dep.route = lambda url: (_ for _ in ()).throw(NET.FetchError(f"{url}: HTTP 500", 500)) \
             if url.endswith("/api/export?format=json") else real(url)
         with self.assertRaisesRegex(NET.FetchError, "HTTP 500"):
             run(dep)
@@ -226,8 +277,30 @@ class Snapshotting(unittest.TestCase):
     def test_trusted_root_must_match_its_tuf_hash(self):
         dep = Deployment()
         override(dep, "trusted_root.json", lambda url, body: {**body, "tampered": True})
-        with self.assertRaisesRegex(NET.FetchError, "does not match its TUF targets hash"):
-            run(dep)
+        rep, _ = run(dep)
+        self.assertEqual(rep.unfetched, ["the anchors: trusted_root.json does not match its TUF targets hash"])
+
+    def test_a_part_that_cannot_be_fetched_does_not_hide_the_others(self):
+        dep = Deployment()
+        dep.entries[2]["details"] = "edited"
+        real = dep.route
+        def route(url):
+            if url.startswith(TUF):
+                raise NET.FetchError("HTTP 503", 503)
+            return real(url)
+        dep.route = route
+        rep, state = run(dep)
+        self.assertTrue(any("Leaf hash" in x for x in failed(rep)))
+        self.assertIn("NOT CHECKED: the anchors: HTTP 503", rep.text())
+        # Without a failure, the run still doesn't count as one that passed
+        dep.entries[2]["details"] = "Verified"
+        rep, state = run(dep)
+        self.assertEqual((failed(rep), "last_tree_head" in state), ([], False))
+        self.assertEqual(rep.as_json()["unfetched"], ["the anchors: HTTP 503"])
+
+    def test_a_key_twice_in_what_the_api_serves(self):
+        with self.assertRaisesRegex(ValueError, "a key twice"):
+            M.OpenAuthorityAPI(API, mock.Mock(get=lambda url: b'{"a":1,"a":2}')).json("/x")
 
 
 class Checkpoints(unittest.TestCase):
@@ -261,6 +334,17 @@ class Checkpoints(unittest.TestCase):
         dep = Deployment()
         dep.checkpoints[1]["signature"] = dep.checkpoints[2]["signature"]
         self.assertIn("signature does not verify", self.detects(dep, "Checkpoints").text())
+
+    def test_a_checkpoint_dated_in_the_future(self):
+        # Its release would stay fresh until then, and its missing anchor "pending"
+        dep = Deployment()
+        dep.checkpoint(ts=datetime.now(timezone.utc) + timedelta(days=30))
+        dep.rekor_entries.pop()
+        dep.checkpoints[-1]["rekor_entry_uuid"] = None
+        dep.release_ca_ids = []
+        rep = self.detects(dep, "No checkpoint is dated in the future")
+        self.assertTrue({"Rekor anchors: Every checkpoint records a Rekor entry",
+                         "Trust store release: Release is fresh (checkpoint within 48h)"} <= set(failed(rep)), failed(rep))
 
     def test_missing_stored_consistency_proof(self):
         dep = Deployment()
@@ -346,6 +430,40 @@ class Anchors(unittest.TestCase):
         dep = Deployment()
         dep.checkpoints[1]["rekor_entry_uuid"] = "ff" * 40
         self.assertAnchorFailure(dep, "Rekor entry not retrievable")
+        dep = Deployment()
+        dep.checkpoints[1]["rekor_entry_uuid"] = "../publicKey"
+        self.assertAnchorFailure(dep, "Rekor entry not retrievable")
+
+    def test_rekor_out_of_reach_leaves_the_run_incomplete(self):
+        for status in (503, 429, None):
+            dep = Deployment()
+            real, asked = dep.route, []
+            def route(url, status=status, real=real, asked=asked):
+                if "/log/entries/" in url:
+                    asked.append(url)
+                    raise NET.FetchError(f"{url}: down", status)
+                return real(url)
+            dep.route = route
+            dep.extra_index = [f"{i:080x}" for i in range(20)]
+            rep, state = run(dep)
+            self.assertEqual((failed(rep), "last_tree_head" in state), ([], False))
+            self.assertRegex("; ".join(rep.unfetched), r"^\d+ Rekor entries: https://\S+: down$")
+            self.assertEqual(len(asked), M.REKOR_MAX_UNREACHABLE)
+            self.assertFalse(any("Every entry can be fetched" in c.label for c in rep.checks))
+        # The same when the index can't be searched
+        http = dep.transport()
+        http.post_json = mock.Mock(side_effect=NET.FetchError("index down"))
+        rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {}, require_rfc3161=False, seed=1)
+        self.assertRegex("; ".join(rep.unfetched), r"Rekor entries")
+
+    def test_other_kinds_of_entry_and_longer_digests(self):
+        entry = lambda kind, value, alg="sha256": {"body": base64.b64encode(json.dumps(
+            {"kind": kind, "spec": {"data": {"hash": {"algorithm": alg, "value": value}}}}).encode()).decode()}
+        for kind, value, alg, want in (("hashedrekord", "ab" * 32, "sha256", "ab" * 32), ("rekord", "ab" * 32, "sha256", "ab" * 32),
+                                       ("hashedrekord", "ab" * 32 + "cd" * 16, "sha384", "ab" * 32),
+                                       ("hashedrekord", "ab" * 32 + "cd" * 32, "sha512", "ab" * 32), ("dsse", "ab" * 32, "sha256", None)):
+            self.assertEqual(M.rekor_data_hash(entry(kind, value, alg)), want)
+        self.assertEqual(M.rekor_data_hash(entry("hashedrekord", "aB" * 32)), "ab" * 32)     # Rekor takes either case
 
     def test_rekor_returns_another_entry(self):
         dep = Deployment()
@@ -421,9 +539,61 @@ class Anchors(unittest.TestCase):
         rep = M.run(M.OpenAuthorityAPI(API, http), M.Sigstore(http, REKOR, TUF), dep.epochs(), {}, require_rfc3161=False, seed=1)
         self.assertIn("Rekor index search", " ".join(warned(rep)))
 
-        # An indexed entry that can't be fetched is unexplained
+        # An indexed entry that Rekor doesn't have is unexplained
         dep = Deployment()
         dep.extra_index = ["ee" * 40]
+        rep, _ = run(dep)
+        self.assertTrue(any("Every Rekor entry under the log key" in x for x in failed(rep)))
+
+        # ...as is one for which it answers with nothing
+        dep = Deployment()
+        uuid, _ = dep.add_rekor_entry(b"{}", int(T0.timestamp()))
+        override(dep, uuid, lambda url, body: {})
+        rep, _ = run(dep)
+        self.assertTrue(any("Every Rekor entry under the log key" in x for x in failed(rep)))
+
+        # So is one that isn't the kind of entry the log makes
+        dep = Deployment()
+        dep.add_rekor_entry(b"{}", int(T0.timestamp()))
+        rep, _ = run(dep)
+        self.assertTrue(any("Every Rekor entry under the log key" in x for x in failed(rep)))
+
+        # Anyone can enter a signature that the log published. That is no second history
+        dep = Deployment()
+        dep.release_ca_ids = []
+        c = dep.checkpoints[2]
+        manifest = ML.jcs(dep.release_json()["manifest"]).encode()
+        for msg in (M.checkpoint_data(c), M.sth_message(c), manifest):
+            dep.add_rekor_entry(dep.rekor_body(hashlib.sha256(msg).hexdigest(), msg), int(T0.timestamp()))
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), ["Trust store release: Release is fresh (checkpoint within 48h)"], rep.text())
+        self.assertIn("Epochs: No published signature was put in Rekor again", warned(rep))
+
+        # Any number of times: each copy is looked at once, and only so many in one run
+        dep = Deployment()
+        msg = M.checkpoint_data(dep.checkpoints[2])
+        copies = [dep.add_rekor_entry(dep.rekor_body(f"{int(digest, 16):064x}"[:i] + f"{int(digest, 16):064X}"[i:], msg),
+                                      int(T0.timestamp()))[0] for digest in [hashlib.sha256(msg).hexdigest()] for i in range(0, 60, 12)]
+        self.assertEqual(len(set(copies)), 5)
+        asked = []
+        override(dep, "/log/entries/", lambda url, body: asked.append(url.rsplit("/", 1)[1]) or body)
+        state = {}
+        with mock.patch.object(M, "REKOR_MAX_NEW", 3):
+            for looked_at, left in ((3, 2), (2, 0), (0, 0)):
+                asked.clear()
+                rep, _ = run(dep, state)
+                self.assertEqual((failed(rep), len(set(asked) & set(copies))), ([], looked_at), rep.text())
+                self.assertEqual(rep.unfetched, [f"{left} new Rekor entries under the log key: one run looks at 3, and the next goes on"]
+                                 if left else [])
+                self.assertIn("Epochs: No published signature was put in Rekor again", warned(rep))
+        self.assertEqual(sorted(state["rekor_copies"]), sorted(u[-64:] for u in copies))
+
+        # An entry that isn't the one its UUID names is no copy
+        dep = Deployment()
+        uuid, _ = dep.add_rekor_entry(b"{}", int(T0.timestamp()))
+        msg = M.checkpoint_data(dep.checkpoints[2])
+        copy_of = base64.b64encode(dep.rekor_body(hashlib.sha256(msg).hexdigest(), msg)).decode()
+        override(dep, uuid, lambda url, body: {u: {**e, "body": copy_of} for u, e in body.items()})
         rep, _ = run(dep)
         self.assertTrue(any("Every Rekor entry under the log key" in x for x in failed(rep)))
 
@@ -518,7 +688,43 @@ class Evidence(unittest.TestCase):
 
         dep = self.deployment()
         self.rewrite(dep, lambda d: d.update(expected_record="openauthority-ca-sha512=" + "00" * 64))
-        self.assertIn("evidence expects another certificate's record", self.problems(dep))
+        self.assertIn("evidence expects another certificate", self.problems(dep))
+
+    def test_the_certificate_a_check_was_for_is_the_logs(self):
+        label = "CA's certificate is not retrievable, or not the one the log names"
+        dep = self.deployment()
+        other = dep.make_ca(datetime.now(timezone.utc), 11)
+        for pem in (other["pem"], "x", None):
+            override(dep, "/api/certificate/", lambda url, body, p=pem: {**body, "pem_data": p})
+            self.assertIn(label, self.problems(dep), pem)
+        dep = self.deployment()
+        real = dep.route
+        def missing(url):
+            if "/api/certificate/" in url:
+                raise NET.FetchError("HTTP 404", 404)
+            return real(url)
+        dep.route = missing
+        self.assertIn(label, self.problems(dep))
+
+    def test_evidence_of_another_shape_is_a_failure_of_its_own(self):
+        dep = self.deployment()
+        self.rewrite(dep, lambda d: d.update(responses=[1]))
+        self.assertIn("evidence can't be read", self.problems(dep))
+
+    def test_answers_about_another_name_do_not_count(self):
+        # Two resolvers do return the record, but for a name that isn't the one being checked
+        dep = self.deployment()
+        def other_name(d):
+            q = "_openauthority.attacker.test"
+            for r in d["responses"][:3]:
+                r.update(query=q, response=base64.b64encode(dep.dns_wire(q, [d["expected_record"]])).decode())
+        self.rewrite(dep, other_name)
+        self.assertIn("raw responses do not show 2 independent resolvers", self.problems(dep))
+
+    def test_an_old_answer_does_not_pass_for_a_new_check(self):
+        dep = self.deployment()
+        self.rewrite(dep, lambda d: d.update(captured_at="2026-01-01T00:00:00.000Z"))
+        self.assertIn("evidence was not captured when the check was logged", self.problems(dep))
 
     def test_unparseable_responses_are_skipped(self):
         dep = self.deployment()
@@ -531,16 +737,18 @@ class Evidence(unittest.TestCase):
     def rdap_deployment(self, doc_fn=lambda d: d, success=True):
         dep = self.deployment()
         fp = self.ca["fingerprint_sha512"]
+        at = iso(datetime.now(timezone.utc) - timedelta(minutes=2))
         doc = {"type": "openauthority-rdap-evidence", "version": 1, "range": "192.0.2.0/24", "expected_hash": fp,
-               "captured_at": "2026-01-01T00:00:00.000Z", "success": success,
-               "response": {"remarks": [{"description": ["unrelated", 7, f"openauthority {fp}"]}, {}]}}
+               "captured_at": at, "success": success,
+               "response": {"startAddress": "192.0.2.0", "endAddress": "192.0.2.255",
+                            "remarks": [{"description": ["unrelated", 7, f"openauthority {fp}"]}, {}]}}
         doc = doc_fn(doc)
         raw = ML.jcs(doc).encode()
         h = hashlib.sha256(raw).hexdigest()
         dep.evidence[h] = raw
         last = dep.entries[-1]
         e = {"id": last["id"] + 1, "ca_id": 10, "check_type": "whois", "target": "192.0.2.0/24", "success": success,
-             "details": f"Verified [evidence sha256:{h}]", "checked_at": iso(datetime.now(timezone.utc) - timedelta(minutes=2)),
+             "details": f"Verified [evidence sha256:{h}]", "checked_at": at,
              "nonce": "rdap", "tree_position": len(dep.entries)}
         dep.rehash(e)
         dep.entries.append(e)
@@ -551,11 +759,43 @@ class Evidence(unittest.TestCase):
         self.assertEqual(self.problems(self.rdap_deployment()), "")
         self.assertIn("evidence is for a different check",
                       self.problems(self.rdap_deployment(lambda d: {**d, "range": "198.51.100.0/24"})))
-        self.assertIn("evidence expects another certificate's hash",
+        self.assertIn("evidence expects another certificate",
                       self.problems(self.rdap_deployment(lambda d: {**d, "expected_hash": "00" * 64})))
         self.assertIn("RDAP response does not contain the hash in its remarks",
                       self.problems(self.rdap_deployment(lambda d: {**d, "response": None})))
         self.assertEqual(self.problems(self.rdap_deployment(lambda d: {**d, "response": None}, success=False)), "")
+        # Remarks of another form are the registry's business
+        odd = lambda d: {**d, "response": {**d["response"], "remarks": [None, 5, {"description": "x"}, *d["response"]["remarks"]]}}
+        self.assertEqual(self.problems(self.rdap_deployment(odd)), "")
+        self.assertIn("does not contain the hash",
+                      self.problems(self.rdap_deployment(lambda d: {**d, "response": {**d["response"], "remarks": 5}})))
+
+    def test_rdap_evidence_of_another_network(self):
+        label = "RDAP response is not for a network that holds the range"
+        for start, end, ok in (("192.0.0.0", "192.0.255.255", True), ("192.0.2.0", "192.0.2.127", False),
+                               ("192.0.2.128", "192.0.2.255", False), ("203.0.113.0", "203.0.113.255", False),
+                               ("::", "ffff::", False), (None, None, False), (5, "192.0.2.255", False)):
+            found = self.problems(self.rdap_deployment(
+                lambda d, a=start, b=end: {**d, "response": {**d["response"], "startAddress": a, "endAddress": b}}))
+            self.assertEqual(label not in found, ok, (start, end, found))
+
+    def test_evidence_that_cannot_be_read(self):
+        for raw in (b"no JSON", b"[]", b'{"type":"a","type":"openauthority-dns-evidence"}', b"[" * 200_000):
+            dep = self.deployment()
+            dep.release_ca_ids = []         # (the release's own check of it is ReleaseClaims')
+            e = dep.entries[-1]
+            h = hashlib.sha256(raw).hexdigest()
+            dep.evidence[h] = raw
+            e["details"] = f"Verified [evidence sha256:{h}]"
+            dep.rehash(e)
+            self.assertIn("evidence can't be read", self.problems(dep))
+
+    def test_a_check_that_names_no_evidence_fails(self):
+        dep = self.deployment()
+        self.assertEqual(self.problems(dep), "")
+        dep.entries[-1]["details"] = "Verified"
+        dep.rehash(dep.entries[-1])
+        self.assertIn("Every check since December 2026 names its evidence", self.problems(dep))
 
 
 class Releases(unittest.TestCase):
@@ -591,6 +831,165 @@ class Releases(unittest.TestCase):
         dep = self.deployment()
         dep.release_mutator = lambda rel: rel["evidence"][0]["entries"][0].update(details="edited")
         self.assertIn("evidence entry does not match its leaf hash", self.problems(dep))
+
+
+    def changed(self, fn, sign=True):
+        """The problems of a release whose one certificate and evidence document fn changed, signed again."""
+        dep = self.deployment()
+        def mutate(rel):
+            m = rel["manifest"]
+            fn(m["certificates"][0], rel["evidence"][0], m)
+            m["certificates"][0]["evidence_sha256"] = hashlib.sha256(ML.jcs(rel["evidence"][0]).encode()).hexdigest()
+            rel.update(signature=p1363(dep.oa_key, ML.jcs(m).encode()),
+                       manifestSha256=hashlib.sha256(ML.jcs(m).encode()).hexdigest())
+        dep.release_mutator = mutate
+        return self.problems(dep)
+
+    def test_what_a_release_says_of_a_certificate(self):
+        self.assertEqual(self.changed(lambda c, d, m: None), "")
+        for label, fn in {
+            "subject is not what its certificate says": lambda c, d, m: c.update(subject="CN=Another CA"),
+            "certificate is not one plain PEM block": lambda c, d, m: d.update(pem=d["pem"] + "\n"),
+            "not_after is not what its certificate says": lambda c, d, m: c.update(not_after="2099-01-01T00:00:00.000Z"),
+            "DNSSEC status is missing": lambda c, d, m: c.pop("dnssec"),
+            "evidence is not every status event and the latest check of each name in the log":
+                lambda c, d, m: d["entries"].pop(),
+            "certificate or evidence can't be read": lambda c, d, m: d["entries"][0].pop("inclusion_proof"),
+            "It is a trust store release": lambda c, d, m: m.update(type="another"),
+        }.items():
+            self.assertIn(label, self.changed(fn), label)
+
+    def test_a_certificate_that_cannot_be_read(self):
+        for fn in ("subject_text", "certificate_not_after"):
+            with mock.patch.object(M, fn, side_effect=ValueError("x")):
+                self.assertIn("subject is not" if fn == "subject_text" else "certificate can't be read",
+                              self.problems(self.deployment()))
+
+    def test_a_release_that_went_back_or_away(self):
+        dep = self.deployment()
+        rep, state = run(dep)
+        self.assertEqual((failed(rep), state["last_release"]), ([], dep.checkpoints[-1]["id"]))
+        dep.release_ca_ids = None
+        rep, _ = run(dep, state)
+        self.assertIn("Trust store release: The release is not older than the one seen last time", failed(rep))
+
+    def test_an_unlogged_certificate_under_a_genuine_cas_id(self):
+        """Every other certificate must stand on the log by itself, not on the CA list or another certificate's id."""
+        dep = self.deployment()
+        fake = dep.make_ca(datetime.now(timezone.utc), 77)
+
+        def smuggle(rel):
+            c, doc = copy.deepcopy(rel["manifest"]["certificates"][0]), copy.deepcopy(rel["evidence"][0])
+            c.update({k: fake[k] for k in ("fingerprint_sha256", "fingerprint_sha512")})
+            doc.update(fingerprint_sha256=fake["fingerprint_sha256"], pem=fake["pem"])
+            rel["manifest"]["certificates"].append(c)
+            rel["evidence"].append(doc)
+        dep.release_mutator = smuggle
+        found = self.problems(dep)
+        self.assertIn("No two certificates have the same CA id", found)
+        self.assertIn("Every CA in the release is eligible according to the log", found)
+        self.assertIn("The CA list names the same certificates", found)
+
+    def test_the_cas_certificate_swapped(self):
+        """The CA list names the genuine one, which says nothing for the one in the release."""
+        dep = self.deployment()
+        fake = dep.make_ca(datetime.now(timezone.utc), 77)
+
+        def swap(rel):
+            rel["manifest"]["certificates"][0].update({k: fake[k] for k in ("fingerprint_sha256", "fingerprint_sha512")})
+            rel["evidence"][0].update(fingerprint_sha256=fake["fingerprint_sha256"], pem=fake["pem"])
+        dep.release_mutator = swap
+        self.assertIn("Every CA in the release is eligible according to the log", self.problems(dep))
+
+    def test_a_certificate_listed_under_the_id_of_the_ca_it_replaced(self):
+        dep = Deployment()
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        old = dep.add_eligible_ca(now, ca_id=10)
+        dep.reenroll(now - timedelta(hours=1), old, 11)
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        dep.release_ca_ids = [11]
+        self.assertEqual(self.problems(dep), "")
+        dep.release_mutator = lambda rel: rel["manifest"]["certificates"][0].update(ca_id=10)
+        self.assertIn("Every CA in the release is eligible according to the log", self.problems(dep))
+
+    def test_a_ca_that_the_release_leaves_out(self):
+        label = "Every CA the log makes eligible is in the release"
+        def left_out(edit=lambda dep, ca: None, **kw):
+            dep = Deployment()
+            now = datetime.now(timezone.utc) - timedelta(minutes=5)
+            ca = dep.add_eligible_ca(now, ca_id=10, **kw)
+            dep.flush_ca_history()
+            dep.checkpoint(ts=now)
+            dep.release_ca_ids = []
+            edit(dep, ca)
+            c = next(c for c in run(dep)[0].checks if c.label == label)
+            self.assertTrue(c.ok or c.warn_only)
+            return c.detail
+        self.assertIn("left out: [10]", left_out())
+        # Its certificate is not limited to names that passed: rightly left out
+        self.assertEqual(left_out(permitted=["ca.test", "other.test"]), "")
+        # The certificate served is another one, or can't be read
+        other = Deployment().make_ca(datetime.now(timezone.utc), 11)
+        self.assertEqual(left_out(lambda dep, ca: ca.update(pem=other["pem"])),
+                         "without the certificate that the log names, which would show whether they should be in it: [10]")
+        self.assertIn("without the certificate", left_out(lambda dep, ca: setattr(dep, "cas", [])))
+        self.assertIn("without the certificate", left_out(lambda dep, ca: ca.update(pem="x")))
+        # It is another CA's history, or in probation
+        self.assertEqual(left_out(lambda dep, ca: None, promote=False), "")
+
+    def test_hybrid_keys_of_another_shape(self):
+        dep = self.deployment()
+        override(dep, "/public-key", lambda url, body: {**body, "logKeys": ["x"]})
+        dep.entries[1]["details"] = "edited"
+        rep, _ = run(dep)
+        self.assertTrue(any("Leaf hash" in x for x in failed(rep)))     # the other checks still ran
+        self.assertTrue(any("log keys" in x for x in failed(rep)), rep.text())
+
+    def test_a_certificate_that_another_cas_entry_names(self):
+        """A history the service doesn't write: CA 10 is re-enrolled, with this certificate, from CA 11, which replaced it."""
+        dep = Deployment()
+        now = datetime.now(timezone.utc) - timedelta(minutes=5)
+        ca = dep.add_eligible_ca(now, ca_id=10)
+        fp, other = ca["fingerprint_sha256"], "ab" * 32
+        # (CA 10 was itself re-enrolled, from CA 9)
+        i = next(i for i, p in enumerate(dep.pending) if p[2] == "certificate_added")
+        dep.pending[i] = (dep.pending[i][0], 9, *dep.pending[i][2:])
+        for seconds, ca_id, old_id, old, new in ((0, 10, 9, fp, fp), (1, 11, 10, fp, other), (2, 10, 11, other, fp)):
+            dep.pending.append((now - timedelta(days=10) + timedelta(seconds=seconds), old_id, "certificate_superseded",
+                                f"Superseded by CA {ca_id} (Fingerprint: {new})", True))
+            dep.pending.append((now - timedelta(days=10) + timedelta(seconds=seconds), ca_id, "certificate_reenrolled",
+                                f"Re-enrolled from CA {old_id} (fingerprint sha256 {old}). Fingerprint: {new}", True))
+        ca["id"] = 11
+        dep.flush_ca_history()
+        dep.checkpoint(ts=now)
+        dep.release_ca_ids = [11]
+        self.assertIn("CA 11: CA 10 was enrolled more than once, or re-enrolled with a history of its own", self.problems(dep))
+
+    def test_unreachable_data_still_ends_the_run(self):
+        dep = self.deployment()
+        dep.route = mock.Mock(side_effect=NET.FetchError("HTTP 503", 503))
+        with self.assertRaises(NET.FetchError):
+            run(dep)
+
+    def test_rules_that_are_not_an_object(self):
+        for rules in ([1], "x", 5, None):
+            dep = self.deployment()
+            dep.release_mutator = lambda rel, r=rules: rel["manifest"].update(rules=r)
+            self.assertIn("The release's rules are the published ones", self.problems(dep), rules)
+
+    def test_data_a_check_cannot_handle_is_a_failure_among_the_others(self):
+        dep = self.deployment()
+        dep.release_mutator = lambda rel: rel["manifest"].pop("checkpoint")
+        rep, _ = run(dep)
+        self.assertIn("Monitor: The checks of the release could be completed", failed(rep))
+        self.assertTrue(any(c.section == "Verification evidence" for c in rep.checks), "the other checks did not run")
+        dep.entries[3].pop("checked_at")
+        rep, _ = run(dep)
+        self.assertIn("Monitor: The checks of the log entries could be completed", failed(rep))
+        dep.release_mutator = lambda rel: rel.update(evidence=[5])
+        rep, _ = run(dep)
+        self.assertEqual(failed(rep), ["Monitor: The checks of the log's data could be completed"])
 
 
 class History(unittest.TestCase):
@@ -708,6 +1107,37 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("Previously seen root", out)
 
+    def test_an_earlier_report_does_not_stand_for_a_run_without_one(self):
+        report = os.path.join(self.dir.name, "report.json")
+        self.main("--no-rekor", "--report", report)
+        self.assertTrue(os.path.exists(report))
+        with mock.patch.object(M, "run", side_effect=NET.FetchError("down")):
+            self.assertEqual(self.main("--no-rekor", "--report", report)[0], 2)
+        self.assertFalse(os.path.exists(report))
+
+    def test_a_release_whose_checkpoint_id_is_not_a_number(self):
+        # It is shown in the report, which nothing in it may keep from being written
+        report = os.path.join(self.dir.name, "report.json")
+        nested = "x"
+        for _ in range(900):
+            nested = [nested]
+        self.dep.release_ca_ids = []
+        self.dep.release_mutator = lambda rel: rel["manifest"]["checkpoint"].update(id=nested)
+        with mock.patch.object(json, "dump", side_effect=RecursionError), self.assertRaises(RecursionError):
+            self.main("--no-rekor", "--report", report)
+        self.assertFalse(os.path.exists(report))
+        self.assertEqual(self.main("--no-rekor", "--report", report)[0], 1)
+        with open(report, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["facts"]["release_checkpoint"], "[" * 100)
+
+    def test_text_that_no_terminal_can_show(self):
+        self.dep.entries[2]["check_type"] = "dns\ud800"
+        real = M.Report.text
+        with mock.patch.object(M.Report, "text", lambda r: real(r) + "\ud800"):
+            code, out, _ = self.main("--no-rekor")
+        self.assertEqual(code, 1)
+        self.assertIn("\\ud800", out)
+
     def test_failure_exit_code(self):
         self.dep.entries[2]["details"] = "edited"
         code, out, _ = self.main("--full", "--sample", "3")
@@ -759,10 +1189,52 @@ class ScopeAndPurposes(unittest.TestCase):
             self.assertEqual(RU.certificate_scope_and_purposes(self.cert(**kw)), want, kw)
 
 
+class SubjectText(unittest.TestCase):
+    """What conformance/certificates.json doesn't hold: subjects that no X.509 library writes."""
+
+    @staticmethod
+    def tlv(tag, *parts):
+        body = b"".join(parts)
+        return bytes([tag]) + (bytes([len(body)]) if len(body) < 128 else b"\x82" + len(body).to_bytes(2, "big")) + body
+
+    def text(self, oid, tag, value):
+        t = self.tlv
+        name = t(0x30, t(0x31, t(0x30, t(6, oid), t(tag, value))))
+        return RU.subject_text(t(0x30, t(0x30, t(2, b"\1"), t(0x30), t(0x30), t(0x30), name)))
+
+    def test_each_form(self):
+        cn = b"\x55\x04\x03"
+        for tag, value, want in ((0x0C, "é".encode(), "CN=é"), (0x14, b"\xe9", "CN=é"), (0x1E, b"\0\xe9", "CN=é"),
+                                 (0x12, b"12", "CN=12"), (0x13, b"a, b", "CN=a\\, b"), (0x16, b"#a ", "CN=\\#a\\ ")):
+            self.assertEqual(self.text(cn, tag, value), want)
+        self.assertEqual(self.text(b"\x88\x37\x01", 0x0C, b"x"), "2.999.1=x")
+        for oid, tag, value in ((cn, 0x0C, b"\xff"), (cn, 0x0C, b"a\nb"), (cn, 0x0C, "a\u2028b".encode()), (cn, 0x1E, b"\0"),
+                                (cn, 0x1E, b"\xd8\x3d\xde\x00"), (cn, 0x03, b"a"), (b"", 0x0C, b"a"), (b"\x55\x84", 0x0C, b"a")):
+            with self.assertRaises(ValueError):
+                self.text(oid, tag, value)
+        with self.assertRaises(ValueError):
+            RU.subject_text(b"\x30\x02\x30\x00")
+
+    def test_an_element_that_overruns_its_parent(self):
+        der = b"\x30\x03\x02\x02\x01\x01"
+        with self.assertRaisesRegex(ValueError, "overruns its parent"):
+            RU._children(der, RU._tlv(der, 0))
+
+    def test_an_empty_object_identifier(self):
+        with self.assertRaises(ValueError):
+            RU._oid(b"")
+
+    def test_a_certificate_of_an_unknown_version(self):
+        from cryptography import x509
+        with mock.patch.object(x509, "load_der_x509_certificate", side_effect=x509.InvalidVersion("x", 9)):
+            with self.assertRaises(ValueError):
+                RU.certificate_not_after(b"")
+
+
 class SelfSigned(unittest.TestCase):
     """A CA must be a root that signed itself (as assertSelfSignedRoot in src/certificate.ts)."""
 
-    def cert(self, signer=None, issuer=None, key_usage=None):
+    def cert(self, signer=None, issuer=None, key_usage=None, ca=True):
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         from cryptography.hazmat.primitives import hashes, serialization
@@ -771,7 +1243,7 @@ class SelfSigned(unittest.TestCase):
         iss = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]) if issuer else name
         b = (x509.CertificateBuilder().subject_name(name).issuer_name(iss).public_key(key.public_key())
              .serial_number(1).not_valid_before(datetime(2026, 1, 1)).not_valid_after(datetime(2027, 1, 1))
-             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True))
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
         if key_usage is not None:
             flags = dict(digital_signature=False, content_commitment=False, key_encipherment=False,
                          data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
@@ -788,6 +1260,7 @@ class SelfSigned(unittest.TestCase):
         self.assertEqual(RU.self_signed_problem(self.cert(issuer="Other")), "its issuer and subject differ")
         self.assertEqual(RU.self_signed_problem(self.cert(signer=other)),
                          "its signature does not verify with its own key")
+        self.assertEqual(RU.self_signed_problem(self.cert(ca=False)), "its Basic Constraints don't say that it is a CA")
         self.assertEqual(RU.self_signed_problem(b"not a certificate"), "it can't be parsed")
 
 

@@ -139,7 +139,7 @@ describe("DoH transport", () => {
     })));
     vi.spyOn(console, "log").mockImplementation(() => {});
     const pending = verifyDNSTXT("example.com", HASH);
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(10000);    // 5 seconds for each of the two names
     const r = await pending;
     expect(errors(r)).toEqual(["aborted"]);
   });
@@ -150,6 +150,16 @@ describe("DoH transport", () => {
     expect(r).toMatchObject({ success: false, error: "DNS query failed: boom", resolverResults: [] });
     vi.mocked(console.log).mockImplementation(() => { throw "odd"; });
     expect((await verifyDNSTXT("example.com", HASH)).error).toBe("DNS query failed: odd");
+  });
+});
+
+describe("the label's lookup", () => {
+  it("does not keep the apex from being looked up when it fails", async () => {
+    const r = await resolve(q => {
+      if (question(q)[1] === "_".charCodeAt(0)) throw new Error("reset");
+      return packet(q);
+    });
+    expect(r.success).toBe(true);
   });
 });
 

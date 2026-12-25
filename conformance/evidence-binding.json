@@ -1,0 +1,238 @@
+{
+ "entry": {
+  "check_type": "dns",
+  "target": "example.com",
+  "checked_at": "2026-12-01T12:00:00.250Z"
+ },
+ "cases": [
+  {
+   "name": "the entry's evidence",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": null
+  },
+  {
+   "name": "of another type",
+   "document": {
+    "type": "openauthority-rdap-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "is for a different check"
+  },
+  {
+   "name": "for another domain",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.org",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "is for a different check"
+  },
+  {
+   "name": "for a name below it",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "www.example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "is for a different check"
+  },
+  {
+   "name": "without a domain",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "is for a different check"
+  },
+  {
+   "name": "for another certificate",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "expects another certificate"
+  },
+  {
+   "name": "captured an hour before",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T11:00:00.250Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": null
+  },
+  {
+   "name": "captured more than an hour before",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T11:00:00.249Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "captured a year before",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2025-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "captured five minutes after",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:05:00.250Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": null
+  },
+  {
+   "name": "captured more than five minutes after",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:05:00.251Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a time without a zone",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a time in another zone",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T13:00:00+01:00"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a space in its time",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01 12:00:00Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a time without seconds",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a week date",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-W49-2T12:00:00Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a time without a fraction",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00Z"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": null
+  },
+  {
+   "name": "without a time",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "with a time that can't be read",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "yesterday"
+   },
+   "fingerprint_sha512": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+   "problem": "was not captured when the check was logged"
+  },
+  {
+   "name": "for a predecessor's certificate, where that is not compared",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": null,
+   "problem": null
+  },
+  {
+   "name": "with the fingerprint in upper case",
+   "document": {
+    "type": "openauthority-dns-evidence",
+    "domain": "example.com",
+    "expected_record": "openauthority-ca-sha512=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+    "captured_at": "2026-12-01T12:00:00.000Z"
+   },
+   "fingerprint_sha512": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+   "problem": null
+  }
+ ]
+}

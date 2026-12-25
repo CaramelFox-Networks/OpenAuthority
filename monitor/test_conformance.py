@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives import serialization
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import oa_dns as D
 import oa_merkle as ML
+import oa_monitor as M
 import oa_rules as RU
 import oa_tiles as TL
 
@@ -88,6 +90,14 @@ class Conformance(unittest.TestCase):
             with self.subTest(f"{n['from']} -> {n['to']}"):
                 broader = RU.constraint_broadenings(RU.name_constraints(der[n["from"]]), RU.name_constraints(der[n["to"]]))
                 self.assertEqual(not broader, n["narrows"])
+        for c in v["subjects"]:
+            with self.subTest(c["name"]):
+                try:
+                    subject = RU.subject_text(M._pem_der(c["pem"]))
+                except ValueError:
+                    subject = None
+                self.assertEqual(subject, c["subject"])
+                self.assertTrue(RU.is_plain_pem(c["pem"], M._pem_der(c["pem"])))
         for c in v["key_policy"]:
             with self.subTest(c["name"]):
                 self.assertEqual(RU.ca_key_policy_problem(x509.load_pem_x509_certificate(c["pem"].encode()).public_bytes(
@@ -96,6 +106,26 @@ class Conformance(unittest.TestCase):
             self.assertIsNone(RU.ca_key_policy_problem(d), name)
         b = v["pem_bundle"]
         self.assertEqual(hashlib.sha256(RU.pem_bundle(b["certificates"]).encode()).hexdigest(), b["content_hash"])
+
+    def test_coverage(self):
+        v = load("coverage.json")
+        der = {c["name"]: M._pem_der(c["pem"]) for c in v["certificates"]}
+        for c in v["cases"]:
+            with self.subTest(c["name"]):
+                problem = RU.coverage_problem(der[c["certificate"]], c["entries"])
+                self.assertEqual((problem is None, problem), (c["covered"], c["problem"]))
+
+    def test_txt_records(self):
+        v = load("txt-records.json")
+        for c in v["cases"]:
+            with self.subTest(c["name"]):
+                self.assertEqual(M._txt_text(bytes.fromhex(c["rdata"])) == v["expected_record"], c["matches"])
+
+    def test_evidence_binding(self):
+        v = load("evidence-binding.json")
+        for c in v["cases"]:
+            with self.subTest(c["name"]):
+                self.assertEqual(RU.evidence_binding_problem(c["document"], v["entry"], c["fingerprint_sha512"]), c["problem"])
 
     def test_dnssec(self):
         for v in load("dnssec.json"):
@@ -117,7 +147,18 @@ class Conformance(unittest.TestCase):
                 else:
                     with self.assertRaises(D.DnssecError) as e:
                         validator.validate(v["qname"], D.T_TXT)
-                    self.assertEqual(str(e.exception), detail)
+                    if v["name"].startswith("unsigned answer in a zone"):
+                        self.assertEqual(validator.signed_zone_of(v["qname"]), "ca.test")
+                    else:
+                        self.assertEqual(str(e.exception), detail)
+
+    def test_dnssec_evidence(self):
+        for v in load("dnssec-evidence.json"):
+            with self.subTest(v["name"]):
+                anchors = tuple((a["keyTag"], a["algorithm"], a["digestType"], a["digest"]) for a in v["anchors"])
+                with mock.patch.object(D, "ROOT_TRUST_ANCHORS", anchors):
+                    self.assertEqual(M.assess_dns_evidence(v["document"])[0], v["verifier"])
+                self.assertIsNotNone(M.agreed_name(v["document"]))
 
     def test_tlog_tiles(self):
         v = load("tlog-tiles.json")
