@@ -27,17 +27,17 @@
     "reflect-metadata": "^0.2.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@cloudflare/workers-types": "^5.20261210.1",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@vitest/coverage-v8": "^5.1.2",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "fast-check": "4.11.0",
-    "oxlint": "1.95.0",
+    "oxlint": "1.97.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.173.1"
   },
   "overrides": {
     "@stryker-mutator/core": {
